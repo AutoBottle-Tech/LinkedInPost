@@ -4,8 +4,8 @@ import type { CarouselAspect, Slide } from './slideModel';
 
 /** Live canvas rendering of a slide: the preview uses the exact same drawing code as the published image. */
 export function SlideCanvas({
-  slide, index, total, aspect, themeId, width = 540, className,
-}: { slide: Slide; index: number; total: number; aspect: CarouselAspect; themeId: string; width?: number; className?: string }) {
+  slide, index, total, aspect, themeId, width = 540, className, decorative = false,
+}: { slide: Slide; index: number; total: number; aspect: CarouselAspect; themeId: string; width?: number; className?: string; decorative?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -20,8 +20,9 @@ export function SlideCanvas({
   return (
     <canvas
       ref={ref}
-      role="img"
-      aria-label={`Slide ${index + 1} of ${total}. ${slide.altText || [slide.headline, slide.body].filter(Boolean).join('. ')}`}
+      {...(decorative
+        ? { 'aria-hidden': true }
+        : { role: 'img', 'aria-label': `Slide ${index + 1} of ${total}. ${slide.altText || [slide.headline, slide.body].filter(Boolean).join('. ')}` })}
       className={className ?? 'block h-auto w-full'}
     />
   );

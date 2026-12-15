@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ChannelId } from '../../integrations/channels';
 import { cn } from '../../lib/cn';
+import { tokenizeTelegram, tokenizeWhatsApp } from './messagingFormat';
 
 /** Responsive max-width for the LinkedIn feed card (wider on desktop). */
 export function linkedInFeedCardWidthClass(sidebar: boolean, carousel: boolean, pickCarousel = false): string {
@@ -81,7 +82,7 @@ export function previewAuthorInitials(name: string): string {
 const TAG_SPLIT = /([#@][\p{L}\p{N}_.]+)/gu;
 const TAG_TEST = /^[#@][\p{L}\p{N}_.]+$/u;
 
-function tagSegments(line: string, tagClass: string, keyPrefix: string): ReactNode[] {
+export function tagSegments(line: string, tagClass: string, keyPrefix: string): ReactNode[] {
   return line.split(TAG_SPLIT).map((segment, i) => {
     if (!segment) return null;
     return TAG_TEST.test(segment) ? (
@@ -120,5 +121,34 @@ export function renderTaggedText(text: string, channel: ChannelId, opts?: { bold
     }
     if (lineIndex === 0) return nodes;
     return [<br key={`break-${lineIndex}`} />, ...nodes];
+  });
+}
+
+/**
+ * Renders text the way Telegram / WhatsApp will show it after the worker's formatting
+ * (see messagingFormat.ts): bold/italic/strike/mono, auto-linked URLs, tag highlighting.
+ */
+export function renderMessagingText(text: string, channel: 'telegram' | 'whatsapp'): ReactNode[] {
+  const tagClass = TAG_CLASS_BY_CHANNEL[channel];
+  const tokenize = channel === 'telegram' ? tokenizeTelegram : tokenizeWhatsApp;
+  return text.split('\n').flatMap((line, lineIndex) => {
+    const nodes = tokenize(line).flatMap((tok, i): ReactNode[] => {
+      const key = `m-${lineIndex}-${i}`;
+      switch (tok.kind) {
+        case 'bold':
+          return [<strong key={key} className="font-bold">{tagSegments(tok.text, tagClass, key)}</strong>];
+        case 'italic':
+          return [<em key={key}>{tagSegments(tok.text, tagClass, key)}</em>];
+        case 'strike':
+          return [<s key={key}>{tagSegments(tok.text, tagClass, key)}</s>];
+        case 'mono':
+          return [<code key={key} className="font-mono text-[0.85em]">{tok.text}</code>];
+        case 'link':
+          return [<span key={key} className={cn(tagClass, 'underline underline-offset-2')}>{tok.text}</span>];
+        default:
+          return tagSegments(tok.text, tagClass, key);
+      }
+    });
+    return lineIndex === 0 ? nodes : [<br key={`break-${lineIndex}`} />, ...nodes];
   });
 }

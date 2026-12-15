@@ -1,6 +1,25 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { ContentPattern } from './types';
 
+/**
+ * Optimistically applies `next`, persists it, and rolls back to `previous` if persistence throws.
+ * Returns the id that is in effect afterwards; rethrows so callers can surface the error.
+ */
+export async function persistWithRollback(
+  previous: string | null,
+  next: string,
+  apply: (id: string | null) => void,
+  persist?: (id: string) => Promise<void> | void,
+): Promise<void> {
+  apply(next);
+  try {
+    await persist?.(next);
+  } catch (e) {
+    apply(previous);
+    throw e;
+  }
+}
+
 export interface UseTemplateSelectionOptions {
   /** Fetch the list of patterns from the backend. */
   loadPatterns: () => Promise<ContentPattern[]>;
@@ -57,10 +76,9 @@ export function useTemplateSelection({
 
   const selectPattern = useCallback(
     async (patternId: string) => {
-      setSelectedPatternId(patternId);
-      await onSelect?.(patternId);
+      await persistWithRollback(selectedPatternId, patternId, setSelectedPatternId, onSelect);
     },
-    [onSelect],
+    [onSelect, selectedPatternId],
   );
 
   const clearPattern = useCallback(() => {

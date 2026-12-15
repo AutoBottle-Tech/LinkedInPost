@@ -1,8 +1,29 @@
 {
   "private": true,
-  "workspaces": ["packages/*", "generation-worker", "worker"],
+  "workspaces": [
+    "packages/*",
+    "generation-worker",
+    "worker"
+  ],
   "scripts": {
     "typecheck:gen": "cd generation-worker && npm run typecheck",
-    "typecheck:researcher": "cd packages/researcher && npm run typecheck"
+    "typecheck:researcher": "cd packages/researcher && npm run typecheck",
+    "typecheck:llm": "cd packages/llm-core && npm run typecheck",
+    "typecheck:worker": "cd worker && npm run typecheck",
+    "typecheck:frontend": "cd frontend && npx tsc -b",
+    "typecheck": "npm run typecheck:llm && npm run typecheck:researcher && npm run typecheck:gen && npm run typecheck:worker && npm run typecheck:frontend",
+    "lint": "cd frontend && npm run lint",
+    "test:llm": "cd packages/llm-core && npm test",
+    "test:researcher": "cd packages/researcher && npm test",
+    "test:gen": "cd generation-worker && npm test",
+    "test:worker": "cd worker && npm test",
+    "test:frontend": "cd frontend && npm test",
+    "test:py": "python3 -m pytest tests -q",
+    "test": "npm run test:llm && npm run test:researcher && npm run test:gen && npm run test:worker && npm run test:frontend",
+    "build": "cd frontend && npm run build",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "mock": "node scripts/mock-channels.mjs 8799",
+    "dev:mock": "cd worker && npm run dev:mock",
+    "smoke": "cd frontend && node scripts/smoke-e2e.mjs"
   }
 }

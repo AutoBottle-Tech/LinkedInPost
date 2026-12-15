@@ -1,5 +1,6 @@
 import type { ResearcherEnv } from '../env';
 import type { ResearchArticle } from '../types';
+import { fetchJsonWithRetry } from '../http';
 
 export function inWindow(iso: string, startMs: number, endMs: number): boolean {
   const t = Date.parse(iso);
@@ -34,15 +35,7 @@ export async function fetchNewsApiEverything(
     to,
     pageSize: '20',
   });
-  const res = await fetch(`https://newsapi.org/v2/everything?${params}`, {
-    headers: { 'User-Agent': 'LinkedInPostBot/1.0' },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`NewsAPI ${res.status}: ${t.slice(0, 120)}`);
-  }
-  const data = (await res.json()) as { articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> };
+  const data = await fetchJsonWithRetry<{ articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> }>(`https://newsapi.org/v2/everything?${params}`, { label: 'NewsAPI', headers: { 'User-Agent': 'LinkedInPostBot/1.0' }, timeoutMs: 15000 });
   const startMs = Date.parse(windowStart);
   const endMs = Date.parse(windowEnd);
   const articles = data.articles || [];
@@ -86,14 +79,7 @@ export async function fetchGNewsSearch(
     to,
     in: 'title,description,content',
   });
-  const res = await fetch(`https://gnews.io/api/v4/search?${params}`, {
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`GNews ${res.status}: ${t.slice(0, 120)}`);
-  }
-  const data = (await res.json()) as { articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> };
+  const data = await fetchJsonWithRetry<{ articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> }>(`https://gnews.io/api/v4/search?${params}`, { label: 'GNews', timeoutMs: 15000 });
   const startMs = Date.parse(windowStart);
   const endMs = Date.parse(windowEnd);
   const articles = data.articles || [];
@@ -135,14 +121,7 @@ export async function fetchNewsDataIo(
     from_date: from,
     to_date: to,
   });
-  const res = await fetch(`https://newsdata.io/api/1/news?${params}`, {
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`NewsData.io ${res.status}: ${t.slice(0, 120)}`);
-  }
-  const data = (await res.json()) as { results?: Array<{ title?: string; link?: string; description?: string; pubDate?: string; source_id?: string }> };
+  const data = await fetchJsonWithRetry<{ results?: Array<{ title?: string; link?: string; description?: string; pubDate?: string; source_id?: string }> }>(`https://newsdata.io/api/1/news?${params}`, { label: 'NewsData.io', timeoutMs: 15000 });
   const startMs = Date.parse(windowStart);
   const endMs = Date.parse(windowEnd);
   const results = data.results || [];
@@ -186,14 +165,7 @@ export async function fetchSerpApiGoogleNews(env: ResearcherEnv, query: string):
     gl: 'us',
     num: '15',
   });
-  const res = await fetch(`https://serpapi.com/search.json?${params}`, {
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`SerpApi News ${res.status}: ${t.slice(0, 120)}`);
-  }
-  const data = (await res.json()) as { news_results?: SerpNewsResult[]; error?: string };
+  const data = await fetchJsonWithRetry<{ news_results?: SerpNewsResult[]; error?: string }>(`https://serpapi.com/search.json?${params}`, { label: 'SerpApi News', timeoutMs: 20000 });
   if (data.error) {
     throw new Error(`SerpApi: ${data.error}`);
   }

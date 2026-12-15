@@ -1,4 +1,4 @@
-import { wrapLines, type CarouselAspect, type Slide } from './slideModel';
+import { clampLines, isRtlText, wrapLines, type CarouselAspect, type Slide } from './slideModel';
 
 export interface SlideTheme {
   id: string;
@@ -57,11 +57,11 @@ export function drawSlide(
 
   const headSize = (isCover ? 104 : 76) * u;
   ctx.font = `800 ${headSize}px ${FONT}`;
-  const headLines = wrapLines(slide.headline, maxW, (s) => ctx.measureText(s).width).slice(0, isCover ? 6 : 5);
+  const headLines = clampLines(wrapLines(slide.headline, maxW, (s) => ctx.measureText(s).width), isCover ? 6 : 5);
   const headLH = headSize * 1.14;
   const bodySize = 42 * u;
   ctx.font = `500 ${bodySize}px ${FONT}`;
-  const bodyLines = wrapLines(slide.body, maxW, (s) => ctx.measureText(s).width).slice(0, 7);
+  const bodyLines = clampLines(wrapLines(slide.body, maxW, (s) => ctx.measureText(s).width), 7);
   const bodyLH = bodySize * 1.45;
   const gap = bodyLines.length && headLines.length ? 48 * u : 0;
   const blockH = headLines.length * headLH + gap + bodyLines.length * bodyLH;
@@ -69,11 +69,19 @@ export function drawSlide(
 
   ctx.fillStyle = t.fg;
   ctx.font = `800 ${headSize}px ${FONT}`;
-  for (const line of headLines) { ctx.fillText(line, pad, y); y += headLH; }
+  const headRtl = isRtlText(slide.headline);
+  ctx.direction = headRtl ? 'rtl' : 'ltr';
+  ctx.textAlign = headRtl ? 'right' : 'left';
+  for (const line of headLines) { ctx.fillText(line, headRtl ? width - pad : pad, y); y += headLH; }
   y += gap - headSize * 0.85 + bodySize * 0.85;
   ctx.fillStyle = t.muted;
   ctx.font = `500 ${bodySize}px ${FONT}`;
-  for (const line of bodyLines) { ctx.fillText(line, pad, y); y += bodyLH; }
+  const bodyRtl = isRtlText(slide.body);
+  ctx.direction = bodyRtl ? 'rtl' : 'ltr';
+  ctx.textAlign = bodyRtl ? 'right' : 'left';
+  for (const line of bodyLines) { ctx.fillText(line, bodyRtl ? width - pad : pad, y); y += bodyLH; }
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
 
   // slide counter
   ctx.fillStyle = t.muted;

@@ -198,8 +198,19 @@ export function checklistBlocks(items: ChecklistItem[]): boolean {
 /** Wrap text to a max pixel width using a measure callback (testable without canvas). */
 export function wrapLines(text: string, maxWidth: number, measure: (s: string) => number): string[] {
   const lines: string[] = [];
+  // Break a single overlong token (URL, no-space scripts) into chunks that fit.
+  const breakWord = (w: string): string[] => {
+    if (measure(w) <= maxWidth) return [w];
+    const chunks: string[] = [];
+    let cur = '';
+    for (const ch of Array.from(w)) {
+      if (cur && measure(cur + ch) > maxWidth) { chunks.push(cur); cur = ch; } else cur += ch;
+    }
+    if (cur) chunks.push(cur);
+    return chunks;
+  };
   for (const para of text.split(/\n/)) {
-    const words = para.split(/\s+/).filter(Boolean);
+    const words = para.split(/\s+/).filter(Boolean).flatMap(breakWord);
     if (!words.length) { lines.push(''); continue; }
     let line = '';
     for (const w of words) {
@@ -209,4 +220,18 @@ export function wrapLines(text: string, maxWidth: number, measure: (s: string) =
     if (line) lines.push(line);
   }
   return lines;
+}
+
+/** True when the text's first strong character is right-to-left (Arabic, Hebrew, ...). */
+export function isRtlText(text: string): boolean {
+  const m = /[\p{L}]/u.exec(text);
+  return !!m && /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(m[0]);
+}
+
+/** Clamp to `max` lines; marks the cut with an ellipsis so truncation is visible. */
+export function clampLines(lines: string[], max: number): string[] {
+  if (lines.length <= max) return lines;
+  const out = lines.slice(0, max);
+  out[max - 1] = `${out[max - 1].replace(/[\s.,;:!?-]+$/, '')}\u2026`;
+  return out;
 }

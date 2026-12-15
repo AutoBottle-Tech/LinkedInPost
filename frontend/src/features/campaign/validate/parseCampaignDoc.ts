@@ -91,7 +91,8 @@ export function campaignPostToImportPayload(p: CampaignPostV1): BulkImportCampai
     selectedText: p.selectedText,
     selectedImageId: p.selectedImageId,
     selectedImageUrlsJson: p.selectedImageUrlsJson,
-  };
+    ...(p.channels?.length ? { channel: p.channels[0], postDate: p.date } : {}),
+  } as BulkImportCampaignPostPayload;
 }
 
 function buildPostFromRaw(o: Record<string, unknown>, channels?: ChannelId[]): CampaignPostV1 {

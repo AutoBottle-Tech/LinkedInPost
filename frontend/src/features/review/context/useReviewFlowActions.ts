@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { type ReviewFlowProviderProps } from './types';
+import { type PrePublishHook, type ReviewFlowProviderProps } from './types';
+import { BackendApi } from '../../../services/backendApi';
+import { readStoredIdToken } from '../../../services/authToken';
+import { PublishAttemptKeys } from '../../../services/publishIdempotency';
+import { failedChannels, publishToChannels, PublishSkippedError, type ChannelPublishResult } from '../../../services/publishChannels';
+import { armPublishKey, disarmPublishKey, holdEditorOpen, takePublishOutcome } from '../../../services/publishKeyBridge';
+import { getPublishReadiness } from '../../review-editor/publishReadiness';
 import type { LlmRef } from '../../../services/configService';
 import { type GenerationRequest, isAuthErrorMessage } from '../../../services/backendApi';
 import { useAlert } from '../../../components/useAlert';
@@ -17,7 +23,7 @@ import {
   serializeRowImageUrls,
 } from '../../../services/selectedImageUrls';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../../lib/topicDisplay';
-import { getChannelLabel } from '../../../integrations/channels';
+import { getChannelLabel, type ChannelId } from '../../../integrations/channels';
 import { friendlyError } from './friendlyError';
 import { FEATURE_MULTI_PROVIDER_LLM } from '../../../generated/features';
 
@@ -43,6 +49,7 @@ export function useReviewFlowActions(
     onSaveGenerationTemplateId,
     pendingScheduledPublish,
     deliveryChannel,
+    isChannelConnected,
   } = props;
 
   const {
@@ -415,13 +422,14 @@ export function useReviewFlowActions(
    */
   const storeSelectedImages = async (
     skipFailed = false,
+    urlsOverride?: string[],
   ): Promise<{ urls: string[]; error: unknown | null }> => {
     const promotedBySource = new Map<string, string>();
     const next: string[] = [];
     const sourceToGcs = new Map<string, string>();
     let firstError: unknown | null = null;
 
-    for (const url of selectedImageUrls) {
+    for (const url of urlsOverride ?? selectedImageUrls) {
       const trimmed = url.trim();
       if (!trimmed) {
         continue;
@@ -521,6 +529,48 @@ export function useReviewFlowActions(
     });
   };
 
+  // Carousel auto-attach hook (registered by CarouselProvider) + multi-channel publish state.
+  const prePublishRef = useRef<PrePublishHook | null>(null);
+  const [extraChannels, setExtraChannels] = useState<ChannelId[]>([]);
+  const deliveryChannels = useMemo<ChannelId[]>(
+    () => [deliveryChannel, ...extraChannels.filter((c) => c !== deliveryChannel)],
+    [deliveryChannel, extraChannels],
+  );
+  const setDeliveryChannels = useCallback((channels: ChannelId[]) => {
+    setExtraChannels(channels.filter((c, i) => channels.indexOf(c) === i));
+  }, []);
+  const [publishResults, setPublishResults] = useState<ChannelPublishResult[]>([]);
+  const [publishProgress, setPublishProgress] = useState<string | null>(null);
+  const attemptKeys = useRef(new PublishAttemptKeys());
+  const publishApi = useRef(new BackendApi());
+
+  /** Attaches unapplied carousel slides (with rollback on failure) and copies remote images to storage. */
+  const prepareMedia = async (textOnly: boolean) => {
+    let urlsOverride: string[] | undefined;
+    let altOverride: Record<string, string> = {};
+    const hook = prePublishRef.current;
+    if (hook && !textOnly) {
+      const attached = await hook(setPublishProgress);
+      if (attached) {
+        urlsOverride = attached.imageUrls;
+        altOverride = attached.altByUrl;
+      }
+    }
+    setPublishProgress(null);
+    const stored = await storeSelectedImages(textOnly, urlsOverride);
+    return { stored, altByUrl: { ...imageAltByUrl, ...altOverride } };
+  };
+
+  const attachFailureDialog = (error: unknown, retry: () => void) => {
+    const f = friendlyError(error, 'Could not attach the carousel slides.');
+    void showError({
+      title: "Couldn't attach the slides",
+      description: 'Your previous images were kept and nothing was published. Try again.',
+      details: f.details,
+      actions: [{ label: 'Retry', primary: true, onClick: retry }],
+    });
+  };
+
   // Synchronous re-entry guard: state-based `disabled` lags a render behind rapid double-clicks.
   const publishGuard = useRef(false);
 
@@ -535,7 +585,15 @@ export function useReviewFlowActions(
     setSubmitting(true);
     try {
       const formattedTime = formatPostTimeForSheet();
-      const stored = await storeSelectedImages(textOnly);
+      let prepared: Awaited<ReturnType<typeof prepareMedia>>;
+      try {
+        prepared = await prepareMedia(textOnly);
+      } catch (error) {
+        setPublishProgress(null);
+        attachFailureDialog(error, () => void handleApprove(textOnly));
+        return;
+      }
+      const stored = prepared.stored;
       if (stored.error) {
         imageFailureDialog("Couldn't prepare the image", stored.error, [
           { label: 'Retry', onClick: () => void handleApprove(false) },
@@ -570,18 +628,21 @@ export function useReviewFlowActions(
       });
     } finally {
       setSubmitting(false);
+      setPublishProgress(null);
       publishGuard.current = false;
     }
   };
 
-  const handlePublishNow = async (options?: { textOnly?: boolean; skipConfirm?: boolean }) => {
+  const handlePublishNow = async (options?: { textOnly?: boolean; skipConfirm?: boolean; onlyChannels?: ChannelId[] }) => {
     const textOnly = options?.textOnly ?? false;
+    const onlyChannels = options?.onlyChannels;
     if (!(editorText || '').trim()) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
 
     if (
+      !onlyChannels &&
       rowMatchesPendingScheduledPublish(
         { topicId: sheetRow.topicId, postTime },
         pendingScheduledPublish ?? null,
@@ -598,7 +659,9 @@ export function useReviewFlowActions(
 
     if (publishGuard.current) return;
     publishGuard.current = true;
-    const channelLabel = getChannelLabel(deliveryChannel);
+    const targets = onlyChannels ?? deliveryChannels;
+    const multi = deliveryChannels.length > 1;
+    const channelLabel = targets.map((c) => getChannelLabel(c)).join(', ');
     const scheduledForFuture = postTime !== '' && new Date(postTime).getTime() > Date.now();
     if (!scheduledForFuture && !options?.skipConfirm) {
       const confirmed = await showConfirm({
@@ -616,28 +679,109 @@ export function useReviewFlowActions(
     setPublishSubmitting(true);
     try {
       const formattedTime = formatPostTimeForSheet();
-      const stored = await storeSelectedImages(textOnly);
+      let prepared: Awaited<ReturnType<typeof prepareMedia>>;
+      try {
+        prepared = await prepareMedia(textOnly);
+      } catch (error) {
+        setPublishProgress(null);
+        attachFailureDialog(error, () => void handlePublishNow({ ...options, skipConfirm: true }));
+        return;
+      }
+      const stored = prepared.stored;
       if (stored.error) {
         imageFailureDialog("Couldn't publish", stored.error, [
-          { label: 'Retry', onClick: () => void handlePublishNow({ skipConfirm: true }) },
+          { label: 'Retry', onClick: () => void handlePublishNow({ ...options, skipConfirm: true }) },
           ...(deliveryChannel !== 'instagram'
-            ? [{ label: 'Publish text only', primary: true, onClick: () => void handlePublishNow({ textOnly: true, skipConfirm: true }) }]
+            ? [{ label: 'Publish text only', primary: true, onClick: () => void handlePublishNow({ ...options, textOnly: true, skipConfirm: true }) }]
             : []),
         ]);
         return;
       }
       const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(stored.urls);
-      await onPublishNow(
-        editorText.trim(),
+      const imageUrls = parseRowImageUrls({ selectedImageId, selectedImageUrlsJson });
+      const altTexts = alignAltTexts(imageUrls, prepared.altByUrl);
+      const text = editorText.trim();
+
+      // One idempotency key per channel per attempt; reused on Retry until the channel succeeds or the content changes.
+      attemptKeys.current.syncFingerprint(JSON.stringify([text, selectedImageUrlsJson, formattedTime]));
+      if (!onlyChannels) setPublishResults([]);
+
+      let primaryError: unknown = null;
+      holdEditorOpen(sheetRow.topicId, multi);
+      const mergedRow = {
+        ...sheetRow,
+        status: 'Approved',
+        selectedText: text,
         selectedImageId,
-        formattedTime,
-        emailTo,
-        emailCc,
-        emailBcc,
-        emailSubject,
         selectedImageUrlsJson,
-        alignAltTexts(parseRowImageUrls({ selectedImageId, selectedImageUrlsJson }), imageAltByUrl),
-      );
+        postTime: formattedTime,
+        emailTo: emailTo || sheetRow.emailTo,
+        emailCc: emailCc || sheetRow.emailCc,
+        emailBcc: emailBcc || sheetRow.emailBcc,
+        emailSubject: emailSubject || sheetRow.emailSubject,
+      };
+
+      const results = await publishToChannels({
+        channels: targets,
+        keys: attemptKeys.current,
+        previous: onlyChannels ? publishResults : [],
+        onProgress: multi ? setPublishResults : undefined,
+        precheck: (channel) => {
+          if (channel === deliveryChannel) return null; // host validates its own channel
+          const blockers = getPublishReadiness({ channel, text, imageCount: imageUrls.length, isChannelConnected }).filter((i) => !i.ok);
+          return blockers.length ? blockers.map((b) => b.reason).join(' ') : null;
+        },
+        publishOne: async (channel, key) => {
+          setPublishProgress(`Publishing to ${getChannelLabel(channel)}…`);
+          if (channel === deliveryChannel) {
+            armPublishKey(sheetRow.topicId, channel, key);
+            try {
+              await onPublishNow(text, selectedImageId, formattedTime, emailTo, emailCc, emailBcc, emailSubject, selectedImageUrlsJson, altTexts);
+            } catch (error) {
+              primaryError = error;
+              throw error;
+            } finally {
+              disarmPublishKey(sheetRow.topicId, channel);
+            }
+            const outcome = takePublishOutcome(sheetRow.topicId, channel);
+            if (!outcome) throw new PublishSkippedError('Not sent. See the message shown.');
+            if (!outcome.ok) throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
+            return { deduped: outcome.result.deduped, deliveryMode: outcome.result.deliveryMode, scheduledTime: outcome.result.scheduledTime };
+          }
+          const token = readStoredIdToken();
+          if (!token) throw new Error('Sign in again to publish.');
+          const result = await publishApi.current.publishContent(token, {
+            row: mergedRow,
+            channel,
+            message: text,
+            imageUrl: selectedImageId || undefined,
+            imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+            ...(altTexts && altTexts.length === imageUrls.length ? { altTexts } : {}),
+            idempotencyKey: key,
+          });
+          return { deduped: result.deduped, deliveryMode: result.deliveryMode, scheduledTime: result.scheduledTime };
+        },
+      });
+      setPublishResults(multi ? results : []);
+
+      const failed = failedChannels(results);
+      if (!multi) {
+        // Single channel keeps the original behavior: the host already reports its own failures; only errors it throws land here.
+        if (primaryError) throw primaryError;
+        return;
+      }
+      if (failed.length > 0) {
+        const okCount = results.filter((r) => r.status === 'success').length;
+        showToast({
+          message: okCount > 0
+            ? `Published to ${okCount} channel${okCount === 1 ? '' : 's'}. ${failed.length} failed. Retry sends only the failed ones.`
+            : 'Could not publish. Nothing was sent. Retry when ready.',
+          tone: 'error',
+        });
+      } else {
+        showToast({ message: `Published to ${results.length} channels.`, tone: 'success' });
+        navigate('/topics');
+      }
     } catch (error) {
       console.error('Publish failed:', error);
       const f = friendlyError(error, 'An error occurred while publishing.');
@@ -647,9 +791,9 @@ export function useReviewFlowActions(
         description: f.description,
         details: f.details,
         actions: [
-          { label: 'Retry', primary: !f.needsConnections, onClick: () => void handlePublishNow({ skipConfirm: true }) },
+          { label: 'Retry', primary: !f.needsConnections, onClick: () => void handlePublishNow({ ...options, skipConfirm: true }) },
           ...(hasImages && deliveryChannel !== 'instagram' && f.kind === 'image-fetch'
-            ? [{ label: 'Publish text only', onClick: () => void handlePublishNow({ textOnly: true, skipConfirm: true }) }]
+            ? [{ label: 'Publish text only', onClick: () => void handlePublishNow({ ...options, textOnly: true, skipConfirm: true }) }]
             : []),
           ...(f.needsConnections
             ? [{ label: 'Go to Connections', primary: true, onClick: () => navigate('/connections') }]
@@ -657,9 +801,17 @@ export function useReviewFlowActions(
         ],
       });
     } finally {
+      holdEditorOpen(sheetRow.topicId, false);
       setPublishSubmitting(false);
+      setPublishProgress(null);
       publishGuard.current = false;
     }
+  };
+
+  const handleRetryFailedChannels = async () => {
+    const failed = failedChannels(publishResults);
+    if (failed.length === 0) return;
+    await handlePublishNow({ onlyChannels: failed, skipConfirm: true });
   };
 
   const handleSaveDraft = async (textOnly = false) => {
@@ -962,6 +1114,13 @@ export function useReviewFlowActions(
     handleApprove: () => handleApprove(),
     handlePublishNow: () => handlePublishNow(),
     publishSubmitting,
+    publishProgress,
+    deliveryChannels,
+    setDeliveryChannels,
+    publishResults,
+    handleRetryFailedChannels,
+    dismissPublishResults: () => setPublishResults([]),
+    prePublishRef,
     lastSavedAt,
     handleLoadSheetVariant,
     handleOpenMediaFromPickTile,

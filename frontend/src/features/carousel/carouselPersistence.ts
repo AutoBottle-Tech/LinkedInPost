@@ -1,5 +1,5 @@
 import type { CarouselPlanResult } from '@/services/backendApi';
-import { newSlideId, type Slide, type SlideRole } from './slideModel';
+import { newSlideId, type CarouselAspect, type Slide, type SlideRole } from './slideModel';
 
 const ROLES: SlideRole[] = ['cover', 'context', 'content', 'recap', 'cta'];
 /** Worker schema limits (worker/src/generation/carousel.ts). */
@@ -52,10 +52,12 @@ export function plansWithSlides(
   slides: Slide[],
   channel: string,
   variantIndex = pickWorkingEntry(existing)?.variantIndex ?? 0,
+  style?: { aspect: CarouselAspect; theme: string },
 ): CarouselPlanResult[] {
   const prev = existing.find((e) => e.variantIndex === variantIndex);
   const entry: CarouselPlanResult = {
     variantIndex,
+    ...(style ? { style: { aspect: style.aspect, theme: style.theme.slice(0, 32) } } : prev?.style ? { style: prev.style } : {}),
     plan: {
       channel: prev?.plan.channel || channel,
       slides: slides.slice(0, MAX_PLAN_SLIDES).map((s, index) => ({
@@ -75,4 +77,11 @@ export function plansWithSlides(
 /** Stable string used to detect changes (compares what would be persisted). */
 export function plansSignature(plans: CarouselPlanResult[]): string {
   return plans.length ? JSON.stringify(plans) : '';
+}
+
+/** Stored slide look (aspect + theme id) of a plan entry; undefined when missing or malformed. */
+export function styleFromEntry(entry: CarouselPlanResult | null): { aspect: CarouselAspect; themeId: string } | undefined {
+  const st = entry?.style;
+  if (!st || (st.aspect !== '1:1' && st.aspect !== '4:5') || typeof st.theme !== 'string' || !st.theme) return undefined;
+  return { aspect: st.aspect, themeId: st.theme };
 }

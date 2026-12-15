@@ -236,7 +236,7 @@ export function LinkedInChannelPreview({
                 </div>
               </div>
               <div className="flex items-start gap-1">
-                <button type="button" className="p-1 hover:bg-black/5 rounded-full transition-colors -mt-1 -mr-1">
+                <button type="button" aria-label="More options (preview only)" className="p-1 hover:bg-black/5 rounded-full transition-colors -mt-1 -mr-1">
                   <MoreHorizontal
                     className={cn(
                       'shrink-0 text-[color:var(--li-muted)] transition-colors hover:text-black/80',
@@ -293,6 +293,7 @@ export function LinkedInChannelPreview({
                     onToggleExpanded();
                   }}
                   className={cn(
+                    'pointer-coarse:min-h-11 pointer-coarse:px-2',
                     'mt-1 font-semibold text-[color:var(--li-muted)] hover:text-[color:var(--li-link)] hover:underline transition-colors',
                     isSidebar ? 'text-[0.7rem]' : isCarousel ? 'text-[0.8rem]' : 'text-[0.875rem]',
                   )}

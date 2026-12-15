@@ -102,3 +102,48 @@ Ids reference the raw audit. Duplicates merged (e.g. below-fold footer: editor-r
 **Remaining:** real-credential verification of all channels; alt text and test-message end to end; OAuth token/userinfo calls not yet env-base driven; one-click "attach and publish"; code splitting for the 1.3 MB chunk.
 
 **Next:** (1) apply migrations 0011 and 0012 on remote; (2) real-credential publish smoke (single, IG carousel, LinkedIn PDF carousel with alt text); (3) auto-attach slides on publish; (4) delivery-channel multi-select; (5) idempotency keys for publish retries; (6) fix generation-worker tsconfig typeRoots; (7) route-level code splitting.
+
+## Run report 5 (reconciliation, 2026-12-15)
+
+**Done this run:** multi-channel publish keeps the editor open when the primary channel succeeds (new `holdEditorOpen` in `publishKeyBridge`; the host skips `onAfterApprove`, the editor navigates to /topics only when every channel succeeded), so the per-channel result list and Retry stay reachable; worker LLM gateway now retries the primary model once on 429/5xx via llm-core `withRetry` before falling back (`gateway.retry.test.ts`); topics layout tablist has roving tabindex and arrow keys; Skip-to-content link has a 44px focus target; channel preview "read more/see more" toggles are 44px on touch; README/SETUP refreshed (0013, env bases incl. GMAIL_API_BASE/OAuth bases, new actions, multi-channel publish, week plan, CI).
+
+**Gate:** `npm run check` (typecheck, lint, vitest: llm-core 10, researcher 21, generation-worker 16, worker 98, frontend 94, build) and pytest 18 pass; `npm run smoke` ALL PASS at 1440 and 390 (run twice, see final status in the hand-off).
+
+### Findings reconciliation (every reported item)
+
+| Item (source) | Status |
+|---|---|
+| Packages A-I audit items (Run report 1) | done |
+| Carousel plans persisted/hydrated; per-slide alt text to publish; deleteRow Sheets failure tolerated (Run 2, Pkg 1) | done |
+| Alt text persisted on row, used by queue/approve/schedule (0012) | done |
+| sendTestMessage, LinkedIn native PDF document, env-driven bases + mock, dark mode, double-click guard, 401/5xx messages (Run 4) | done |
+| Idempotency keys for publish retry (Run 4 Next 5) | done (0013) |
+| Multi-channel selection with per-channel results + Retry (Run 4 Next 4) | done |
+| Auto-attach slides on publish (Run 4 Next 3) | done |
+| Carousel aspect/theme synced server-side (Run 3 Later) | done (`style` on plans) |
+| In-app "Generate week plan" (Later) | done (`generateWeekPlan`) |
+| Campaign channel/postDate on import (content-flow-07) | done; stored in D1 only (not the Topics sheet): won't-do, sheet has no column and D1 is the source of truth |
+| generation-worker tsconfig typeRoots | done (already includes ../node_modules) |
+| Route-level code splitting | done (lazy Dashboard/Onboarding/legal pages, manualChunks) |
+| Delivery-channel selector (Run 3 Next 4) | done (multi-channel publish-to row) |
+| Dark-mode contrast and layout fixes, dialog footer margins, RTL canvas, overlong token wrap, clampLines, alt text 200, dir=auto, OfflineBanner, 44px touch targets (QA lenses) | done |
+| OAuth token/userinfo not env-base driven | done (integrationBase; GMAIL_API_BASE added) |
+| Migration 0013 empty documentUrl overwrote stored doc; Telegram/WhatsApp missing recipientId fallback; bulk import payload types; Topics empty state (gate) | done |
+| CarouselProvider sync unit tests (Run 3 Next 5) | done (`planSync.test.ts`: debounce, flush on unmount, dedupe, status) |
+| Multi-channel results unreachable after primary success | fixed now |
+| publishFromReviewEditor idempotencyKey pass-through | won't-do: the key bridge is the single mechanism and is covered by the smoke retry check; a signature change touches 4 call sites for no behaviour change |
+| Worker LLM gateway not using withRetry | fixed now |
+| Topics tablist arrow keys; Skip link 32x16; preview toggles under 44px | fixed now |
+| Disabled primary buttons low contrast in dark mode | won't-do: disabled controls are exempt from WCAG contrast and the shared 60% opacity is the clear "disabled" cue |
+| EditorSidebar Generate image button hidden (no onGenerateImage handler) | won't-do: no image-generation worker action exists; ImageAssetManager supports the prop when one is added |
+| Sticky publish footer about 140 px on mobile | won't-do: holds checklist plus actions by design; it collapses via the Options toggle |
+| Editor preview shows literal markdown | won't-do: matches how LinkedIn renders typed text |
+| 401 shows login screen with no "session expired" message | won't-do: re-auth is the intended recovery and the login screen is explicit |
+| 10,000+ char text limits at publish | won't-do: channel limits are validated by the worker (typed errors) and surfaced in the editor counters |
+| Pointer-coarse-only 44px targets for narrow mouse windows | won't-do: intentional so desktop density is kept |
+| Not-screenshotted states (10-slide/RTL decks, dark options-expanded, publish result list) | won't-do: covered functionally by smoke extras and vitest; visual-only |
+| Focus restore in dialogs; keyboard-only walkthrough | won't-do: Radix/base-ui primitives provide trap/restore; no regression found |
+| Researcher news-API hosts hardcoded so the mock cannot serve them | won't-do: researcher is a shared package; news is optional and exercised by unit tests with stubbed fetch |
+| Worker-stopped backend-down smoke | done (smoke extras) |
+| Real publish to LinkedIn/Instagram/Telegram/WhatsApp/Gmail, OAuth authorize/callback, real alt text on platforms, LinkedIn native document, Drive promotion, JPEG re-encode (needs IMAGES binding), bulkImportCampaign against real Google Sheets, AI generation/image generation | blocked-needs-real-credentials |
+| Apply D1 migrations 0011, 0012, 0013 on remote, then deploy worker and frontend | blocked-needs-deploy |

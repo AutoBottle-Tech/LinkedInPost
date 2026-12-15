@@ -10,7 +10,8 @@
     "dev:remote": "NODE_OPTIONS=--use-system-ca wrangler dev --env local --remote --port 8787",
     "deploy": "NODE_OPTIONS=--use-system-ca wrangler deploy --env \"\"",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "dev:mock": "NODE_OPTIONS=--use-system-ca wrangler dev --env local --port 8787 --var INSTAGRAM_GRAPH_BASE:http://localhost:8799/graph.instagram.com --var LINKEDIN_API_BASE:http://localhost:8799/api.linkedin.com --var TELEGRAM_API_BASE:http://localhost:8799/api.telegram.org --var WHATSAPP_GRAPH_BASE:http://localhost:8799/graph.facebook.com --var GEMINI_BASE:http://localhost:8799/generativelanguage.googleapis.com --var GMAIL_API_BASE:http://localhost:8799/gmail.googleapis.com --var GOOGLE_OAUTH_BASE:http://localhost:8799/oauth2.googleapis.com --var GOOGLE_API_BASE:http://localhost:8799/www.googleapis.com --var INSTAGRAM_OAUTH_BASE:http://localhost:8799/api.instagram.com --var LINKEDIN_OAUTH_BASE:http://localhost:8799/www.linkedin.com --var META_GRAPH_BASE:http://localhost:8799/graph.facebook.com --var TELEGRAM_BOT_TOKEN:1:abc"
   },
   "dependencies": {
     "zod": "^3.24.0"

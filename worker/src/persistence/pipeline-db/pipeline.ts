@@ -29,7 +29,7 @@ INSERT OR REPLACE INTO pipeline_state (
   topic_delivery_channel, topic_generation_model,
   content_review_fingerprint, content_review_at, content_review_json,
   generation_run_id, pattern_id, pattern_name, pattern_rationale,
-  carousel_plans_json, image_alt_texts_json
+  carousel_plans_json, image_alt_texts_json, document_url, document_title
 ) VALUES (
   ?1, ?2, ?3, ?4, ?5, ?6, ?7,
   ?8, ?9, ?10, ?11,
@@ -40,7 +40,9 @@ INSERT OR REPLACE INTO pipeline_state (
   ?27, ?28,
   ?29, ?30, ?31,
   ?32, ?33, ?34, ?35,
-  ?36, ?37
+  ?36, ?37,
+  COALESCE(?38, (SELECT p.document_url FROM pipeline_state p WHERE p.user_id = ?1 AND p.topic_id = ?3), ''),
+  COALESCE(?39, (SELECT p.document_title FROM pipeline_state p WHERE p.user_id = ?1 AND p.topic_id = ?3), '')
 )
 `;
 
@@ -128,6 +130,8 @@ function bindPipelineInsert(stmt: D1PreparedStatement, userId: string, spreadshe
     c.pattern_rationale, // ?35
     c.carousel_plans_json, // ?36
     c.image_alt_texts_json, // ?37
+    c.document_url,   // ?38 (null keeps stored)
+    c.document_title, // ?39 (null keeps stored)
   );
 }
 
@@ -380,6 +384,24 @@ export class PipelineStore {
     const next: SheetRow = { ...row, carouselPlansJson };
     await this.upsertFull(spreadsheetId, next);
     return next;
+  }
+
+  /** Persists the LinkedIn document (PDF carousel) for the row ('' clears). */
+  async saveDocument(spreadsheetId: string, row: SheetRow, documentUrl: string, documentTitle: string): Promise<SheetRow> {
+    const next: SheetRow = { ...row, documentUrl, documentTitle };
+    await this.upsertFull(spreadsheetId, next);
+    return next;
+  }
+
+  /** Reads the saved LinkedIn document for a topic straight from D1 ('' when none). */
+  async getStoredDocument(topicId: string): Promise<{ documentUrl: string; documentTitle: string }> {
+    const tid = String(topicId || '').trim();
+    if (!tid) return { documentUrl: '', documentTitle: '' };
+    const r = await this.db
+      .prepare(`SELECT document_url, document_title FROM pipeline_state WHERE user_id = ?1 AND topic_id = ?2`)
+      .bind(this.userId, tid)
+      .first<{ document_url: string; document_title: string }>();
+    return { documentUrl: r?.document_url ?? '', documentTitle: r?.document_title ?? '' };
   }
 
   /** Persists per-image alt texts (JSON array aligned to selected image URLs; '' clears). */
@@ -671,7 +693,7 @@ export class PipelineStore {
         emailSubject: '',
         topicGenerationRules: p.topicGenerationRules,
         generationTemplateId: p.generationTemplateId,
-        topicDeliveryChannel: '',
+        topicDeliveryChannel: p.channel || '',
         topicGenerationModel: '',
       };
       stmts.push(pipelineUpsertStatement(this.db, this.userId, spreadsheetId, row));
@@ -746,6 +768,8 @@ export class PipelineStore {
       patternRationale: row.pattern_rationale ?? '',
       carouselPlansJson: row.carousel_plans_json ?? '',
       imageAltTextsJson: row.image_alt_texts_json ?? '',
+      documentUrl: row.document_url ?? '',
+      documentTitle: row.document_title ?? '',
     }));
   }
 
@@ -765,6 +789,7 @@ export class PipelineStore {
         '', null, '',
         '', '', '', '',
         '', '',
+        null, null,
       )
       .run();
     return {

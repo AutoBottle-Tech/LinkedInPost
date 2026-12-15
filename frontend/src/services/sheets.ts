@@ -40,6 +40,9 @@ export interface SheetRow {
   carouselPlansJson?: string;
   /** JSON array of per-image alt texts aligned to `selectedImageUrlsJson` ('' = none). Saved via `saveImageAltTexts`. */
   imageAltTextsJson?: string;
+  /** LinkedIn native document (PDF carousel) saved via `saveDocument`; used by queue/approve/scheduled publish. */
+  documentUrl?: string;
+  documentTitle?: string;
 }
 
 /** Columns L / M / T updated with variant slots when saving from the editor so the Topics preview matches. */

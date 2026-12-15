@@ -76,7 +76,11 @@ export interface BulkCampaignSheetPostInput {
   selectedText: string;
   selectedImageId: string;
   selectedImageUrlsJson: string;
+  /** Optional delivery channel override stored on the row (topic_delivery_channel). '' = workspace default. */
+  channel: string;
 }
+
+export const CAMPAIGN_CHANNELS = ['linkedin', 'instagram', 'telegram', 'whatsapp', 'gmail'] as const;
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -207,9 +211,18 @@ export function coerceBulkCampaignPostsFromPayload(payload: Record<string, unkno
     if (!topic) {
       throw new Error(`posts[${i}].topic is required.`);
     }
-    const date = trimStr(o.date);
+    // `postDate` is an alias for `date` (the day the post goes out); `date` wins when both are given.
+    const postDate = trimStr(o.postDate);
+    if (postDate && !ISO_DATE_RE.test(postDate)) {
+      throw new Error(`posts[${i}].postDate must be YYYY-MM-DD.`);
+    }
+    const date = trimStr(o.date) || postDate;
     if (!ISO_DATE_RE.test(date)) {
       throw new Error(`posts[${i}].date must be YYYY-MM-DD.`);
+    }
+    const channel = trimStr(o.channel).toLowerCase();
+    if (channel && !(CAMPAIGN_CHANNELS as readonly string[]).includes(channel)) {
+      throw new Error(`posts[${i}].channel must be one of ${CAMPAIGN_CHANNELS.join(', ')}.`);
     }
 
     const topicId = trimStr(o.topicId);
@@ -270,6 +283,7 @@ export function coerceBulkCampaignPostsFromPayload(payload: Record<string, unkno
       selectedText,
       selectedImageId: trimStr(o.selectedImageId),
       selectedImageUrlsJson: trimStr(o.selectedImageUrlsJson),
+      channel,
     });
   }
 

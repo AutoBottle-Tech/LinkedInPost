@@ -1,4 +1,5 @@
 import type { BotConfig, BotConfigUpdate, GoogleModelOption, LlmProviderId, LlmSettingKey } from './configService';
+import { armedPublishKey, recordPublishOutcome } from './publishKeyBridge';
 import { normalizeBotConfig } from './configService';
 import type { ChannelId } from '../integrations/channels';
 import type { DraftPreviewSelection, SheetRow } from './sheets';
@@ -39,6 +40,8 @@ export interface PublishContentRequest {
   /** LinkedIn only: public URL of a PDF to publish as a native document carousel (takes precedence over images). */
   documentUrl?: string;
   documentTitle?: string;
+  /** One key per user publish attempt per channel; a repeat with the same key returns the stored result (no re-post). */
+  idempotencyKey?: string;
 }
 
 export interface PublishContentResult {
@@ -50,6 +53,8 @@ export interface PublishContentResult {
   mediaMode: 'image' | 'text';
   /** Present when `deliveryMode === 'queued'` (future `postTime` armed on the worker). */
   scheduledTime?: string;
+  /** True when the worker returned the stored result of an earlier attempt with the same idempotency key. */
+  deduped?: boolean;
 }
 
 export interface CancelScheduledPublishRequest {
@@ -81,6 +86,8 @@ export interface BulkImportCampaignPostPayload {
   selectedText?: string;
   selectedImageId?: string;
   selectedImageUrlsJson?: string;
+  channel?: 'linkedin' | 'instagram' | 'telegram' | 'whatsapp' | 'gmail';
+  postDate?: string;
 }
 
 export interface BulkImportCampaignResult {
@@ -305,6 +312,8 @@ export interface VariantsPreviewResponse {
 
 export interface CarouselPlanResult {
   variantIndex: number;
+  /** Optional slide look persisted with the plan (aspect + theme id). */
+  style?: { aspect: '1:1' | '4:5'; theme: string };
   plan: {
     channel: string;
     slides: Array<{ index?: number; role?: string; headline: string; body: string; altText: string }>;
@@ -868,6 +877,11 @@ export class BackendApi {
     return this.post<SheetRow>('saveImageAltTexts', idToken, { topicId, altTexts });
   }
 
+  /** Persists the LinkedIn document (PDF carousel) on the topic row so queue/approve/scheduled publish use it. Empty url clears it. */
+  async saveDocument(idToken: string, topicId: string, documentUrl: string, documentTitle: string): Promise<{ documentUrl: string; documentTitle: string }> {
+    return this.post<{ documentUrl: string; documentTitle: string }>('saveDocument', idToken, { topicId, documentUrl, documentTitle });
+  }
+
   /** Uploads a generated PDF (LinkedIn document carousel) and returns its public URL. */
   async uploadDraftDocument(idToken: string, file: Blob, fileName: string, topicId: string): Promise<DraftDocumentUploadResult> {
     const dataUrl = await readFileAsDataUrl(file);
@@ -900,7 +914,16 @@ export class BackendApi {
   }
 
   async publishContent(idToken: string, request: PublishContentRequest): Promise<PublishContentResult> {
-    return this.post<PublishContentResult>('publishContent', idToken, { ...request });
+    const topicId = request.row?.topicId;
+    const key = request.idempotencyKey ?? armedPublishKey(topicId, request.channel);
+    try {
+      const result = await this.post<PublishContentResult>('publishContent', idToken, { ...request, ...(key ? { idempotencyKey: key } : {}) });
+      recordPublishOutcome(topicId, request.channel, { ok: true, result });
+      return result;
+    } catch (error) {
+      recordPublishOutcome(topicId, request.channel, { ok: false, error });
+      throw error;
+    }
   }
 
   async cancelScheduledPublish(

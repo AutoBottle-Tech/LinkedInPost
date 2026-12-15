@@ -6,6 +6,10 @@ export const LLM_PROVIDER_LABELS: Record<(typeof LLM_PROVIDER_IDS)[number], stri
   openrouter: 'OpenRouter',
 };
 
-export function getProviderLabel(id: (typeof LLM_PROVIDER_IDS)[number]): string {
-  return LLM_PROVIDER_LABELS[id] ?? id;
+export function getProviderLabel(id: string): string {
+  const key = String(id ?? '').trim();
+  if (!key) return 'Unknown';
+  return Object.prototype.hasOwnProperty.call(LLM_PROVIDER_LABELS, key)
+    ? LLM_PROVIDER_LABELS[key as (typeof LLM_PROVIDER_IDS)[number]]
+    : key;
 }

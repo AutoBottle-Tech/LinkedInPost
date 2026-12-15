@@ -12,7 +12,7 @@ import { TG } from './platformTokens';
 import {
   messagingBubbleMaxClass,
   messagingChatPanelWidthClass,
-  renderTaggedText,
+  renderMessagingText,
   resolvePreviewImageUrls,
 } from './shared';
 
@@ -26,7 +26,7 @@ export function TelegramChannelPreview({
   onSelect,
   onToggleExpanded,
   mode = 'hero',
-  previewChannel,
+  previewChannel: _previewChannel, // eslint-disable-line @typescript-eslint/no-unused-vars
   layout = 'default',
   className,
   forceExpanded = false,
@@ -227,12 +227,12 @@ export function TelegramChannelPreview({
                     : {}),
                 }}
               >
-                {renderTaggedText(text, previewChannel, { bold: true })}
+                {renderMessagingText(text, 'telegram')}
               </div>
               {shouldClamp ? (
                 <button
                   type="button"
-                  className="mt-1 text-[0.7rem] font-semibold"
+                  className="pointer-coarse:min-h-11 pointer-coarse:px-2 mt-1 text-[0.7rem] font-semibold"
                   style={{ color: TG.brand }}
                   onClick={(e: MouseEvent<HTMLButtonElement>) => {
                     e.stopPropagation();

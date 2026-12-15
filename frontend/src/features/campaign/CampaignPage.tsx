@@ -25,7 +25,8 @@ import { CampaignPostList } from './views/CampaignPostList';
 import { CampaignPreviewToolbar } from './views/CampaignPreviewToolbar';
 import type { CampaignPostV1 } from './schema/types';
 import clsx from 'clsx';
-import { Copy, LayoutList, CalendarDays, Loader2, ArrowRight } from 'lucide-react';
+import { Copy, LayoutList, CalendarDays, Loader2, ArrowRight, Sparkles } from 'lucide-react';
+import { WeekPlanDialog } from './WeekPlanDialog';
 
 type PreviewTab = 'list' | 'calendar';
 
@@ -50,6 +51,7 @@ export function CampaignPage(props: {
   const [submitting, setSubmitting] = useState(false);
   const [currentStep, setCurrentStep] = useState(0);
   const pageTopRef = useRef<HTMLDivElement>(null);
+  const [weekPlanOpen, setWeekPlanOpen] = useState(false);
 
   const promptText = useMemo(() => buildCampaignClaudePrompt(topicsIdeas), [topicsIdeas]);
   const parseResult = useMemo(() => parseCampaignPaste(pasteText), [pasteText]);
@@ -284,6 +286,12 @@ export function CampaignPage(props: {
     <div className="w-full px-0 py-4 sm:py-6" ref={pageTopRef}>
       <div className="mx-auto max-w-6xl px-4 sm:px-8">
         {/* Carousel step nav — page title lives in workspace header */}
+        <div className="mb-3 flex justify-end">
+          <Button type="button" variant="outline" onClick={() => setWeekPlanOpen(true)}>
+            <Sparkles className="size-4" aria-hidden />
+            Generate week plan
+          </Button>
+        </div>
         <Carousel
           steps={CAMPAIGN_STEPS}
           currentStep={currentStep}
@@ -553,6 +561,19 @@ export function CampaignPage(props: {
         </div>
       </CarouselContent>
 
+      <WeekPlanDialog
+        open={weekPlanOpen}
+        onOpenChange={setWeekPlanOpen}
+        idToken={idToken}
+        api={api}
+        hasSpreadsheet={Boolean(session.config.spreadsheetId)}
+        onAuthExpired={onAuthExpired}
+        onImported={(count) => {
+          void showAlert({ title: 'Week plan added', description: `Added ${count} draft(s) to your queue.` });
+          onRefreshQueue?.();
+        }}
+      />
+
       <Dialog open={scheduleDialogOpen} onOpenChange={setScheduleDialogOpen}>
         <DialogContent className="sm:max-w-md" showCloseButton>
           <DialogHeader>
@@ -587,7 +608,7 @@ export function CampaignPage(props: {
               />
             </div>
           </div>
-          <DialogFooter className="border-0 bg-transparent p-0 sm:justify-end">
+          <DialogFooter className="border-0 bg-transparent mx-0 mb-0 p-0 sm:justify-end">
             <Button type="button" variant="outline" onClick={() => setScheduleDialogOpen(false)}>
               Cancel
             </Button>
@@ -603,7 +624,7 @@ export function CampaignPage(props: {
           <DialogHeader>
             <DialogTitle>Set channels for selected</DialogTitle>
             <DialogDescription>
-              Choose channels for {selectedCount} selected post(s). Channels are for planning only; publishing uses your connected accounts. Uncheck all and apply to clear channels.
+              Choose channels for {selectedCount} selected post(s). The first channel you pick is saved on each post as its delivery channel. Uncheck all and apply to clear channels.
             </DialogDescription>
           </DialogHeader>
           <div className="custom-scrollbar flex max-h-64 flex-col gap-2 overflow-y-auto py-1">
@@ -622,7 +643,7 @@ export function CampaignPage(props: {
               </label>
             ))}
           </div>
-          <DialogFooter className="border-0 bg-transparent p-0 sm:justify-end">
+          <DialogFooter className="border-0 bg-transparent mx-0 mb-0 p-0 sm:justify-end">
             <Button type="button" variant="outline" onClick={() => setChannelsDialogOpen(false)}>
               Cancel
             </Button>

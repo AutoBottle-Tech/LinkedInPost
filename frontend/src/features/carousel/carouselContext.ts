@@ -22,6 +22,8 @@ export interface CarouselState {
   /** Signature of the slides last attached as post images ('' = never this session). */
   appliedSig: string;
   setAppliedSig: (sig: string) => void;
+  /** Renders, uploads and attaches the current slides as post images (rolls back on failure). */
+  applyNow: (onProgress?: (done: number, total: number) => void) => Promise<import('./applySlides').ApplySlidesResult>;
 }
 
 /** Signature of the slide content that gets rendered into post images. */

@@ -1,6 +1,8 @@
 import { publishInstagramPost } from './integrations/instagram';
 import { publishLinkedInPost, publishLinkedInDocument } from './integrations/linkedin';
-import { configureIntegrationBases } from './integrations/config';
+import { prepareImagesForChannel } from './integrations/imagePrep';
+import { configureIntegrationBases, integrationBase } from './integrations/config';
+import { createD1IdempotencyStore, parseIdempotencyKey, purgeExpiredPublishIdempotency, withIdempotency } from './persistence/publishIdempotency';
 import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media';
 import { sendTelegramTestMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendTelegramMessage } from './integrations/telegram';
@@ -14,6 +16,7 @@ import {
 } from './scheduled-publish';
 
 import { generateQuickChangePreview, generateVariantsPreview } from './generation/service';
+import { generateWeekPlan } from './generation/weekPlan';
 import { parseGenerationFormat, serializeCarouselPlans, CarouselPlansSchema } from './generation/carousel';
 import { callGenerationWorker, isGenerationWorkerConfigured } from './generation/generationWorkerClient';
 import { coerceVariantList } from './generation/normalize';
@@ -128,8 +131,17 @@ export interface Env {
   LINKEDIN_API_BASE?: string;
   TELEGRAM_API_BASE?: string;
   WHATSAPP_GRAPH_BASE?: string;
+  /** Approved WhatsApp message template used when the 24h customer-service window is closed (see README). */
   WHATSAPP_TEMPLATE_NAME?: string;
+  /** Optional Cloudflare Images binding; enables server-side JPEG re-encoding for Instagram (wrangler `images`). */
+  IMAGES?: ImagesBinding;
   GEMINI_BASE?: string;
+  INSTAGRAM_OAUTH_BASE?: string;
+  LINKEDIN_OAUTH_BASE?: string;
+  META_GRAPH_BASE?: string;
+  GMAIL_API_BASE?: string;
+  GOOGLE_OAUTH_BASE?: string;
+  GOOGLE_API_BASE?: string;
   /** Local only (.dev.vars): overrides CONFIG_KV spreadsheetId when preview KV has no config */
   DEV_SPREADSHEET_ID?: string;
   /** Optional: override the base URL used for OAuth redirect URIs (e.g. https://my-worker.example.com). Must match the registered redirect URI in each provider's developer console. */
@@ -689,6 +701,7 @@ export default {
   },
   scheduled(_event, env, ctx) {
     configureIntegrationBases(env);
+    ctx.waitUntil(purgeExpiredPublishIdempotency(env.PIPELINE_DB).catch((e) => console.error('[cron] idempotency purge failed:', e)));
     ctx.waitUntil(refreshExpiringInstagramTokens(env).catch((e) => console.error('[cron] instagram refresh failed:', e)));
     ctx.waitUntil(
       pruneOldNewsSnapshots(
@@ -710,7 +723,7 @@ async function refreshExpiringInstagramTokens(env: Env): Promise<void> {
     try {
       const token = await decryptSecret(row.access_token_enc, key, 'Instagram token could not be decrypted.');
       const res = await fetch(
-        `https://graph.instagram.com/refresh_access_token?${new URLSearchParams({ grant_type: 'ig_refresh_token', access_token: token }).toString()}`,
+        `${integrationBase('INSTAGRAM_GRAPH_BASE')}/refresh_access_token?${new URLSearchParams({ grant_type: 'ig_refresh_token', access_token: token }).toString()}`,
       );
       const body = (await res.json().catch(() => null)) as MetaTokenResponse | null;
       const next = String(body?.access_token || '').trim();
@@ -1047,6 +1060,8 @@ async function dispatchAction(
       return generateVariantsPreview(env, storedConfig, payload, (templateId) =>
         storedConfig.spreadsheetId ? sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId) : Promise.resolve(null),
       );
+    case 'generateWeekPlan':
+      return generateWeekPlan(env, storedConfig, payload);
     case 'saveDraftVariants':
       return pipeline.saveDraftVariants(
         storedConfig.spreadsheetId,
@@ -1239,6 +1254,8 @@ async function dispatchAction(
       return uploadDraftDocument(env, payload);
     case 'saveImageAltTexts':
       return saveImageAltTexts(pipeline, sheets, storedConfig.spreadsheetId, payload);
+    case 'saveDocument':
+      return saveDocument(pipeline, sheets, storedConfig.spreadsheetId, payload);
     case 'sendTestMessage':
       return sendTestMessage(env, session, storedConfig, payload);
     case 'triggerGithubAction':
@@ -2461,7 +2478,7 @@ async function handleGmailCallback(request: Request, env: Env): Promise<Response
 }
 
 async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, env: Env): Promise<{ accessToken: string; expiresIn?: number; scope?: string }> {
-  const response = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+  const response = await fetch(`${integrationBase('LINKEDIN_OAUTH_BASE')}/oauth/v2/accessToken`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -2485,7 +2502,7 @@ async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, e
 }
 
 async function exchangeGmailCodeForToken(code: string, redirectUri: string, env: Env): Promise<{ access_token: string; refresh_token?: string }> {
-  const response = await fetch('https://oauth2.googleapis.com/token', {
+  const response = await fetch(`${integrationBase('GOOGLE_OAUTH_BASE')}/token`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -2520,7 +2537,7 @@ async function refreshGmailAccessToken(env: Env, config: StoredConfig): Promise<
     throw new Error(GMAIL_TOKEN_REAUTH_MESSAGE);
   }
 
-  const response = await fetch('https://oauth2.googleapis.com/token', {
+  const response = await fetch(`${integrationBase('GOOGLE_OAUTH_BASE')}/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -2542,7 +2559,7 @@ async function refreshGmailAccessToken(env: Env, config: StoredConfig): Promise<
 
 async function fetchGmailProfile(accessToken: string): Promise<{ email: string }> {
   // Use OAuth userinfo — `gmail.send` does not authorize gmail.googleapis.com/users/me/profile (403).
-  const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+  const response = await fetch(`${integrationBase('GOOGLE_API_BASE')}/oauth2/v3/userinfo`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2559,7 +2576,7 @@ async function fetchGmailProfile(accessToken: string): Promise<{ email: string }
 }
 
 async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri: string, env: Env): Promise<{ token: string; expiresIn?: number }> {
-  const shortResponse = await fetch('https://api.instagram.com/oauth/access_token', {
+  const shortResponse = await fetch(`${integrationBase('INSTAGRAM_OAUTH_BASE')}/oauth/access_token`, {
     method: 'POST',
     body: new URLSearchParams({
       client_id: String(env.INSTAGRAM_APP_ID || '').trim(),
@@ -2577,7 +2594,7 @@ async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri:
   }
 
   const longResponse = await fetch(
-    `https://graph.instagram.com/access_token?${new URLSearchParams({
+    `${integrationBase('INSTAGRAM_GRAPH_BASE')}/access_token?${new URLSearchParams({
       grant_type: 'ig_exchange_token',
       client_secret: String(env.INSTAGRAM_APP_SECRET || '').trim(),
       access_token: shortToken,
@@ -2592,7 +2609,7 @@ async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri:
 
 async function fetchInstagramAccount(accessToken: string): Promise<{ userId: string; username: string }> {
   const response = await fetch(
-    `https://graph.instagram.com/${META_GRAPH_VERSION}/me?fields=user_id,username&access_token=${encodeURIComponent(accessToken)}`,
+    `${integrationBase('INSTAGRAM_GRAPH_BASE')}/${META_GRAPH_VERSION}/me?fields=user_id,username&access_token=${encodeURIComponent(accessToken)}`,
   );
   const payload = (await response.json().catch(() => null)) as InstagramMeResponse | null;
   const firstRecord = payload?.data?.[0];
@@ -2607,7 +2624,7 @@ async function fetchInstagramAccount(accessToken: string): Promise<{ userId: str
 }
 
 async function fetchLinkedInPersonUrn(accessToken: string): Promise<string> {
-  const userInfoResponse = await fetch('https://api.linkedin.com/v2/userinfo', {
+  const userInfoResponse = await fetch(`${integrationBase('LINKEDIN_API_BASE')}/v2/userinfo`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2619,7 +2636,7 @@ async function fetchLinkedInPersonUrn(accessToken: string): Promise<string> {
     return `urn:li:person:${subjectId}`;
   }
 
-  const response = await fetch('https://api.linkedin.com/v2/me', {
+  const response = await fetch(`${integrationBase('LINKEDIN_API_BASE')}/v2/me`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2650,7 +2667,7 @@ async function exchangeMetaCodeForLongLivedToken(code: string, redirectUri: stri
   });
 
   const shortResponse = await fetch(
-    `https://graph.facebook.com/${META_GRAPH_VERSION}/oauth/access_token?${new URLSearchParams({
+    `${integrationBase('META_GRAPH_BASE')}/${META_GRAPH_VERSION}/oauth/access_token?${new URLSearchParams({
       ...Object.fromEntries(baseParams.entries()),
       code,
     }).toString()}`,
@@ -2662,7 +2679,7 @@ async function exchangeMetaCodeForLongLivedToken(code: string, redirectUri: stri
   }
 
   const longResponse = await fetch(
-    `https://graph.facebook.com/${META_GRAPH_VERSION}/oauth/access_token?${new URLSearchParams({
+    `${integrationBase('META_GRAPH_BASE')}/${META_GRAPH_VERSION}/oauth/access_token?${new URLSearchParams({
       grant_type: 'fb_exchange_token',
       client_id: String(env.META_APP_ID || '').trim(),
       client_secret: String(env.META_APP_SECRET || '').trim(),
@@ -2694,7 +2711,7 @@ async function discoverWhatsAppPhoneOptions(accessToken: string): Promise<WhatsA
 
 async function graphApiGet<T>(path: string, accessToken: string): Promise<GraphDataResponse<T>> {
   const separator = path.includes('?') ? '&' : '?';
-  const response = await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}${path}${separator}access_token=${encodeURIComponent(accessToken)}`);
+  const response = await fetch(`${integrationBase('META_GRAPH_BASE')}/${META_GRAPH_VERSION}${path}${separator}access_token=${encodeURIComponent(accessToken)}`);
   const payload = (await response.json().catch(() => null)) as GraphDataResponse<T> | null;
   if (!response.ok) {
     throw new Error(payload?.error?.message || `Meta Graph request failed with status ${response.status}.`);
@@ -3321,14 +3338,7 @@ export async function executeScheduledPublish(env: Env, task: ScheduledPublishTa
   );
 }
 
-async function publishContent(
-  env: Env,
-  userId: string,
-  config: StoredConfig,
-  payload: Record<string, unknown>,
-  _sheets: SheetsGateway,
-  pipeline: PipelineStore,
-): Promise<{
+interface PublishContentResult {
   success: true;
   channel: ChannelId;
   recipientId: string | null;
@@ -3336,7 +3346,37 @@ async function publishContent(
   deliveryMode: 'queued' | 'sent';
   mediaMode: 'image' | 'text';
   scheduledTime?: string;
-}> {
+  /** True when a repeat `idempotencyKey` returned the stored result instead of posting again. */
+  deduped?: boolean;
+}
+
+/** Idempotent entry point: a repeat of the same `idempotencyKey` + topic returns the stored result with `deduped: true`. */
+async function publishContent(
+  env: Env,
+  userId: string,
+  config: StoredConfig,
+  payload: Record<string, unknown>,
+  sheets: SheetsGateway,
+  pipeline: PipelineStore,
+): Promise<PublishContentResult> {
+  const key = parseIdempotencyKey(payload.idempotencyKey);
+  if (!key) return publishContentOnce(env, userId, config, payload, sheets, pipeline);
+  const row = coerceSheetRow(payload.row);
+  return withIdempotency<PublishContentResult>(
+    createD1IdempotencyStore(env.PIPELINE_DB),
+    { userId, key, topicId: String(row.topicId || '').trim(), channel: coerceChannelId(payload.channel) },
+    () => publishContentOnce(env, userId, config, payload, sheets, pipeline),
+  );
+}
+
+async function publishContentOnce(
+  env: Env,
+  userId: string,
+  config: StoredConfig,
+  payload: Record<string, unknown>,
+  _sheets: SheetsGateway,
+  pipeline: PipelineStore,
+): Promise<PublishContentResult> {
   const row = coerceSheetRow(payload.row);
   const channel = coerceChannelId(payload.channel);
   const rawRecipientId = String(payload.recipientId || payload.recipientPhoneNumber || '').trim();
@@ -3344,9 +3384,23 @@ async function publishContent(
     ? normalizeTelegramChatId(rawRecipientId)
     : normalizePhoneNumber(rawRecipientId);
   const message = String(payload.message || row.selectedText || '').trim();
-  const { urls: imageUrls, altTexts: imageAltTexts } = resolvePublishImages(payload, row);
-  const documentUrl = channel === 'linkedin' ? String(payload.documentUrl || '').trim() : '';
-  const documentTitle = String(payload.documentTitle || '').trim().slice(0, 400) || row.topic || 'Document';
+  const { urls: resolvedImageUrls, altTexts: imageAltTexts } = resolvePublishImages(payload, row);
+  let imageUrls = resolvedImageUrls;
+  let documentUrl = channel === 'linkedin' ? String(payload.documentUrl || '').trim() : '';
+  let savedDocumentTitle = '';
+  // No explicit documentUrl key (queue/approve/scheduled publish): fall back to the document saved on the row.
+  // Send documentUrl: '' to force an image/text post even when a document is saved.
+  if (channel === 'linkedin' && payload.documentUrl === undefined) {
+    let savedUrl = String(row.documentUrl || '').trim();
+    savedDocumentTitle = String(row.documentTitle || '').trim();
+    if (!savedUrl) {
+      const stored = await pipeline.getStoredDocument(String(row.topicId || '')).catch(() => null);
+      savedUrl = String(stored?.documentUrl || '').trim();
+      savedDocumentTitle = String(stored?.documentTitle || '').trim();
+    }
+    documentUrl = savedUrl;
+  }
+  const documentTitle = String(payload.documentTitle || savedDocumentTitle || '').trim().slice(0, 400) || row.topic || 'Document';
   const publishedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
   async function markPublishedForChannel(): Promise<void> {
@@ -3407,6 +3461,14 @@ async function publishContent(
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
       scheduledTime: row.postTime!.trim(),
     };
+  }
+
+  if ((channel === 'instagram' || (channel === 'linkedin' && !documentUrl)) && imageUrls.length > 0) {
+    const topicKey = gcsObjectPrefixFromTopicId(String(row.topicId || ''));
+    imageUrls = await prepareImagesForChannel(imageUrls, channel, {
+      upload: (bytes, contentType, ordinal) => uploadBytesToGcs(env, topicKey, ordinal, bytes, contentType),
+      images: env.IMAGES,
+    });
   }
 
   if (channel === 'instagram') {
@@ -3575,7 +3637,8 @@ async function publishContent(
   }
 
   if (channel === 'telegram') {
-    if (!recipientId) {
+    const telegramChatId = recipientId || normalizeTelegramChatId(String(config.telegramRecipients[0]?.chatId || ''));
+    if (!telegramChatId) {
       throw new Error('A valid Telegram chat ID is required.');
     }
 
@@ -3583,7 +3646,7 @@ async function publishContent(
 
     const sendResult = await sendTelegramMessage({
       botToken,
-      chatId: recipientId,
+      chatId: telegramChatId,
       text: message,
       imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
       imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
@@ -3594,7 +3657,7 @@ async function publishContent(
     return {
       success: true,
       channel,
-      recipientId,
+      recipientId: telegramChatId,
       messageId: sendResult.messageId,
       deliveryMode: 'sent',
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
@@ -3710,7 +3773,8 @@ async function publishContent(
     };
   }
 
-  if (!recipientId) {
+  const whatsappRecipient = recipientId || normalizePhoneNumber(String(config.whatsappRecipients[0]?.phoneNumber || ''));
+  if (!whatsappRecipient) {
     throw new Error('A valid WhatsApp recipient phone number is required.');
   }
 
@@ -4423,6 +4487,37 @@ export async function uploadDraftDocument(env: Env, payload: Record<string, unkn
 }
 
 /** Persists per-image alt texts (aligned to the row's selected image URLs) on the draft row. */
+const DOCUMENT_URL_MAX = 2000;
+
+/** Persists (or clears, with an empty documentUrl) the LinkedIn document for a topic row. */
+export async function saveDocument(
+  pipeline: PipelineStore,
+  sheets: SheetsGateway,
+  spreadsheetId: string,
+  payload: Record<string, unknown>,
+): Promise<{ documentUrl: string; documentTitle: string }> {
+  const topicId = String(payload.topicId || '').trim();
+  if (!topicId) throw new Error('topicId is required.');
+  const documentUrl = String(payload.documentUrl ?? '').trim();
+  const documentTitle = String(payload.documentTitle ?? '').trim().slice(0, 400);
+  if (documentUrl) {
+    if (documentUrl.length > DOCUMENT_URL_MAX) throw new Error('documentUrl is too long.');
+    let parsed: URL;
+    try {
+      parsed = new URL(documentUrl);
+    } catch {
+      throw new Error('documentUrl must be a valid https URL.');
+    }
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && /^(localhost|127\.0\.0\.1)$/.test(parsed.hostname))) {
+      throw new Error('documentUrl must be a valid https URL.');
+    }
+  }
+  const row = await findRowForCarouselImpl(pipeline, sheets, spreadsheetId, topicId);
+  if (!row) throw new Error(`Row not found for topicId: ${topicId}`);
+  const saved = await pipeline.saveDocument(spreadsheetId, row, documentUrl, documentUrl ? documentTitle : '');
+  return { documentUrl: saved.documentUrl ?? '', documentTitle: saved.documentTitle ?? '' };
+}
+
 export async function saveImageAltTexts(
   pipeline: PipelineStore,
   sheets: SheetsGateway,

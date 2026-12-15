@@ -187,9 +187,9 @@ export function getPublishChecklist(params: {
   if (carouselPending) {
     items.push({
       id: 'carousel',
-      status: 'warn',
+      status: 'info',
       label: 'Carousel slides',
-      detail: 'Not attached to the post yet. In the Media tab, click "Use these slides as post images".',
+      detail: 'Not attached yet. The slides are rendered and attached automatically when you publish, approve or schedule.',
     });
   }
 

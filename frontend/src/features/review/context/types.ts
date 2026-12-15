@@ -22,6 +22,19 @@ import { type PendingScheduledPublish } from '@/features/scheduled-publish';
 import type { LlmRef, NewsResearchStored, NewsProviderKeys } from '../../../services/configService';
 import { type ImageAltByUrl } from '../../../services/selectedImageUrls';
 import { type SheetVariantForReview } from './utils';
+import { type ChannelPublishResult } from '../../../services/publishChannels';
+
+/** Result of a pre-publish hook (carousel auto-attach): the final image URLs and their alt text. */
+export interface PrePublishResult {
+  imageUrls: string[];
+  altByUrl: Record<string, string>;
+}
+
+/**
+ * Registered by the carousel provider. Runs before Publish / Approve / Schedule so unapplied slides are
+ * rendered, uploaded and selected automatically. Rolls back itself and throws on failure; resolves null when nothing to do.
+ */
+export type PrePublishHook = (onProgress: (message: string) => void) => Promise<PrePublishResult | null>;
 
 export interface CompareState {
   scope: GenerationScope;
@@ -176,6 +189,18 @@ export interface ReviewFlowContextValue {
   handleApprove: () => Promise<void>;
   handlePublishNow: () => Promise<void>;
   publishSubmitting: boolean;
+  /** Short status while publishing ("Attaching slide 2 of 6", "Publishing to Telegram"); null when idle. */
+  publishProgress: string | null;
+  /** Channels this draft publishes to (always contains `deliveryChannel`, listed first). */
+  deliveryChannels: ChannelId[];
+  setDeliveryChannels: (channels: ChannelId[]) => void;
+  /** Per-channel outcome of the last multi-channel publish (empty when none / single channel). */
+  publishResults: ChannelPublishResult[];
+  /** Retries only the channels that failed, reusing their idempotency keys. */
+  handleRetryFailedChannels: () => Promise<void>;
+  dismissPublishResults: () => void;
+  /** The carousel provider registers its auto-attach here. */
+  prePublishRef: React.MutableRefObject<PrePublishHook | null>;
   handleLoadSheetVariant: (index: number) => void;
   handleOpenMediaFromPickTile: (index: number) => void;
   changePickCarouselBy: (direction: -1 | 1) => void;

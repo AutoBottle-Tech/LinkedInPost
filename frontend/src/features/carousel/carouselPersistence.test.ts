@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parsePlansJson, pickWorkingEntry, plansSignature, plansWithSlides, slidesFromEntry } from './carouselPersistence';
+import { parsePlansJson, pickWorkingEntry, plansSignature, plansWithSlides, slidesFromEntry, styleFromEntry } from './carouselPersistence';
 import type { Slide } from './slideModel';
 
 const entry = (variantIndex: number, headline: string) => ({
@@ -51,5 +51,14 @@ describe('carouselPersistence', () => {
     const back = slidesFromEntry(pickWorkingEntry(parsePlansJson(plansSignature(plans))));
     expect(back[0]).toMatchObject({ role: 'cta', headline: 'h' });
     expect(plansSignature([])).toBe('');
+  });
+
+  it('round-trips the carousel style (aspect + theme)', () => {
+    const slides: Slide[] = [{ id: 'a', role: 'cover', headline: 'H', body: '', altText: '' }];
+    const plans = plansWithSlides([], slides, 'instagram', 0, { aspect: '4:5', theme: 'ocean' });
+    expect(styleFromEntry(pickWorkingEntry(plans))).toEqual({ aspect: '4:5', themeId: 'ocean' });
+    // a later save without style keeps the stored one
+    expect(styleFromEntry(pickWorkingEntry(plansWithSlides(plans, slides, 'instagram')))).toEqual({ aspect: '4:5', themeId: 'ocean' });
+    expect(styleFromEntry({ variantIndex: 0, style: { aspect: '9:16' as never, theme: 'x' }, plan: plans[0].plan })).toBeUndefined();
   });
 });

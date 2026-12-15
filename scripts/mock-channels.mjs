@@ -2,7 +2,7 @@
 // Local mock of LinkedIn, Instagram/Facebook Graph, Telegram Bot API and Gemini for UI QA.
 // Usage: node scripts/mock-channels.mjs [port]   (default 8799, MOCK_PORT env also works)
 // Routing: first path segment is the original host, e.g. /api.linkedin.com/rest/posts.
-// Failure injection: header or query `x-mock-fail: 1`, or env MOCK_FAIL=linkedin,instagram,telegram,llm
+// Failure injection: header or query `x-mock-fail: 1`, or env MOCK_FAIL=linkedin,instagram,telegram,llm,gmail
 import http from 'node:http';
 
 const PORT = Number(process.argv[2] || process.env.MOCK_PORT || 8799);
@@ -36,6 +36,12 @@ function send(res, status, body, headers = {}) {
 
 function llmReply(prompt) {
   const topic = (prompt.match(/topic[:"]\s*([^\n"]{3,80})/i) || [])[1] || 'your topic';
+  if (/content calendar/i.test(prompt) && /"items"/.test(prompt)) {
+    const days = Number((prompt.match(/Days:\s*(\d+)/) || [])[1] || 3);
+    const channels = ((prompt.match(/Allowed channels:\s*([^\n(]+)/) || [])[1] || 'linkedin').split(',').map((c) => c.trim()).filter(Boolean);
+    const angles = ['story', 'lesson', 'myth-bust', 'how-to', 'behind-the-scenes', 'question', 'recap'];
+    return JSON.stringify({ items: Array.from({ length: days }, (_, i) => ({ title: `Mock day ${i + 1}: ${topic}`, angle: angles[i % angles.length], channel: channels[i % channels.length], dayOffset: i })) });
+  }
   if (/"variants"/.test(prompt)) {
     return JSON.stringify({
       variants: [1, 2, 3, 4].map((n) => `Mock variant ${n} about ${topic}.\n\nA hook, two useful lines, and a closing question?\n\n#mock #qa`),
@@ -76,7 +82,21 @@ function route(host, path, url, method, headers, bodyBuf) {
     }
   }
   if (host === 'upload.linkedin.mock') return [201, {}];
-  if (host === 'gmail.googleapis.com') return [200, { id: nextId('gmail') }];
+  if (host === 'gmail.googleapis.com') {
+    if (failFor('gmail')) return [401, { error: { code: 401, message: 'Mock: invalid Gmail credentials' } }];
+    return [200, { id: nextId('gmail'), threadId: nextId('thread'), labelIds: ['SENT'] }];
+  }
+  // Google OAuth (Gmail connect): token exchange/refresh and userinfo.
+  if (host === 'oauth2.googleapis.com' && path === '/token') {
+    if (failFor('gmail')) return [400, { error: 'invalid_grant', error_description: 'Mock: bad code' }];
+    return [200, { access_token: 'mock-gmail-token', refresh_token: 'mock-gmail-refresh', expires_in: 3600, token_type: 'Bearer' }];
+  }
+  if (host === 'www.googleapis.com' && path === '/oauth2/v3/userinfo') return [200, { email: 'mock.sender@example.com', sub: 'mock-google-sub' }];
+  // Instagram Business Login short-lived token exchange (long-lived + /me are served by the graph.instagram.com block).
+  if (host === 'api.instagram.com' && path === '/oauth/access_token') {
+    if (failFor('instagram')) return [400, { error_type: 'OAuthException', error_message: 'Mock: invalid code' }];
+    return [200, { access_token: 'mock-ig-short-token', user_id: '17841400000000000' }];
+  }
 
   if (host === 'graph.instagram.com' || host === 'graph.facebook.com') {
     if (failFor('instagram')) return [400, { error: { message: 'Mock: Invalid OAuth access token.', type: 'OAuthException', code: 190 } }];

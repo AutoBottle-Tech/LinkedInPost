@@ -485,7 +485,7 @@ export function ContentScheduleCalendar({
               <p className="text-xs font-medium text-rose-600">{rescheduleFieldError}</p>
             ) : null}
           </div>
-          <DialogFooter className="border-t-0 bg-transparent p-0 pt-2">
+          <DialogFooter className="border-t-0 bg-transparent mx-0 mb-0 p-0 pt-2">
             <Button
               type="button"
               variant="outline"

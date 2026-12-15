@@ -99,7 +99,8 @@ export function ReviewHeader() {
                       type="button"
                       variant="link"
                       onClick={() => setTopicExpanded((v) => !v)}
-                      className="mt-0.5 h-auto p-0 text-left text-[11px] font-semibold"
+                      aria-expanded={topicExpanded}
+                      className="mt-0.5 h-auto p-0 pointer-coarse:min-h-11 text-left text-[11px] font-semibold"
                     >
                       {topicExpanded ? 'Show less' : 'Show full topic'}
                     </Button>
@@ -209,7 +210,8 @@ export function ReviewHeader() {
                       type="button"
                       variant="link"
                       onClick={() => setTopicExpanded((v) => !v)}
-                      className="mt-0.5 h-auto p-0 text-left text-[11px] font-semibold"
+                      aria-expanded={topicExpanded}
+                      className="mt-0.5 h-auto p-0 pointer-coarse:min-h-11 text-left text-[11px] font-semibold"
                     >
                       {topicExpanded ? 'Show less' : 'Show full topic'}
                     </Button>

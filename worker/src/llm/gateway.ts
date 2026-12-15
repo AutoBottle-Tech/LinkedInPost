@@ -2,6 +2,7 @@ import { generateGeminiJson, generateGeminiMultimodalJson } from './providers/ge
 import type { GeminiInlineImagePart } from './providers/gemini';
 import { generateGrokJson } from './providers/grok';
 import { generateOpenrouterJson } from './providers/openrouter';
+import { withRetry } from '@repo/llm-core';
 import type { LlmGenerationOptions, LlmRef, WorkerEnvForLlm } from './types';
 
 function isRetryableLlmError(err: unknown): boolean {
@@ -39,7 +40,13 @@ export async function generateTextJsonWithFallback(
   prompt: string,
 ): Promise<{ text: string; used: LlmRef }> {
   try {
-    const text = await generateForRef(env, primary, prompt);
+    // One quick retry of the primary on 429/5xx-style errors before falling back to the secondary model.
+    const text = await withRetry(() => generateForRef(env, primary, prompt), {
+      maxAttempts: 2,
+      baseDelayMs: 250,
+      maxDelayMs: 1000,
+      shouldRetry: isRetryableLlmError,
+    });
     return { text, used: primary };
   } catch (firstErr) {
     if (!fallback || !isRetryableLlmError(firstErr)) {

@@ -148,6 +148,27 @@ After deployment, copy the Worker URL into the frontend as `VITE_WORKER_URL`.
 
 The production URL must return JSON from `GET /`. If it returns HTML, that hostname is serving a static deployment and should not be used as the frontend backend URL.
 
+### Optional variables
+
+| Variable | Purpose |
+|---|---|
+| `WHATSAPP_TEMPLATE_NAME` | Name of an approved WhatsApp message template (one body parameter = the post text). When set, a free-form send rejected because the 24h customer-service window is closed (error 131047) is retried as this template. Unset = no fallback, the user sees the window-closed error. |
+| `IMAGES` (binding) | Cloudflare Images binding (`"images": { "binding": "IMAGES" }` in `wrangler.jsonc`). Enables server-side JPEG re-encoding of non-JPEG images for Instagram. Not enabled by default. |
+| `*_BASE` (`INSTAGRAM_GRAPH_BASE`, `INSTAGRAM_OAUTH_BASE`, `LINKEDIN_API_BASE`, `LINKEDIN_OAUTH_BASE`, `META_GRAPH_BASE`, `TELEGRAM_API_BASE`, `WHATSAPP_GRAPH_BASE`, `GMAIL_API_BASE`, `GOOGLE_OAUTH_BASE`, `GOOGLE_API_BASE`, `GEMINI_BASE`) | Override API hosts so `scripts/mock-channels.mjs` can stand in locally (see `docs/qa/MOCKS.md`). Defaults are the real hosts. |
+
+### Publish-time image handling (decision)
+
+* Drive-sourced images (`drive.google.com` links) are copied into workspace storage (GCS) just before an Instagram or LinkedIn image publish, and the stored URL replaces the Drive link on the published row.
+* Instagram accepts JPEG only. Workers have no built-in image encoder (no canvas/sharp/wasm codec is bundled), so non-JPEG images are re-encoded only when the optional `IMAGES` binding is configured. Without it the publish fails early with an actionable message ("Slide N is a PNG; Instagram needs JPEG ...") and the frontend is expected to convert images to JPEG (canvas `toBlob('image/jpeg')`) before upload.
+
+### Publish idempotency, documents, week plans
+
+* `publishContent` accepts an optional `idempotencyKey` (string, at most 100 chars). A repeat with the same key and topic returns the stored result with `deduped: true` without re-posting; failures are never stored; a concurrent duplicate gets an "already in progress" error. Keys expire after 24h (D1 table `publish_idempotency`, purged by the daily cron).
+* `saveDocument {topicId, documentUrl, documentTitle}` stores a LinkedIn document (PDF carousel) on the row; queue/approve/scheduled LinkedIn publishes use it when the request has no `documentUrl` key (send `documentUrl: ""` to force an image/text post).
+* `saveCarouselPlans` entries may carry `style: {aspect: "1:1" | "4:5", theme: string(<=32)}`; it comes back in `carouselPlansJson`.
+* `bulkImportCampaign` posts accept `channel` (`linkedin|instagram|telegram|whatsapp|gmail`, stored as the row's delivery channel) and `postDate` (YYYY-MM-DD; alias for `date` when `date` is omitted).
+* `generateWeekPlan {theme, days: 1..14, channels[]}` returns `{items: [{title, angle, channel, dayOffset}], source: "llm" | "fallback"}`; without a usable LLM it falls back to rotating angles (story, lesson, myth-bust, how-to, behind-the-scenes, question, recap).
+
 ## Backend behavior
 
 * The Worker verifies the Google ID token on every request.

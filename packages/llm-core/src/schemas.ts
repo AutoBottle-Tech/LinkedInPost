@@ -5,7 +5,7 @@ export const llmProviderIdSchema = z.enum(LLM_PROVIDER_IDS);
 
 export const llmRefSchema = z.object({
   provider: llmProviderIdSchema,
-  model: z.string(),
+  model: z.string().trim().min(1, 'model is required'),
 });
 
 export const llmModelOptionSchema = z.object({

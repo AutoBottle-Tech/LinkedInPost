@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bot, ChevronDown, ChevronRight, Pencil, RefreshCw, RotateCw, Send, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -96,6 +96,9 @@ export function EventDetailAndEdit({
   const [channelChoice, setChannelChoice] = useState<ChannelId>(initialChannel);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
+  /** Sync guard against double fire; state alone lags one render behind rapid clicks. */
+  const publishInFlightRef = useRef(false);
+  const scheduleInFlightRef = useRef(false);
 
   const effectiveTime = topic.startTime ?? defaultSlotTime;
   const usingDefaultSlot = !topic.startTime?.trim();
@@ -139,22 +142,27 @@ export function EventDetailAndEdit({
       : topicQueueModal.workspaceChannel;
     const channelChanged = channelChoice !== currentChannel;
     if (Object.keys(patch).length === 0 && !channelChanged) return;
+    if (scheduleInFlightRef.current) return;
+    scheduleInFlightRef.current = true;
     setScheduleBusy(true);
     try {
       if (channelChanged) await topicQueueModal.onSetChannel(topic, channelChoice);
       if (Object.keys(patch).length > 0) onSave(patch);
       else onClose();
     } finally {
+      scheduleInFlightRef.current = false;
       setScheduleBusy(false);
     }
   }
 
   async function handleQueuePublish() {
-    if (!topicQueueModal) return;
+    if (!topicQueueModal || publishInFlightRef.current) return;
+    publishInFlightRef.current = true;
     setPublishBusy(true);
     try {
       await topicQueueModal.onPublish(topic);
     } finally {
+      publishInFlightRef.current = false;
       setPublishBusy(false);
     }
   }

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { StarterEmptyState } from '@/features/onboarding/StarterEmptyState';
 import { RefreshCw, RotateCw, Send, Trash2, Bot, PenLine, FileEdit, LayoutList, CalendarDays } from 'lucide-react';
 import { cn } from '../../../lib/cn';
 import { type AppSession, type ContentPattern, type GenWorkerGenerateRequest } from '../../../services/backendApi';
@@ -136,6 +138,7 @@ export function DashboardQueue({
   const rowHasActiveScheduledPublish = (row: SheetRow) =>
     rowMatchesPendingScheduledPublish(row, pendingScheduledPublish, effectiveChannel(row, selectedChannel));
 
+  const navigate = useNavigate();
   const [selectedTopicIds, setSelectedTopicIds] = useState<Set<string>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkChannelOpen, setBulkChannelOpen] = useState(false);
@@ -432,6 +435,13 @@ export function DashboardQueue({
         <div
           role="tablist"
           aria-label="Topics layout"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+            e.preventDefault();
+            const next = topicsViewMode === 'list' ? 'calendar' : 'list';
+            setTopicsViewMode(next);
+            requestAnimationFrame(() => e.currentTarget.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
+          }}
           className="flex shrink-0 rounded-lg border border-violet-200/70 bg-white/60 p-0.5 shadow-sm"
         >
           {(
@@ -445,11 +455,12 @@ export function DashboardQueue({
               type="button"
               role="tab"
               aria-selected={topicsViewMode === mode}
+              tabIndex={topicsViewMode === mode ? 0 : -1}
               aria-label={label}
               title={label}
               onClick={() => setTopicsViewMode(mode)}
               className={cn(
-                'flex min-h-9 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
+                'flex min-h-9 min-w-9 justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
                 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
                 topicsViewMode === mode ? 'bg-primary text-white shadow-sm' : 'text-muted hover:text-ink',
               )}
@@ -539,6 +550,13 @@ export function DashboardQueue({
             ))}
           </div>
         ) : filteredRows.length === 0 ? (
+          rows.length === 0 ? (
+            <StarterEmptyState
+              onAddTopic={() => document.querySelector<HTMLInputElement>('input[placeholder^="Add a topic"]')?.focus()}
+              onPlanWeek={() => navigate('/campaign')}
+              onConnectChannels={() => navigate('/connections')}
+            />
+          ) : (
           <div className="glass-panel rounded-2xl border border-dashed border-violet-200/50 px-6 py-16 text-center">
             <div className="glass-inset mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full text-muted">
               <Bot className="h-6 w-6" strokeWidth={1.5} />
@@ -550,6 +568,7 @@ export function DashboardQueue({
               <p className="mt-2 text-sm text-muted">Type an idea in the Add topic box at the top, then generate a draft.</p>
             ) : null}
           </div>
+          )
         ) : topicsViewMode === 'calendar' ? (
           topicsWithCalendarDate.length === 0 ? (
             <div className="glass-panel rounded-2xl border border-dashed border-violet-200/50 px-6 py-14 text-center">

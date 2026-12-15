@@ -107,7 +107,7 @@ export function WorkspaceHeader({
               variant="secondary"
               size="icon-lg"
               onClick={onOpenMobileSidebar}
-              className="glass-inset size-9 shrink-0 cursor-pointer rounded-lg text-ink md:hidden"
+              className="glass-inset size-9 pointer-coarse:size-11 shrink-0 cursor-pointer rounded-lg text-ink md:hidden"
               aria-label="Open menu"
               aria-controls="workspace-sidebar"
             >
@@ -134,7 +134,7 @@ export function WorkspaceHeader({
             variant="secondary"
             size="icon-lg"
             onClick={onOpenMobileSidebar}
-            className="glass-inset size-9 shrink-0 cursor-pointer rounded-lg text-ink md:hidden"
+            className="glass-inset size-9 pointer-coarse:size-11 shrink-0 cursor-pointer rounded-lg text-ink md:hidden"
             aria-label="Open menu"
             aria-controls="workspace-sidebar"
           >
@@ -160,7 +160,7 @@ export function WorkspaceHeader({
             placeholder="Add a topic…"
             aria-label="New topic title"
             readOnly={addTopicForm.addingTopic}
-            className="h-10 min-w-0 flex-1 rounded-lg border-violet-200/50 bg-white/90 px-3 text-sm text-ink shadow-sm transition-[border-color,box-shadow] duration-200 placeholder:text-muted/70 hover:border-violet-300 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:shadow-md lg:h-9"
+            className="h-10 pointer-coarse:h-11 min-w-0 flex-1 rounded-lg border-violet-200/50 bg-white/90 px-3 text-sm text-ink shadow-sm transition-[border-color,box-shadow] duration-200 placeholder:text-muted/70 hover:border-violet-300 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:shadow-md lg:h-9"
           />
           <Button
             type="submit"
@@ -216,7 +216,7 @@ export function WorkspaceHeader({
           onClick={() => onRefreshQueue?.()}
           disabled={!onRefreshQueue || queueLoading}
           className={clsx(
-            'h-9 min-h-9 gap-2 rounded-lg border px-3 text-xs font-medium transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer lg:px-4',
+            'h-9 min-h-9 pointer-coarse:min-w-11 gap-2 rounded-lg border px-3 text-xs font-medium transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer lg:px-4',
             highlightRefreshQueue
               ? 'animate-refresh-hint border-violet-400/80 bg-violet-50/90 text-violet-950 shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:border-violet-500 hover:bg-violet-50'
               : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 active:bg-slate-100',
@@ -232,7 +232,7 @@ export function WorkspaceHeader({
           variant="secondary"
           size="sm"
           onClick={onLogout}
-          className="h-9 min-h-9 gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-all duration-200 hover:border-slate-300 hover:bg-slate-50 active:bg-slate-100 focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer lg:px-4"
+          className="h-9 min-h-9 pointer-coarse:min-w-11 gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-all duration-200 hover:border-slate-300 hover:bg-slate-50 active:bg-slate-100 focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer lg:px-4"
           aria-label="Log out"
         >
           <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden />

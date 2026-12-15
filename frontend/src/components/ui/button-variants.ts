@@ -23,10 +23,10 @@ export const buttonVariants = cva(
         lg: "min-h-11 px-5 py-3 text-base rounded-xl gap-2",
         /** Text-only / chip-like controls; avoids min-height fighting link or icon overrides */
         inline: "h-auto min-h-0 min-w-0 gap-1 rounded-md p-0 text-sm font-semibold",
-        icon: "size-8 min-h-8 min-w-8 p-0",
+        icon: "size-8 min-h-8 min-w-8 pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 p-0",
         "icon-xs": "size-6 min-h-6 min-w-6 rounded-[min(var(--radius-md),10px)] p-0 in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
-        "icon-sm": "size-7 min-h-7 min-w-7 rounded-[min(var(--radius-md),12px)] p-0 in-data-[slot=button-group]:rounded-lg",
-        "icon-lg": "size-9 min-h-9 min-w-9 p-0",
+        "icon-sm": "size-7 min-h-7 min-w-7 pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 rounded-[min(var(--radius-md),12px)] p-0 in-data-[slot=button-group]:rounded-lg",
+        "icon-lg": "size-9 min-h-9 min-w-9 pointer-coarse:size-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11 p-0",
       },
     },
     defaultVariants: {

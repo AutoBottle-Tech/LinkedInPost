@@ -5,6 +5,7 @@ import { WorkspaceChromeProvider } from './WorkspaceChromeProvider';
 import { AppSidebar, type WorkspaceNavPage } from './AppSidebar';
 import { readSidebarCollapsed, writeSidebarCollapsed } from './sidebarStorage';
 import { WorkspaceHeader } from './WorkspaceHeader';
+import { OfflineBanner } from './OfflineBanner';
 import { type AppSession } from '../../services/backendApi';
 import { type GoogleIdTokenProfile } from '../../utils/googleIdTokenProfile';
 
@@ -86,7 +87,7 @@ export function WorkspaceShell({
       <KeyboardShortcutsDialog />
       <a
         href="#workspace-main"
-        className="sr-only left-4 top-4 z-[100] rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-primary-fg shadow-lg focus:fixed focus:not-sr-only"
+        className="sr-only left-4 top-4 z-[100] rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-primary-fg shadow-lg focus:fixed focus:not-sr-only focus:inline-flex focus:min-h-11 focus:items-center"
       >
         Skip to main content
       </a>
@@ -106,6 +107,7 @@ export function WorkspaceShell({
             onOpenMobileSidebar={openMobileSidebar}
             onLogout={handleLogout}
           />
+          <OfflineBanner />
           <main
             id="workspace-main"
             tabIndex={-1}

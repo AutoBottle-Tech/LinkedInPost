@@ -70,6 +70,7 @@ export const DraftTextareaWithHighlight = forwardRef<HTMLTextAreaElement, DraftT
       >
         <div
           ref={mirrorRef}
+          dir="auto"
           className={cn(
             'col-start-1 row-start-1 overflow-auto whitespace-pre-wrap break-words text-ink [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
             editorTypographyClassName,
@@ -82,6 +83,7 @@ export const DraftTextareaWithHighlight = forwardRef<HTMLTextAreaElement, DraftT
         </div>
         <textarea
           ref={ref}
+          dir="auto"
           spellCheck={spellCheck}
           value={value}
           {...textareaProps}

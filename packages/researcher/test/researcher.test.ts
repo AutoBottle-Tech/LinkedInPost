@@ -5,6 +5,8 @@ import { fetchRssFeed, decodeEntities } from '../src/providers/rss';
 import { fetchNewsApiEverything, fetchNewsDataIo, inWindow } from '../src/providers/newsApis';
 import { runNewsResearch } from '../src/search';
 import { trimForPrompt } from '../src/trim';
+import { httpTuning, MAX_RSS_BYTES } from '../src/http';
+import { beforeEach } from 'vitest';
 import type { ResearchArticle } from '../src/types';
 
 const art = (o: Partial<ResearchArticle>): ResearchArticle => ({
@@ -17,6 +19,7 @@ function stubFetch(map: (url: string) => { status?: number; body: string }) {
     return new Response(r.body, { status: r.status ?? 200 });
   }));
 }
+beforeEach(() => { httpTuning.baseDelayMs = 0; httpTuning.maxDelayMs = 0; });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('dedupe', () => {
@@ -120,5 +123,79 @@ describe('trim', () => {
     const refs = trimForPrompt(many);
     expect(refs.length).toBeGreaterThan(0);
     expect(refs.length).toBeLessThan(100);
+  });
+});
+
+describe('retry, timeout and caps', () => {
+  const rss = `<rss><channel><title>F</title><item><title>In</title><link>https://x.com/in</link><pubDate>Fri, 02 Jan 2026 10:00:00 GMT</pubDate></item></channel></rss>`;
+
+  it('retries 503 then succeeds (RSS)', async () => {
+    let n = 0;
+    const f = vi.fn(async () => (++n < 3 ? new Response('', { status: 503 }) : new Response(rss)));
+    vi.stubGlobal('fetch', f);
+    const out = await fetchRssFeed('https://x.com/f', 'f');
+    expect(out).toHaveLength(1);
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up after 3 tries on persistent 500', async () => {
+    const f = vi.fn(async () => new Response('', { status: 500 }));
+    vi.stubGlobal('fetch', f);
+    await expect(fetchRssFeed('https://x.com/f', 'f')).rejects.toThrow('RSS HTTP 500');
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry 404 or 401', async () => {
+    const f = vi.fn(async () => new Response('nope', { status: 401 }));
+    vi.stubGlobal('fetch', f);
+    await expect(fetchNewsApiEverything({ NEWSAPI_KEY: 'k' }, 'q', '2020-01-01', '2021-01-01')).rejects.toThrow('NewsAPI 401');
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries network errors and honours Retry-After on 429', async () => {
+    let n = 0;
+    const f = vi.fn(async () => {
+      n++;
+      if (n === 1) throw new TypeError('fetch failed');
+      if (n === 2) return new Response('', { status: 429, headers: { 'retry-after': '0' } });
+      return new Response(JSON.stringify({ articles: [{ title: 'T', url: 'https://n.com/1', publishedAt: '2026-01-02T00:00:00Z' }] }));
+    });
+    vi.stubGlobal('fetch', f);
+    const out = await fetchNewsApiEverything({ NEWSAPI_KEY: 'k' }, 'q', '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z');
+    expect(out).toHaveLength(1);
+    expect(f).toHaveBeenCalledTimes(3);
+  });
+
+  it('passes an abort signal (per-request timeout)', async () => {
+    const f = vi.fn(async (_u: string, init?: RequestInit) => {
+      expect(init?.signal).toBeDefined();
+      return new Response(rss);
+    });
+    vi.stubGlobal('fetch', f);
+    await fetchRssFeed('https://x.com/f', 'f');
+  });
+
+  it('caps RSS response size', async () => {
+    const huge = `<rss><channel><title>F</title><item><title>In</title><link>https://x.com/in</link></item>${'<!-- pad -->'.repeat(Math.ceil(MAX_RSS_BYTES / 8))}<item><title>Late</title><link>https://x.com/late</link></item></channel></rss>`;
+    stubFetch(() => ({ body: huge }));
+    const out = await fetchRssFeed('https://x.com/f', 'f');
+    expect(out.map((a) => a.title)).toEqual(['In']);
+  });
+
+  it('runs providers in parallel and keeps results + warnings when one fails', async () => {
+    stubFetch((u) => {
+      if (u.includes('newsapi.org')) return { status: 400, body: 'bad key' };
+      if (u.includes('gnews.io')) return { body: JSON.stringify({ articles: [{ title: 'G', url: 'https://g.com/1', publishedAt: '2026-01-02T00:00:00Z' }] }) };
+      return { body: rss };
+    });
+    const stored = normalizeNewsResearchStored({ rssFeeds: [{ id: 'a', url: 'https://good.com/f' }], apis: { newsapi: true, gnews: true } });
+    const r = await runNewsResearch(
+      { NEWSAPI_KEY: 'k', GNEWS_API_KEY: 'k' },
+      stored,
+      { topicId: '1', topic: 'ai', date: '2026-01-02', windowStart: '2026-01-01T00:00:00Z', windowEnd: '2026-01-03T00:00:00Z' },
+    );
+    expect(r.articles.map((a) => a.title).sort()).toEqual(['G', 'In']);
+    expect(r.providersUsed.sort()).toEqual(['gnews', 'rss']);
+    expect(r.warnings).toEqual([expect.stringContaining('NewsAPI: NewsAPI 400')]);
   });
 });

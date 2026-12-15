@@ -39,20 +39,39 @@ export async function downloadAll(blobs: Blob[], nameFor: (i: number) => string,
 }
 
 export interface LinkedInDocumentPublishInput {
-  api: Pick<BackendApi, 'uploadDraftDocument' | 'publishContent'>;
+  api: Pick<BackendApi, 'uploadDraftDocument' | 'publishContent' | 'saveDocument'>;
   idToken: string;
   row: SheetRow;
   message: string;
   pdf: Blob;
   title: string;
+  /** Reused on Retry so a repeat cannot post twice. */
+  idempotencyKey?: string;
+}
+
+/** Uploads the PDF and persists it on the topic row (`saveDocument`) so scheduled / queued LinkedIn publish use it. */
+export async function saveLinkedInDocument(input: {
+  api: Pick<BackendApi, 'uploadDraftDocument' | 'saveDocument'>;
+  idToken: string;
+  topicId: string;
+  pdf: Blob;
+  title: string;
+}): Promise<{ documentUrl: string; documentTitle: string }> {
+  const { api, idToken, topicId, pdf, title } = input;
+  const { documentUrl } = await api.uploadDraftDocument(idToken, pdf, `${fileStem(title)}.pdf`, topicId);
+  if (!documentUrl) throw new Error('The PDF upload did not return a link.');
+  return api.saveDocument(idToken, topicId, documentUrl, title.slice(0, 200));
 }
 
 /** Uploads the PDF, then publishes it to LinkedIn as a native document post (documentUrl + documentTitle). */
 export async function publishLinkedInDocument(input: LinkedInDocumentPublishInput): Promise<PublishContentResult> {
-  const { api, idToken, row, message, pdf, title } = input;
+  const { api, idToken, row, message, pdf, title, idempotencyKey } = input;
   const { documentUrl } = await api.uploadDraftDocument(idToken, pdf, `${fileStem(title)}.pdf`, row.topicId);
   if (!documentUrl) throw new Error('The PDF upload did not return a link.');
+  // Persist for queue/schedule too (best effort; the immediate publish below passes the URL explicitly).
+  await api.saveDocument(idToken, row.topicId, documentUrl, title.slice(0, 200)).catch((e) => console.warn('[carousel] saveDocument failed', e));
   return api.publishContent(idToken, {
+    ...(idempotencyKey ? { idempotencyKey } : {}),
     row,
     channel: 'linkedin',
     message,

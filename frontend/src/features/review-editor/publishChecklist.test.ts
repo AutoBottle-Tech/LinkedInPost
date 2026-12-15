@@ -32,10 +32,10 @@ describe('getPublishChecklist', () => {
 });
 
 describe('getPublishChecklist carousel pending', () => {
-  it('warns (without blocking) when carousel slides are not attached yet', () => {
+  it('notes (without blocking) that carousel slides will be attached on publish', () => {
     const items = getPublishChecklist({ channel: 'linkedin', text: 'Hello', imageUrls: [], carouselPending: true });
     const item = items.find((i) => i.id === 'carousel');
-    expect(item?.status).toBe('warn');
+    expect(item?.status).toBe('info');
     expect(items.some((i) => i.status === 'fail')).toBe(false);
   });
   it('omits the carousel item when nothing is pending', () => {

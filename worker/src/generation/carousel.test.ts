@@ -22,6 +22,12 @@ describe('carousel schemas', () => {
     expect(parseCarouselPlansJson('')).toEqual([]);
     expect(serializeCarouselPlans(undefined)).toBe('');
   });
+  it('keeps optional style (aspect/theme) and rejects bad aspect', () => {
+    const style = { aspect: '4:5' as const, theme: 'ocean' };
+    expect(parseCarouselPlansJson(serializeCarouselPlans([{ variantIndex: 0, plan, style }]))).toEqual([{ variantIndex: 0, plan, style }]);
+    expect(sanitizeCarouselPlans([{ variantIndex: 0, plan, style: { aspect: '16:9', theme: 'x' } }])).toHaveLength(0);
+    expect(sanitizeCarouselPlans([{ variantIndex: 0, plan, style: { aspect: '1:1', theme: 'x'.repeat(33) } }])).toHaveLength(0);
+  });
   it('parses format', () => {
     expect(parseGenerationFormat('carousel')).toBe('carousel');
     expect(parseGenerationFormat('single')).toBe('single');

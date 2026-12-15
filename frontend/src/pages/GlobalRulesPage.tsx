@@ -762,7 +762,7 @@ export function GlobalRulesPage({
                 treatTrimAsNoChanges={false}
               />
             </div>
-            <DialogFooter className="border-t-0 bg-transparent p-0 pt-2 sm:justify-end">
+            <DialogFooter className="border-t-0 bg-transparent mx-0 mb-0 p-0 pt-2 sm:justify-end">
               <Button type="button" variant="outline" onClick={() => setTemplateDialogOpen(false)}>
                 Cancel
               </Button>

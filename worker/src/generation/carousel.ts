@@ -16,9 +16,16 @@ export const CarouselPlanSchema = z.object({
   source: z.enum(['llm', 'fallback']),
 });
 
+/** Frontend slide styling, persisted with the plan so it survives reloads and devices. */
+export const CarouselStyleSchema = z.object({
+  aspect: z.enum(['1:1', '4:5']),
+  theme: z.string().max(32),
+});
+
 export const CarouselPlanEntrySchema = z.object({
   variantIndex: z.number().int().min(0).max(3),
   plan: CarouselPlanSchema,
+  style: CarouselStyleSchema.optional(),
 });
 
 export const CarouselPlansSchema = z.array(CarouselPlanEntrySchema).max(4);

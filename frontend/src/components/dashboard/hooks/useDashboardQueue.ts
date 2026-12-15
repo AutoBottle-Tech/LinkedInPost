@@ -1,3 +1,4 @@
+import { isEditorHeldOpen } from '../../../services/publishKeyBridge';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type DraftPreviewSelection, type SheetRow } from '../../../services/sheets';
 import type { CarouselPlanResult, NewsResearchSearchPayload, NewsResearchSearchResult, GenWorkerGenerateRequest } from '../../../services/backendApi';
@@ -84,7 +85,13 @@ export function useDashboardQueue({
   const [newTopic, setNewTopic] = useState('');
   /** Topic id of the row most recently added in this session; the dashboard auto-selects it. */
   const [lastAddedTopicId, setLastAddedTopicId] = useState<string | null>(null);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [actionLoading, setActionLoadingState] = useState<string | null>(null);
+  /** Synchronous in-flight guard: React state lags a render, so rapid double clicks could both pass a state check. */
+  const actionInFlightRef = useRef(false);
+  const setActionLoading = useCallback((key: string | null) => {
+    actionInFlightRef.current = key !== null;
+    setActionLoadingState(key);
+  }, []);
   const [deletingRowIndex, setDeletingRowIndex] = useState<number | null>(null);
   /** Topic IDs with a draft GitHub dispatch already sent; row stays busy until sheet leaves Pending or timeout. */
   const [draftDispatchPendingTopicIds, setDraftDispatchPendingTopicIds] = useState<string[]>([]);
@@ -636,7 +643,7 @@ export function useDashboardQueue({
   );
 
   const publishRowToSelectedChannel = async (row: SheetRow) => {
-    if (actionLoading !== null) return;
+    if (actionInFlightRef.current || actionLoading !== null) return;
 
     const rowChannel = effectiveChannel(row, selectedChannel);
     const rowChannelOption = getChannelOption(rowChannel);
@@ -718,7 +725,7 @@ export function useDashboardQueue({
     selectedImageUrlsJson?: string,
     altTexts?: string[],
   ) => {
-    if (actionLoading !== null) return;
+    if (actionInFlightRef.current || actionLoading !== null) return;
 
     if (
       rowMatchesPendingScheduledPublish(
@@ -856,7 +863,7 @@ export function useDashboardQueue({
           description: `Publishing for "${mergedRow.topic}" is queued for ${getChannelLabel(mergedChannel)} at ${result.scheduledTime || mergedRow.postTime}. You can cancel from the editor or delivery panel until then.`,
         });
       }
-      onAfterApprove?.();
+      if (!isEditorHeldOpen(row.topicId)) onAfterApprove?.();
     } catch (error) {
       handleFailure(error, `Failed to send the approved message to ${getChannelLabel(effectiveChannel(row, selectedChannel))}.`);
     } finally {

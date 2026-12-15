@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Check, Download, FileText, Loader2, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useReviewFlow } from '../review/context/useReviewFlow';
@@ -6,6 +6,7 @@ import { useReviewFlowEditor } from '../review/context/ReviewFlowEditorContext';
 import { friendlyError } from '../review/context/friendlyError';
 import { cn } from '@/lib/cn';
 import { BackendApi } from '@/services/backendApi';
+import { PublishAttemptKeys } from '@/services/publishIdempotency';
 import { readStoredIdToken } from '@/services/authToken';
 import { downloadAll, downloadBlob, fileStem, publishLinkedInDocument, slidesToPdfBlob } from './carouselExport';
 import { useCarousel } from './useCarousel';
@@ -27,14 +28,15 @@ type ExportState = { kind: 'idle' } | { kind: 'working'; label: string } | { kin
 const fieldCls = 'w-full rounded-md border border-border bg-white px-2 py-1.5 text-sm text-ink focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30';
 
 export function CarouselBuilder() {
-  const { sheetRow, deliveryChannel, selectedImageUrls, setSelectedImageUrls, handleUploadImageOption, setImageAltByUrl, onGenerateCarouselPlans } = useReviewFlow();
+  const { sheetRow, deliveryChannel, selectedImageUrls, onGenerateCarouselPlans } = useReviewFlow();
   const { editorText } = useReviewFlowEditor();
-  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex, syncStatus, appliedSig, setAppliedSig } = useCarousel();
+  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex, syncStatus, appliedSig, applyNow } = useCarousel();
   const [gen, setGen] = useState<GenState>({ kind: 'idle' });
   const [apply, setApply] = useState<ApplyState>({ kind: 'idle' });
   const [announce, setAnnounce] = useState('');
   const [exp, setExp] = useState<ExportState>({ kind: 'idle' });
   const [altSaveWarning, setAltSaveWarning] = useState(false);
+  const docKeys = useRef(new PublishAttemptKeys());
 
   const supported = isCarouselChannel(deliveryChannel);
   const lim = getCarouselLimits(deliveryChannel);
@@ -95,39 +97,13 @@ export function CarouselBuilder() {
   };
 
   const applyToPost = async () => {
-    const theme = SLIDE_THEMES.find((t) => t.id === themeId) ?? SLIDE_THEMES[0];
-    const previous = selectedImageUrls;
     setApply({ kind: 'working', done: 0, total: slides.length });
     try {
-      const blobs: Blob[] = [];
-      for (let i = 0; i < slides.length; i += 1) blobs.push(await renderSlideToBlob(slides[i], i, slides.length, { aspect, theme }));
-      setSelectedImageUrls([]);
-      const altByUrl: Record<string, string> = {};
-      const uploaded: string[] = [];
-      for (let i = 0; i < blobs.length; i += 1) {
-        const url = await handleUploadImageOption(new File([blobs[i]], `carousel-slide-${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
-        // Per-slide alt text travels with the image URL to publish (Instagram child alt_text, LinkedIn image altText).
-        altByUrl[url] = slides[i].altText.trim() || defaultAltText(slides[i]);
-        uploaded.push(url);
-        setApply({ kind: 'working', done: i + 1, total: blobs.length });
-      }
-      setImageAltByUrl((prev) => ({ ...prev, ...altByUrl }));
-      // Persist alt text on the row so queue, approve/schedule and scheduled publish use it too (best effort).
-      setAltSaveWarning(false);
-      const token = readStoredIdToken();
-      if (token && sheetRow.topicId) {
-        try {
-          await api.saveImageAltTexts(token, sheetRow.topicId, uploaded.map((u) => altByUrl[u] ?? ''));
-        } catch (error) {
-          console.warn('[carousel] could not save alt text on the topic', error);
-          setAltSaveWarning(true);
-        }
-      }
-      setAppliedSig(sig);
+      const result = await applyNow((done, total) => setApply({ kind: 'working', done, total }));
+      setAltSaveWarning(result.altSaveFailed);
       setApply({ kind: 'done' });
-      setAnnounce(`${blobs.length} slide images added to the post.`);
+      setAnnounce(`${result.urls.length} slide images added to the post.`);
     } catch (error) {
-      setSelectedImageUrls(previous);
       setApply({ kind: 'error', message: friendlyError(error, 'Could not upload the slides.').details || 'Could not upload the slide images. Your previous images were kept. Try again.' });
     }
   };
@@ -168,7 +144,9 @@ export function CarouselBuilder() {
     if (!window.confirm('Publish this carousel to LinkedIn now as a document post, using the post text as the caption?')) return 'Publishing cancelled.';
     const pdf = await slidesToPdfBlob(await renderAll('Rendering slide'), deckTitle);
     setExp({ kind: 'working', label: 'Uploading the PDF and publishing to LinkedIn…' });
-    await publishLinkedInDocument({ api, idToken: token, row: sheetRow, message: editorText.trim(), pdf, title: deckTitle });
+    docKeys.current.syncFingerprint(JSON.stringify([editorText.trim(), sig]));
+    await publishLinkedInDocument({ api, idToken: token, row: sheetRow, message: editorText.trim(), pdf, title: deckTitle, idempotencyKey: docKeys.current.keyFor('linkedin') });
+    docKeys.current.release('linkedin');
     return 'Published to LinkedIn as a document carousel.';
   });
 
@@ -246,7 +224,7 @@ export function CarouselBuilder() {
                 <li key={s.id} data-testid="slide-card" className={cn('rounded-xl border bg-white p-2.5 shadow-sm transition-colors', active ? 'border-primary/60 ring-1 ring-primary/30' : 'border-border')}
                   onFocusCapture={() => { if (!active) setActiveIndex(i); }}>
                   <div className="flex items-center gap-2">
-                    <div className="w-14 shrink-0 overflow-hidden rounded-md border border-border"><SlideCanvas slide={s} index={i} total={slides.length} aspect={aspect} themeId={themeId} width={112} /></div>
+                    <div className="w-14 shrink-0 overflow-hidden rounded-md border border-border"><SlideCanvas slide={s} index={i} total={slides.length} aspect={aspect} themeId={themeId} width={112} decorative /></div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-ink">Slide {i + 1} <span className="font-normal capitalize text-muted">· {s.role}</span></p>
                     </div>
@@ -263,12 +241,12 @@ export function CarouselBuilder() {
                       if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); move(i, i + 1); }
                     }}>
                     <label htmlFor={hid} className="block text-[11px] font-semibold text-ink/80">Headline <span className="font-normal text-muted tabular-nums">{s.headline.length}/{lim.headlineMax}</span></label>
-                    <input id={hid} className={fieldCls} value={s.headline} maxLength={lim.headlineMax} onChange={(e) => setSlides((p) => updateSlide(p, s.id, { headline: e.target.value }))} />
+                    <input id={hid} dir="auto" className={fieldCls} value={s.headline} maxLength={lim.headlineMax} onChange={(e) => setSlides((p) => updateSlide(p, s.id, { headline: e.target.value }))} />
                     <label htmlFor={`${hid}-b`} className="block text-[11px] font-semibold text-ink/80">Body <span className="font-normal text-muted tabular-nums">{s.body.length}/{lim.bodyMax}</span></label>
-                    <textarea id={`${hid}-b`} rows={2} className={fieldCls} value={s.body} maxLength={lim.bodyMax} onChange={(e) => setSlides((p) => updateSlide(p, s.id, { body: e.target.value }))} />
+                    <textarea id={`${hid}-b`} dir="auto" rows={2} className={fieldCls} value={s.body} maxLength={lim.bodyMax} onChange={(e) => setSlides((p) => updateSlide(p, s.id, { body: e.target.value }))} />
                     <label htmlFor={`${hid}-a`} className="block text-[11px] font-semibold text-ink/80">Alt text <span className="font-normal text-muted">(describes the slide for screen readers)</span></label>
                     <div className="flex gap-1.5">
-                      <input id={`${hid}-a`} className={fieldCls} value={s.altText} maxLength={120} placeholder="e.g. Slide titled “Why small teams ship faster”" onChange={(e) => setSlides((p) => updateSlide(p, s.id, { altText: e.target.value }))} />
+                      <input id={`${hid}-a`} dir="auto" className={fieldCls} value={s.altText} maxLength={200} placeholder="e.g. Slide titled “Why small teams ship faster”" onChange={(e) => setSlides((p) => updateSlide(p, s.id, { altText: e.target.value }))} />
                       <Button type="button" size="sm" variant="secondary" disabled={!s.headline && !s.body} onClick={() => setSlides((p) => updateSlide(p, s.id, { altText: defaultAltText(s) }))} title="Fill from the slide text">Fill</Button>
                     </div>
                   </div>
@@ -293,12 +271,13 @@ export function CarouselBuilder() {
           <div className="space-y-1.5">
             <Button type="button" className="w-full" disabled={blocked || busy} onClick={() => void applyToPost()} title={blocked ? 'Fix the items marked above first.' : 'Render the slides as images and attach them to this post'}>
               {busy ? <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden /> : <Upload className="mr-1.5 size-4" aria-hidden />}
-              {busy ? `Uploading slide ${Math.min(apply.done + 1, apply.total)} of ${apply.total}…` : stale ? 'Update post images' : 'Use these slides as post images'}
+              {busy ? `Uploading slide ${Math.min(apply.done + 1, apply.total)} of ${apply.total}…` : stale ? 'Update post images now' : 'Attach slides now'}
             </Button>
+            <p className="text-[11px] text-muted">Slides are attached automatically when you publish, approve or schedule. Use this button to preview the images first.</p>
             {apply.kind === 'error' ? <p role="alert" className="text-xs text-red-700">{apply.message}</p> : null}
             {apply.kind === 'done' && !stale ? <p className="text-xs font-semibold text-emerald-700">{selectedImageUrls.length} slide images are attached. You can publish now.</p> : null}
             {altSaveWarning ? <p className="text-xs text-amber-700">Slide descriptions are used for this publish, but could not be saved on the topic for queued or scheduled posts.</p> : null}
-            {stale ? <p className="text-xs text-amber-700">You changed the slides after attaching them. Update the post images before publishing.</p> : null}
+            {stale ? <p className="text-xs text-amber-700">You changed the slides after attaching them. They are re-attached automatically when you publish, approve or schedule.</p> : null}
           </div>
 
           <div className="space-y-1.5 rounded-xl border border-border bg-white p-3" data-testid="carousel-export">

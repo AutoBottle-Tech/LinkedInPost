@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Download, ImageOff, ImagePlus, LoaderCircle, RefreshCw, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, ImageOff, ImagePlus, LoaderCircle, RefreshCw, Sparkles, Upload, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { normalizePreviewImageUrl } from '../services/imageUrls';
 import { getMaxImagesForChannel, moveSelectedUrl } from '../services/selectedImageUrls';
@@ -25,6 +25,8 @@ interface Props {
   onSelectImage: (option: ImageAssetOption) => void | Promise<void>;
   onFetchMoreImages: (searchQuery?: string) => Promise<void>;
   onUploadImage: (file: File) => Promise<unknown>;
+  /** Optional: creates an AI image for the topic. Enables the Generate action in the empty state. */
+  onGenerateImage?: () => void | Promise<void>;
   onDownloadImage: (imageUrl: string, fileName: string) => Promise<void>;
   /** When set, selected cards show a control to detach the image from the post. */
   onClearSelectedImage?: () => void;
@@ -100,6 +102,7 @@ export function ImageAssetManager({
   onSelectImage,
   onFetchMoreImages,
   onUploadImage,
+  onGenerateImage,
   onDownloadImage,
   onClearSelectedImage,
   onReorderSelected,
@@ -118,7 +121,24 @@ export function ImageAssetManager({
   const [fetching, setFetching] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [downloadingId, setDownloadingId] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const generateInFlight = useRef(false);
   const [imageSearchQuery, setImageSearchQuery] = useState('');
+
+  const handleGenerate = async () => {
+    if (!onGenerateImage || generateInFlight.current) return;
+    generateInFlight.current = true;
+    setGenerating(true);
+    try {
+      await onGenerateImage();
+    } catch (error) {
+      console.error(error);
+      void showAlert({ title: 'Error', description: error instanceof Error ? error.message : 'Failed to generate an image.' });
+    } finally {
+      generateInFlight.current = false;
+      setGenerating(false);
+    }
+  };
 
   const handleFetchMore = async () => {
     setFetching(true);
@@ -329,10 +349,49 @@ export function ImageAssetManager({
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-surface text-muted shadow-sm">
             <ImagePlus className="h-6 w-6" />
           </div>
-          <p className="mt-4 text-sm font-semibold text-ink">{searched ? 'No results, try different keywords' : 'No images yet'}</p>
+          <p className="mt-4 text-sm font-semibold text-ink">{searched ? 'No results, try different keywords' : 'Add an image to your post'}</p>
           <p className="mt-2 text-sm leading-6 text-muted">
-            Search images or upload your own to attach one.
+            {searched
+              ? 'Try a broader search term, or use one of the other options.'
+              : `Posts with an image get noticed more. Pick one way to add up to ${maxImages} for ${channelLabel}.`}
           </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2" role="group" aria-label="Add an image">
+            {onGenerateImage ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                className="gap-2 rounded-xl"
+                onClick={() => void handleGenerate()}
+                disabled={generating || fetching || uploading}
+              >
+                {generating ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
+                {generating ? 'Generating…' : 'Generate'}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              className="gap-2 rounded-xl"
+              onClick={() => inputRef.current?.click()}
+              disabled={uploading || fetching || generating}
+            >
+              {uploading ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> : <Upload className="h-4 w-4" aria-hidden />}
+              {uploading ? 'Uploading…' : 'Upload'}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              className="gap-2 rounded-xl"
+              onClick={() => void handleFetchMore()}
+              disabled={fetching || uploading || generating}
+            >
+              {fetching ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> : <ImagePlus className="h-4 w-4" aria-hidden />}
+              {fetching ? 'Searching…' : 'From library'}
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="mt-4">

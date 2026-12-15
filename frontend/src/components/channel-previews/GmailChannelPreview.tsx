@@ -312,7 +312,7 @@ export function GmailChannelPreview({
             {shouldClamp ? (
               <button
                 type="button"
-                className="mt-1.5 text-[0.7rem] font-semibold"
+                className="pointer-coarse:min-h-11 pointer-coarse:px-2 mt-1.5 text-[0.7rem] font-semibold"
                 style={{ color: GM.blue }}
                 onClick={(e: MouseEvent<HTMLButtonElement>) => {
                   e.stopPropagation();

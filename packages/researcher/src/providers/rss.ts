@@ -1,4 +1,5 @@
 import type { ResearchArticle } from '../types';
+import { fetchTextWithRetry, MAX_RSS_BYTES } from '../http';
 
 function stripCdata(s: string): string {
   return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1');
@@ -119,14 +120,13 @@ function parseAtomEntries(xml: string, defaultSource: string): ResearchArticle[]
 }
 
 export async function fetchRssFeed(feedUrl: string, label: string): Promise<ResearchArticle[]> {
-  const res = await fetch(feedUrl, {
+  const xml = await fetchTextWithRetry(feedUrl, {
+    label: 'RSS',
+    errorStyle: 'http',
     headers: { 'User-Agent': 'LinkedInPostBot/1.0 (researcher)' },
-    signal: AbortSignal.timeout(12000),
+    timeoutMs: 12000,
+    maxBytes: MAX_RSS_BYTES,
   });
-  if (!res.ok) {
-    throw new Error(`RSS HTTP ${res.status}`);
-  }
-  const xml = await res.text();
   if (isAtom(xml)) {
     return parseAtomEntries(xml, label);
   }

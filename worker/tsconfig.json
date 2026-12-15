@@ -22,6 +22,7 @@
   },
   "include": [
     "src/**/*.ts",
-    "../packages/llm-core/src/**/*.ts"
+    "../packages/llm-core/src/**/*.ts",
+    "../packages/researcher/src/**/*.ts"
   ]
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addSlideAfter, blankSlide, moveSlide, planFromText, removeSlideAt, slidesFromPlan, validateCarousel, wrapLines, checklistBlocks,
+  addSlideAfter, blankSlide, moveSlide, planFromText, removeSlideAt, slidesFromPlan, validateCarousel, wrapLines, isRtlText, clampLines, checklistBlocks,
 } from './slideModel';
 
 describe('slide operations', () => {
@@ -56,4 +56,29 @@ describe('validateCarousel', () => {
 
 describe('wrapLines', () => {
   it('wraps by measured width', () => expect(wrapLines('aa bb cc dd', 5, (s) => s.length)).toEqual(['aa bb', 'cc dd']));
+});
+
+describe('wrapLines edge cases', () => {
+  it('breaks a single overlong token', () => {
+    const lines = wrapLines('x'.repeat(23), 5, (s) => s.length);
+    expect(lines.every((l) => l.length <= 5)).toBe(true);
+    expect(lines.join('')).toBe('x'.repeat(23));
+  });
+  it('does not split emoji surrogate pairs', () => {
+    const lines = wrapLines('😀'.repeat(6), 2, (s) => Array.from(s).length);
+    expect(lines).toEqual(['😀😀', '😀😀', '😀😀']);
+  });
+});
+
+describe('rtl + clamp', () => {
+  it('detects RTL by first letter', () => {
+    expect(isRtlText('مرحبا بالعالم')).toBe(true);
+    expect(isRtlText('שלום')).toBe(true);
+    expect(isRtlText('123 hello')).toBe(false);
+    expect(isRtlText('')).toBe(false);
+  });
+  it('marks truncation with an ellipsis', () => {
+    expect(clampLines(['a', 'b', 'c.'], 2)).toEqual(['a', 'b\u2026']);
+    expect(clampLines(['a'], 2)).toEqual(['a']);
+  });
 });

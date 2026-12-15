@@ -47,7 +47,7 @@ function RailSection({
         {infoTooltip ? (
           <button
             type="button"
-            className="rounded p-0.5 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
+            className="rounded p-0.5 pointer-coarse:p-3.5 pointer-coarse:-m-3 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
             aria-label={infoTooltip}
             title={infoTooltip}
           >
@@ -274,7 +274,7 @@ export function TopicsRightRail({
                       <span className="text-[10px] text-muted">AI model</span>
                       <button
                         type="button"
-                        className="rounded p-0.5 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
+                        className="rounded p-0.5 pointer-coarse:p-3.5 pointer-coarse:-m-3 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
                         aria-label={aiModelInfoTooltip}
                         title={aiModelInfoTooltip}
                       >
@@ -312,7 +312,7 @@ export function TopicsRightRail({
                     <span className="text-[10px] text-muted">Channel</span>
                     <button
                       type="button"
-                      className="rounded p-0.5 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
+                      className="rounded p-0.5 pointer-coarse:p-3.5 pointer-coarse:-m-3 text-muted transition-colors hover:bg-violet-100/60 hover:text-ink"
                       aria-label={deliveryInfoTooltip}
                       title={deliveryInfoTooltip}
                     >
@@ -332,7 +332,7 @@ export function TopicsRightRail({
                       return getChannelLabel(v as ChannelId);
                     }}
                   >
-                    <SelectTrigger className="h-9 py-2 text-left text-xs font-medium">
+                    <SelectTrigger className="h-9 pointer-coarse:h-11 py-2 text-left text-xs font-medium">
                       <SelectValue placeholder="Channel" />
                     </SelectTrigger>
                     <SelectContent>

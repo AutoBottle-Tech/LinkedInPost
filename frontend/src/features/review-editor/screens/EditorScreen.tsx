@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, MoreHorizontal, ShieldCheck, X } from 'lucide-react';
+import { Check, ChevronUp, Loader2, MoreHorizontal, ShieldCheck, X } from 'lucide-react';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import { DraftEditor } from '../../editor/DraftEditor';
 import { useReviewFlow } from '../../review/context/useReviewFlow';
@@ -27,6 +27,8 @@ import { useCarousel } from '../../carousel/useCarousel';
 import { carouselSignature } from '../../carousel/carouselContext';
 import { FormatTemplateBar } from '../components/FormatTemplateBar';
 import { PublishChecklist } from '../components/PublishChecklist';
+import { ChannelMultiSelect } from '../components/ChannelMultiSelect';
+import { PublishResultsList } from '../components/PublishResultsList';
 
 function ResizeHandle() {
   return (
@@ -52,6 +54,12 @@ function EditorScreenInner() {
     handleApprove,
     handlePublishNow,
     publishSubmitting,
+    publishProgress,
+    deliveryChannels,
+    setDeliveryChannels,
+    publishResults,
+    handleRetryFailedChannels,
+    dismissPublishResults,
     submitting,
     deliveryChannel,
     pendingScheduledPublish,
@@ -101,6 +109,8 @@ function EditorScreenInner() {
   const isPublished = (sheetRow.status || '').trim().toLowerCase() === 'published';
   const hasSheetVariants = sheetVariants.length > 0;
   const isDesktop = useMediaQuery('(min-width: 1280px)');
+  const isWide = useMediaQuery('(min-width: 768px)');
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const footerBusy = submitting || publishSubmitting || savingDraft || contentReviewBusy;
   const showContentReview =
     FEATURE_CONTENT_REVIEW && typeof onRunContentReview === 'function';
@@ -126,6 +136,8 @@ function EditorScreenInner() {
     }
   };
   const channelLabel = getChannelLabel(deliveryChannel);
+  const multiChannel = deliveryChannels.length > 1;
+  const targetsLabel = multiChannel ? `${deliveryChannels.length} channels` : channelLabel;
   const showScheduledBanner =
     pendingScheduledPublish != null
     && rowMatchesPendingScheduledPublish(
@@ -136,19 +148,25 @@ function EditorScreenInner() {
 
   // Counter follows the previewed channel (informational); gating always uses the real delivery channel.
   const counter = getCounterInfo(previewChannel, editorText, selectedImageUrls.length);
+  const carousel = useCarousel();
+  const carouselPending =
+    carousel.format === 'carousel' &&
+    carousel.slides.length > 0 &&
+    carousel.appliedSig !== carouselSignature(carousel.slides, carousel.aspect, carousel.themeId);
+  // Unapplied carousel slides are attached automatically on publish, so they count as images for readiness.
+  const effectiveImageCount = carouselPending ? carousel.slides.length : selectedImageUrls.length;
   const readiness = getPublishReadiness({
     channel: deliveryChannel,
     text: editorText,
-    imageCount: selectedImageUrls.length,
+    imageCount: effectiveImageCount,
     isChannelConnected,
   });
-  const carousel = useCarousel();
   const checklist = getPublishChecklist({
     channel: deliveryChannel,
     text: editorText,
     imageUrls: selectedImageUrls,
     altByUrl: imageAltByUrl,
-    carouselPending: carousel.format === 'carousel' && carousel.slides.length > 0 && carousel.appliedSig !== carouselSignature(carousel.slides, carousel.aspect, carousel.themeId),
+    carouselPending,
     isChannelConnected,
   });
   const blockers = readiness.filter((item) => !item.ok);
@@ -164,14 +182,14 @@ function EditorScreenInner() {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
   const publishLabel = publishSubmitting
     ? scheduledForFuture ? 'Scheduling…' : 'Publishing…'
-    : scheduledForFuture ? `Schedule for ${scheduleLabel}` : `Publish to ${channelLabel}`;
+    : scheduledForFuture ? `Schedule for ${scheduleLabel}` : `Publish to ${targetsLabel}`;
   const publishTitle = showScheduledBanner
     ? 'Already scheduled for this time. Cancel above or change the schedule.'
     : publishBlocked
       ? blockedReason
       : scheduledForFuture
-        ? `Queue this post for ${channelLabel} on ${scheduleLabel} (${timeZone}).`
-        : `Send to ${channelLabel} right away.`;
+        ? `Queue this post for ${targetsLabel} on ${scheduleLabel} (${timeZone}).`
+        : `Send to ${targetsLabel} right away.`;
 
   const counterTone =
     counter.state === 'over' || counter.hashtagState === 'over'
@@ -314,6 +332,144 @@ function EditorScreenInner() {
     </div>
   );
 
+  const statusChips = (
+    <>
+            {editorDirty ? (
+              <Badge variant="warning" size="xs" className="normal-case font-bold shadow-sm">
+                Unsaved changes
+              </Badge>
+            ) : lastSavedAt !== null ? (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                <Check className="size-3.5" aria-hidden />
+                {formatRelativeSaved(lastSavedAt, now)}
+              </span>
+            ) : null}
+            {previewReadyCount > 0 ? (
+              <Badge variant="neutral" size="xs" className="normal-case font-bold shadow-sm">
+                {previewReadyCount} AI preview{previewReadyCount === 1 ? '' : 's'}
+              </Badge>
+            ) : null}
+            {showPublishButton
+              ? blockers.map((item) => (
+                  <span
+                    key={item.id}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"
+                    title={item.reason}
+                  >
+                    <X className="size-3.5" aria-hidden />
+                    {item.reason}
+                    {item.id === 'connected' ? (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="inline"
+                        onClick={() => navigate('/connections')}
+                        className="ml-1 text-xs"
+                      >
+                        Go to Connections
+                      </Button>
+                    ) : null}
+                  </span>
+                ))
+              : null}
+    </>
+  );
+  const secondaryControls = (
+    <>
+            {isDesktop ? (
+              secondaryActions.map((action) => (
+                <Button
+                  key={action.key}
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={action.onClick}
+                  disabled={footerBusy || action.disabled}
+                  title={action.title}
+                  className="min-h-[44px] min-w-[8rem] border-primary/25 shadow-sm"
+                >
+                  {action.icon ? <action.icon className="mr-1.5 h-4 w-4 shrink-0" aria-hidden /> : null}
+                  {action.label}
+                </Button>
+              ))
+            ) : secondaryActions.length > 0 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      aria-label="More actions"
+                      disabled={footerBusy}
+                      className="min-h-[44px] min-w-[44px] border-primary/25 shadow-sm"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-4" aria-hidden />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="top" sideOffset={6} className="min-w-[200px]">
+                  {secondaryActions.map((action) => (
+                    <DropdownMenuItem
+                      key={action.key}
+                      title={action.title}
+                      disabled={action.disabled}
+                      onClick={action.onClick}
+                    >
+                      {action.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+    </>
+  );
+  const publishControl = (
+    <>
+            {showPublishButton ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => void handlePublishNow()}
+                disabled={footerBusy || showScheduledBanner || publishBlocked}
+                title={publishTitle}
+                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
+              >
+                {publishSubmitting ? <Loader2 className="mr-1.5 size-4 shrink-0 animate-spin" aria-hidden /> : null}
+                <span className="truncate">{publishProgress ?? publishLabel}</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={() => void handleApprove()}
+                disabled={footerBusy}
+                title="No generated variants on this row yet. Save a draft copy first."
+                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
+              >
+                {submitting ? 'Saving…' : 'Save as draft'}
+              </Button>
+            )}
+    </>
+  );
+  const channelsBlock = showPublishButton ? (
+    <ChannelMultiSelect
+      primary={deliveryChannel}
+      selected={deliveryChannels}
+      onChange={setDeliveryChannels}
+      isChannelConnected={isChannelConnected}
+      disabled={footerBusy}
+    />
+  ) : null;
+  const resultsBlock = (
+    <PublishResultsList results={publishResults} busy={publishSubmitting} onRetryFailed={() => void handleRetryFailedChannels()} onDismiss={dismissPublishResults} />
+  );
+  const blockerCount = showPublishButton ? blockers.length : 0;
+  const detailsSummary = blockerCount > 0 ? `${blockerCount} to fix` : editorDirty ? 'Unsaved' : publishResults.length > 0 ? 'Results' : 'Options';
+  const detailsVisible = detailsOpen || publishResults.length > 0;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto xl:overflow-hidden">
@@ -362,9 +518,12 @@ function EditorScreenInner() {
         )}
       </div>
 
-      <footer className="sticky bottom-0 z-10 shrink-0 border-t border-violet-200/35 bg-canvas/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md">
+      <footer
+        data-testid="publish-footer"
+        className="sticky bottom-0 z-10 shrink-0 border-t border-violet-200/35 bg-canvas/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md md:pt-3 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      >
         {showScheduledBanner && pendingScheduledPublish ? (
-          <div className="mb-3">
+          <div className="mb-2">
             <ScheduledPublishBanner
               pending={pendingScheduledPublish}
               onCancel={() => void onCancelScheduledPublish()}
@@ -372,122 +531,53 @@ function EditorScreenInner() {
             />
           </div>
         ) : null}
-        <div className="flex flex-col gap-2 xl:flex-row xl:items-end xl:justify-between xl:gap-6">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5" aria-label="Publish readiness">
-            {editorDirty ? (
-              <Badge variant="warning" size="xs" className="normal-case font-bold shadow-sm">
-                Unsaved changes
-              </Badge>
-            ) : lastSavedAt !== null ? (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                <Check className="size-3.5" aria-hidden />
-                {formatRelativeSaved(lastSavedAt, now)}
-              </span>
-            ) : null}
-            {previewReadyCount > 0 ? (
-              <Badge variant="neutral" size="xs" className="normal-case font-bold shadow-sm">
-                {previewReadyCount} AI preview{previewReadyCount === 1 ? '' : 's'}
-              </Badge>
-            ) : null}
-            {showPublishButton
-              ? blockers.map((item) => (
-                  <span
-                    key={item.id}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"
-                    title={item.reason}
-                  >
-                    <X className="size-3.5" aria-hidden />
-                    {item.reason}
-                    {item.id === 'connected' ? (
-                      <Button
-                        type="button"
-                        variant="link"
-                        size="inline"
-                        onClick={() => navigate('/connections')}
-                        className="ml-1 text-xs"
-                      >
-                        Go to Connections
-                      </Button>
-                    ) : null}
-                  </span>
-                ))
-              : null}
+        {isWide ? (
+          <div className="space-y-2">
+            {publishResults.length > 0 ? resultsBlock : null}
+            {channelsBlock}
+            <div className="flex flex-col gap-2 xl:flex-row xl:items-end xl:justify-between xl:gap-6">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5" aria-label="Publish readiness">
+                {statusChips}
+              </div>
+              <div className="flex w-full shrink-0 flex-wrap items-end justify-end gap-2 sm:w-auto sm:gap-3">
+                {scheduleField}
+                {secondaryControls}
+                {publishControl}
+              </div>
+            </div>
           </div>
-          <div className="flex w-full shrink-0 flex-wrap items-end justify-end gap-2 sm:w-auto sm:gap-3">
-            {scheduleField}
-            {isDesktop ? (
-              secondaryActions.map((action) => (
-                <Button
-                  key={action.key}
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={action.onClick}
-                  disabled={footerBusy || action.disabled}
-                  title={action.title}
-                  className="min-h-[44px] min-w-[8rem] border-primary/25 shadow-sm"
-                >
-                  {action.icon ? <action.icon className="mr-1.5 h-4 w-4 shrink-0" aria-hidden /> : null}
-                  {action.label}
-                </Button>
-              ))
-            ) : secondaryActions.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      aria-label="More actions"
-                      disabled={footerBusy}
-                      className="min-h-[44px] min-w-[44px] border-primary/25 shadow-sm"
-                    />
-                  }
-                >
-                  <MoreHorizontal className="size-4" aria-hidden />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" side="top" sideOffset={6} className="min-w-[200px]">
-                  {secondaryActions.map((action) => (
-                    <DropdownMenuItem
-                      key={action.key}
-                      title={action.title}
-                      disabled={action.disabled}
-                      onClick={action.onClick}
-                    >
-                      {action.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-            {showPublishButton ? (
+        ) : (
+          <div>
+            <div
+              id="publish-details"
+              hidden={!detailsVisible}
+              className="mb-2 max-h-[45vh] space-y-3 overflow-y-auto overscroll-contain pb-1"
+              data-testid="publish-details"
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5" aria-label="Publish readiness">{statusChips}</div>
+              {scheduleField}
+              {channelsBlock}
+              {resultsBlock}
+            </div>
+            <div className="flex h-[52px] items-center gap-2" data-testid="publish-compact-bar">
               <Button
                 type="button"
                 size="sm"
-                variant="primary"
-                onClick={() => void handlePublishNow()}
-                disabled={footerBusy || showScheduledBanner || publishBlocked}
-                title={publishTitle}
-                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
+                variant="secondary"
+                aria-expanded={detailsVisible}
+                aria-controls="publish-details"
+                onClick={() => setDetailsOpen((v) => !v)}
+                className={cn('min-h-[44px] shrink-0 gap-1 border-primary/25 px-3 shadow-sm', blockerCount > 0 && 'text-amber-800')}
               >
-                {publishLabel}
+                <ChevronUp className={cn('size-4 transition-transform', detailsVisible && 'rotate-180')} aria-hidden />
+                {detailsSummary}
               </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                onClick={() => void handleApprove()}
-                disabled={footerBusy}
-                title="No generated variants on this row yet. Save a draft copy first."
-                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
-              >
-                {submitting ? 'Saving…' : 'Save as draft'}
-              </Button>
-            )}
+              {secondaryControls}
+              {publishControl}
+            </div>
           </div>
-        </div>
+        )}
+        <p className="sr-only" role="status" aria-live="polite">{publishProgress ?? ''}</p>
       </footer>
       {contentReviewOpen && contentReviewResult ? (
         <ContentReviewReport

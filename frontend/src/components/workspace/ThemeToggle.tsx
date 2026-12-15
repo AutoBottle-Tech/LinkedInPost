@@ -35,7 +35,7 @@ export function ThemeToggle() {
         storeThemePreference(next);
         setPref(next);
       }}
-      className="h-9 min-h-9 cursor-pointer gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+      className="h-9 min-h-9 pointer-coarse:min-w-11 cursor-pointer gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
       aria-label={`Theme: ${LABELS[pref]}. Switch to ${LABELS[next]}`}
       title={`Theme: ${LABELS[pref]} (click for ${LABELS[next]})`}
       data-testid="theme-toggle"

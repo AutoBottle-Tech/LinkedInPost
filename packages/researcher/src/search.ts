@@ -56,48 +56,60 @@ export async function runNewsResearch(
 
   const inWindow = (a: ResearchArticle) => inWindowIso(a.publishedAt, startMs, endMs);
 
+  // All providers run in parallel; one failing never loses the others. Warnings keep a stable order.
+  type Task = { warnLabel: string; provider: NewsApiProviderId; run: () => Promise<ResearchArticle[]> };
+  const tasks: Task[] = [];
+
   if (rssUrls.length > 0) {
-    const rssResults = await mapLimit(rssUrls, 4, async (url) => {
-      try {
-        const items = await fetchRssFeed(url, url);
-        providersUsed.add('rss');
-        return items.filter(inWindow);
-      } catch (e) {
-        warnings.push(`RSS ${url.slice(0, 48)}\u2026: ${e instanceof Error ? e.message : 'failed'}`);
-        return [];
-      }
+    tasks.push({
+      warnLabel: '',
+      provider: 'rss',
+      run: async () => {
+        const settled = await mapLimit(rssUrls, 4, async (url) => {
+          try {
+            const items = await fetchRssFeed(url, url);
+            providersUsed.add('rss');
+            return { items: items.filter(inWindow), warn: '' };
+          } catch (e) {
+            return { items: [] as ResearchArticle[], warn: `RSS ${url.slice(0, 48)}\u2026: ${e instanceof Error ? e.message : 'failed'}` };
+          }
+        });
+        const out: ResearchArticle[] = [];
+        for (const r of settled) {
+          out.push(...r.items);
+          if (r.warn) warnings.push(r.warn);
+        }
+        return out;
+      },
     });
-    for (const batch of rssResults) raw.push(...batch);
   }
-
   if (cfg.apis.newsapi && String(env.NEWSAPI_KEY || '').trim()) {
-    try {
-      raw.push(...await fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd));
-      providersUsed.add('newsapi');
-    } catch (e) { warnings.push(`NewsAPI: ${e instanceof Error ? e.message : 'failed'}`); }
+    tasks.push({ warnLabel: 'NewsAPI', provider: 'newsapi', run: () => fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd) });
   }
-
   if (cfg.apis.gnews && String(env.GNEWS_API_KEY || '').trim()) {
-    try {
-      raw.push(...await fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd));
-      providersUsed.add('gnews');
-    } catch (e) { warnings.push(`GNews: ${e instanceof Error ? e.message : 'failed'}`); }
+    tasks.push({ warnLabel: 'GNews', provider: 'gnews', run: () => fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd) });
   }
-
   if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim()) {
-    try {
-      raw.push(...await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd));
-      providersUsed.add('newsdata');
-    } catch (e) { warnings.push(`NewsData: ${e instanceof Error ? e.message : 'failed'}`); }
+    tasks.push({ warnLabel: 'NewsData', provider: 'newsdata', run: () => fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd) });
+  }
+  if (cfg.apis.serpapiNews && String(env.SERPAPI_API_KEY || '').trim()) {
+    tasks.push({
+      warnLabel: 'SerpApi',
+      provider: 'serpapi_news',
+      run: async () => (await fetchSerpApiGoogleNews(env, query)).filter(inWindow),
+    });
   }
 
-  if (cfg.apis.serpapiNews && String(env.SERPAPI_API_KEY || '').trim()) {
-    try {
-      const items = (await fetchSerpApiGoogleNews(env, query)).filter(inWindow);
-      raw.push(...items);
-      providersUsed.add('serpapi_news');
-    } catch (e) { warnings.push(`SerpApi: ${e instanceof Error ? e.message : 'failed'}`); }
-  }
+  const results = await Promise.allSettled(tasks.map((t) => t.run()));
+  results.forEach((r, i) => {
+    const t = tasks[i];
+    if (r.status === 'fulfilled') {
+      raw.push(...r.value);
+      providersUsed.add(t.provider);
+    } else if (t.warnLabel) {
+      warnings.push(`${t.warnLabel}: ${r.reason instanceof Error ? r.reason.message : 'failed'}`);
+    }
+  });
 
   const trimmed = raw.map(trimArticleSnippet);
   const { articles: deduped, removed } = dedupeArticles(trimmed);

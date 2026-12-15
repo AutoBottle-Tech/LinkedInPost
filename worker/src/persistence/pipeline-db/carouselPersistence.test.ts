@@ -27,14 +27,14 @@ describe('carousel plans persistence', () => {
     const next = await store.saveCarouselPlans('', row, json);
     expect(next.carouselPlansJson).toBe(json);
     expect(sql).toContain('carousel_plans_json');
-    expect(bound).toHaveLength(37);
+    expect(bound).toHaveLength(39);
     expect(bound[35]).toBe(json);
     expect(sheetRowToPipelineColumns('', next).carousel_plans_json).toBe(json);
   });
 });
 
 describe('addTopicToD1 bindings', () => {
-  it('binds exactly as many params as the INSERT placeholders (37)', async () => {
+  it('binds exactly as many params as the INSERT placeholders (39)', async () => {
     let bound: unknown[] = [];
     let sql = '';
     const db = {

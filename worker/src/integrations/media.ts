@@ -25,6 +25,18 @@ function extractGoogleDriveFileId(url?: string): string | null {
   return null;
 }
 
+/** True for Google Drive share/thumbnail/download links (not directly fetchable by social networks). */
+export function isGoogleDriveImageUrl(url?: string): boolean {
+  const value = url?.trim() || '';
+  if (!value) return false;
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return (host === 'drive.google.com' || host === 'drive.usercontent.google.com') && extractGoogleDriveFileId(value) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeDeliveryImageUrl(url?: string): string {
   const value = url?.trim() || '';
 
@@ -228,7 +240,7 @@ export async function assertInstagramCompatibleImages(urls: string[]): Promise<v
       const slide = `Slide ${index + 1}`;
       if (contentType.startsWith('image/') && contentType !== 'image/jpeg' && contentType !== 'image/jpg') {
         const kind = contentType.replace('image/', '').toUpperCase();
-        throw new Error(`${slide} is a ${kind}; Instagram needs JPEG. Re-export the image as JPEG.`);
+        throw new Error(`${slide} is a ${kind}; Instagram needs JPEG. Re-export it as JPEG, or re-add it in the editor (it is converted to JPEG on upload).`);
       }
       if (Number.isFinite(length) && length > INSTAGRAM_MAX_IMAGE_BYTES) {
         throw new Error(`${slide} is larger than 8MB; Instagram rejects images over 8MB.`);

@@ -9,6 +9,13 @@ export interface IntegrationBaseEnv {
   TELEGRAM_API_BASE?: string;
   WHATSAPP_GRAPH_BASE?: string;
   GEMINI_BASE?: string;
+  /** OAuth/token hosts (worker/src/index.ts connect flows). */
+  INSTAGRAM_OAUTH_BASE?: string;
+  LINKEDIN_OAUTH_BASE?: string;
+  META_GRAPH_BASE?: string;
+  GMAIL_API_BASE?: string;
+  GOOGLE_OAUTH_BASE?: string;
+  GOOGLE_API_BASE?: string;
 }
 
 export type IntegrationBaseKey = keyof IntegrationBaseEnv;
@@ -19,6 +26,12 @@ export const DEFAULT_INTEGRATION_BASES: Record<IntegrationBaseKey, string> = {
   TELEGRAM_API_BASE: 'https://api.telegram.org',
   WHATSAPP_GRAPH_BASE: 'https://graph.facebook.com',
   GEMINI_BASE: 'https://generativelanguage.googleapis.com',
+  INSTAGRAM_OAUTH_BASE: 'https://api.instagram.com',
+  LINKEDIN_OAUTH_BASE: 'https://www.linkedin.com',
+  META_GRAPH_BASE: 'https://graph.facebook.com',
+  GMAIL_API_BASE: 'https://gmail.googleapis.com',
+  GOOGLE_OAUTH_BASE: 'https://oauth2.googleapis.com',
+  GOOGLE_API_BASE: 'https://www.googleapis.com',
 };
 
 let overrides: Partial<Record<IntegrationBaseKey, string>> = {};

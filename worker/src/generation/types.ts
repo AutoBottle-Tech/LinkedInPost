@@ -56,6 +56,9 @@ export interface SheetRow {
   carouselPlansJson?: string;
   /** JSON array of alt-text strings aligned to the selected image URLs. Empty when none. */
   imageAltTextsJson?: string;
+  /** LinkedIn native document (PDF carousel) URL saved on the row; used by queue/approve/scheduled publish when no explicit documentUrl is passed. */
+  documentUrl?: string;
+  documentTitle?: string;
 }
 
 export interface PostTemplate {
