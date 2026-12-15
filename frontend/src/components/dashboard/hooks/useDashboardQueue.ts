@@ -490,7 +490,9 @@ export function useDashboardQueue({
         const prev = existing?.variants.find((v) => v.slot === slot && v.text === t);
         return [{ slot, text: t, review: prev?.review, images }];
       });
-      const warnings = Array.from(new Set([...(existing?.warnings ?? []), ...(result?.warnings ?? [])]));
+      // Drop stale image-provider notices once images arrive; keep other notices from the text run.
+      const keptWarnings = (existing?.warnings ?? []).filter((w) => images.length === 0 || !/image/i.test(w));
+      const warnings = Array.from(new Set([...keptWarnings, ...(result?.warnings ?? [])]));
       patchGenerationMeta(row.topicId, { variants, warnings, savedAt: Date.now() });
 
       if (images.length === 0) {

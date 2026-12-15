@@ -388,7 +388,7 @@ export function useReviewFlowState(props: ReviewFlowProviderProps) {
     let cancelled = false;
     void loadPostTemplates()
       .then((list) => {
-        if (!cancelled) setPostTemplates(list);
+        if (!cancelled) setPostTemplates(Array.isArray(list) ? list : []);
       })
       .catch(() => {
         if (!cancelled) setPostTemplates([]);

@@ -11,6 +11,8 @@ keywords:
   - quick changes
 estimated_reading_time: 8
 ---
+> **Status:** Implemented (editor, variant generation and persistence shipped); historical planning reference.
+
 
 ## Phase 1: Lock The UX Contract
 

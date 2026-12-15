@@ -1,7 +1,7 @@
 # Modular Content Enrichment System — Design Spec
 
 **Date:** 2026-04-01
-**Status:** Draft
+**Status:** Implemented
 **Scope:** Enrichment layer for the generation-worker pipeline
 
 ---

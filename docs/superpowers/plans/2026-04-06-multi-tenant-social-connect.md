@@ -1,5 +1,7 @@
 # Multi-Tenant Social Connect Implementation Plan
 
+> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Transform the app into a multi-tenant platform where any Google user can sign up, connect their own LinkedIn / Instagram / Gmail accounts via OAuth, and publish posts on their behalf — with tokens encrypted in D1 per user.

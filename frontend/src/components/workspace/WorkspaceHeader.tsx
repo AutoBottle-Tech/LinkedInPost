@@ -224,6 +224,9 @@ export function WorkspaceHeader({
         >
           <RefreshCw className={clsx('h-3.5 w-3.5 shrink-0', queueLoading && 'animate-spin')} aria-hidden />
           <span>Refresh</span>
+          <span className="sr-only" role="status" aria-live="polite">
+            {queueLoading ? 'Refreshing topics…' : ''}
+          </span>
         </Button>
         <Button
           type="button"

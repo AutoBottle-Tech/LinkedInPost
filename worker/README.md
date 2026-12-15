@@ -7,26 +7,21 @@ ms.topic: how-to
 
 ## Overview
 
-This Worker replaces the earlier Apps Script backend.
-It verifies Google sign-ins, stores shared dashboard config in Cloudflare KV, uses a Google service account for Sheets access, and proxies GitHub repository dispatch requests.
+This Worker is the API for the multi-tenant dashboard. It verifies Google ID tokens, scopes all data per user in **D1** (`PIPELINE_DB`, database `linkedin-pipeline-db`), keeps shared config in KV, handles the LinkedIn/Instagram/Meta/Gmail OAuth callbacks (tokens encrypted at rest), delivers to Telegram, schedules publishes with a Durable Object, and forwards draft generation to the **generation worker** ([../generation-worker](../generation-worker)) over the `GENERATION_WORKER` service binding. Google Sheets is an optional mirror (service account), no longer the source of truth.
 
-`setup.py` is the source of truth for the Cloudflare bootstrap flow in this repository. If Cloudflare is connected directly to GitHub and deploys on push, keep that deployment configuration aligned with `setup.py` so both paths produce the same Worker setup.
+`/internal/*` routes (merged rows, pipeline upsert, schedule publish, GitHub-automation draft generation) are authenticated with `X-Scheduler-Secret` = `WORKER_SCHEDULER_SECRET` and are used by [../linkedin_bot.py](../linkedin_bot.py).
 
-If you update this guide or `setup.py`, update the other file in the same change.
+`setup.py` is the source of truth for the Cloudflare bootstrap flow. If you update this guide or `setup.py`, update the other in the same change. `python setup.py --all` does most of the steps below; the manual steps remain for tighter control. `python setup.py --install-worker-deps` installs dependencies for `worker/` and `generation-worker/`.
 
-If you want one script to handle most of this flow, run `python setup.py --all` from the repository root. The manual steps below remain useful when you want tighter control over the deployment sequence.
-
-If you only want the local Worker toolchain installed first, run `python setup.py --install-worker-deps` from the repository root. That installs dependencies for both `worker/` and `generation-worker/`.
-
-The optional **generation worker** (AI Draft pipeline) is bootstrapped by the same script: `python setup.py --cloudflare` provisions its D1 database; `python setup.py --deploy-worker` deploys it when at least one of `GEMINI_API_KEY` or `XAI_API_KEY` is set (otherwise deploy fails), then sets `GENERATION_WORKER_URL` on the main Worker. See the Step 3 notes in [SETUP.md](../SETUP.md).
+For the end-to-end local recipe (dev auth bypass, local D1, generation worker, mock worker and `npm run e2e`) and the migration apply order, see [../SETUP.md](../SETUP.md#local-development).
 
 ## What you need
 
 * A Cloudflare account on the free plan
-* A KV namespace for shared config
+* A KV namespace for shared config and a D1 database (`python setup.py --cloudflare` creates both)
 * A Google OAuth client ID for the frontend
-* A Google service account JSON key with access to the shared sheet
-* A GitHub personal access token with repository dispatch access
+* One LLM key on the generation worker (`GEMINI_API_KEY`, `XAI_API_KEY` or `OPENROUTER_API_KEY`)
+* Optional: a Google service account JSON key if users mirror content to Google Sheets
 * An Instagram app with Instagram Login if you want admins to connect Instagram from the dashboard
 * A LinkedIn OAuth app if you want admins to connect LinkedIn from the dashboard
 * A Telegram bot token if you want the Worker to deliver approved content to Telegram chats
@@ -57,7 +52,7 @@ The expanded setup script can do this for you and update [worker/wrangler.jsonc]
 
 Copy `.dev.vars.example` to `.dev.vars`, then fill in the real values.
 
-Generate the encryption key with:
+Generate the encryption key (`GITHUB_TOKEN_ENCRYPTION_KEY`, base64 of 32 bytes) with:
 
 ```bash
 openssl rand -base64 32
@@ -115,9 +110,11 @@ If you plan to use browser-side `fetch()` requests against the bucket from custo
 ## Run locally
 
 ```bash
-cd worker
-npm run dev
+./linked migrate local     # from the repo root: apply D1 migrations locally
+cd worker && npm run dev   # http://localhost:8787
 ```
+
+Set `DEV_GOOGLE_AUTH_BYPASS_SECRET` in `.dev.vars` (matching `VITE_DEV_GOOGLE_AUTH_BYPASS_SECRET` in the frontend) to skip Google Sign-In on localhost.
 
 ## Deploy
 
@@ -151,8 +148,9 @@ The production URL must return JSON from `GET /`. If it returns HTML, that hostn
 ## Backend behavior
 
 * The Worker verifies the Google ID token on every request.
-* Shared dashboard config is stored in KV under one key.
-* The GitHub token entered by an admin is encrypted before it is stored.
+* Pipeline data (topics, drafts, approvals, published posts) lives in D1, scoped per user.
+* Shared dashboard config is stored in KV.
+* Stored secrets (GitHub token, channel tokens) are encrypted before they are stored.
 * Instagram, LinkedIn, and WhatsApp popup auth codes are exchanged by the Worker and the resulting channel tokens are stored encrypted.
 * Telegram bot tokens entered in the dashboard are encrypted before the Worker stores them.
-* The browser never talks to Google Sheets or GitHub directly.
+* The browser never talks to Google Sheets, GitHub or the LLM providers directly.

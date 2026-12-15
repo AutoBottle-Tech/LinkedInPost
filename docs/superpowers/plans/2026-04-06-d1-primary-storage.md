@@ -1,5 +1,7 @@
 # D1 Primary Storage + Sheets Sync — Implementation Plan
 
+> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make D1 the primary data store for topics/drafts so tenants without a Google Sheet get full functionality. Google Sheets becomes an optional write-through sync target.

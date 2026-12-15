@@ -205,6 +205,9 @@ export function EditorScreen() {
             />
           </div>
         ) : null}
+        <p className="sr-only" role="status" aria-live="polite">
+          {savingDraft ? 'Saving draft…' : submitting ? 'Approving…' : publishSubmitting ? 'Publishing…' : contentReviewBusy ? 'Checking content…' : ''}
+        </p>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             {editorDirty ? (

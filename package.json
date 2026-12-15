@@ -1,8 +1,27 @@
 {
   "private": true,
-  "workspaces": ["packages/*", "generation-worker", "worker"],
+  "workspaces": [
+    "packages/*",
+    "generation-worker",
+    "worker"
+  ],
   "scripts": {
+    "typecheck": "npm run typecheck:worker && npm run typecheck:gen && npm run typecheck:packages && npm run typecheck:frontend",
+    "typecheck:worker": "cd worker && tsc --noEmit",
     "typecheck:gen": "cd generation-worker && npm run typecheck",
-    "typecheck:researcher": "cd packages/researcher && npm run typecheck"
+    "typecheck:researcher": "cd packages/researcher && npm run typecheck",
+    "typecheck:packages": "npm run typecheck --workspace=@repo/llm-core --workspace=@linkedinpost/researcher",
+    "typecheck:frontend": "cd frontend && tsc -p tsconfig.app.json --noEmit",
+    "lint": "cd frontend && npm run lint",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:py": "python3 -m pytest -q",
+    "e2e": "node frontend/scripts/run-e2e.mjs",
+    "check": "npm run typecheck && npm run lint && npm test",
+    "lint:py": "ruff check ."
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4",
+    "esbuild": "^0.27.3"
   }
 }

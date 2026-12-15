@@ -176,7 +176,7 @@ export function GlobalRulesPage({
     setPostTemplatesError(null);
     try {
       const list = await api.listPostTemplates(idToken);
-      setPostTemplates(list);
+      setPostTemplates(Array.isArray(list) ? list : []);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to load post templates.';
       setPostTemplatesError(msg);

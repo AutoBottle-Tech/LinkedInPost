@@ -11,6 +11,8 @@ keywords:
   - variants
 estimated_reading_time: 7
 ---
+> **Status:** Implemented (editor, variant generation and persistence shipped); historical planning reference.
+
 
 ## Core Workflow Criteria
 

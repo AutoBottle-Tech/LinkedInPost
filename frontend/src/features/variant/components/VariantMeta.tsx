@@ -197,7 +197,7 @@ export function ReviewVerdictDot({ review }: { review?: VariantReview }) {
       aria-label={`Review: ${review.status}`}
       data-testid="review-verdict-dot"
       data-verdict={review.status}
-      className="ml-1 inline-flex align-middle"
+      className="ml-1 inline-flex rounded-full bg-white/90 p-px align-middle"
     >
       <style.Icon
         className={cn(

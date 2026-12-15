@@ -9,7 +9,9 @@ Optional LINKEDIN_BOT_MIRROR_SHEET mirrors changes to Google Draft/Post tabs for
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from typing import Any
 
 import requests
@@ -28,28 +30,74 @@ def mirror_sheet_enabled() -> bool:
     return raw not in {'0', 'false', 'no'}
 
 
+RETRYABLE_STATUS = {502, 503, 504}
+MAX_ATTEMPTS = 3
+BACKOFF_BASE_SECONDS = 1.0
+
+
 def worker_internal_post(path: str, json_body: dict | None = None, timeout: int = 120) -> dict[str, Any]:
-    url = f'{worker_base_url().rstrip("/")}{path}'
-    response = requests.post(
-        url,
-        headers={
-            'Content-Type': 'application/json',
-            'X-Scheduler-Secret': worker_scheduler_secret(),
-        },
-        json=json_body if json_body is not None else {},
-        timeout=timeout,
-    )
+    """POST to a Worker /internal route with the scheduler secret.
+
+    Retries (3 attempts, exponential backoff) on connection errors/timeouts and 502/503/504.
+    Raises RuntimeError with an actionable message otherwise.
+    """
+    base = worker_base_url().rstrip('/')
+    secret = worker_scheduler_secret()
+    if not base:
+        raise RuntimeError('VITE_WORKER_URL is empty. Set it to your deployed Worker URL (https://<name>.workers.dev).')
+    if not secret:
+        raise RuntimeError('WORKER_SCHEDULER_SECRET is empty. Set the same secret configured on the Worker.')
+
+    url = f'{base}{path}'
+    response: requests.Response | None = None
+    last_error: Exception | None = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            response = requests.post(
+                url,
+                headers={
+                    'Content-Type': 'application/json',
+                    'X-Scheduler-Secret': secret,
+                },
+                json=json_body if json_body is not None else {},
+                timeout=timeout,
+            )
+            last_error = None
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            response = None
+            last_error = exc
+        if response is not None and response.status_code not in RETRYABLE_STATUS:
+            break
+        if attempt < MAX_ATTEMPTS:
+            delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+            reason = last_error if last_error is not None else f'HTTP {response.status_code}'  # type: ignore[union-attr]
+            print(f'Worker call {path} failed ({reason}); retrying in {delay:.0f}s (attempt {attempt}/{MAX_ATTEMPTS}).')
+            time.sleep(delay)
+
+    if response is None:
+        raise RuntimeError(f'Worker request to {path} failed after {MAX_ATTEMPTS} attempts: {last_error}') from last_error
+
     try:
         data = response.json()
     except ValueError as exc:
         raise RuntimeError(f'Worker returned non-JSON ({response.status_code}): {response.text[:500]}') from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f'Worker returned an unexpected JSON payload ({response.status_code}): {response.text[:500]}')
     if not response.ok or not data.get('ok'):
-        msg = data.get('error') if isinstance(data, dict) else response.text
+        msg = data.get('error') or response.text[:500]
         raise RuntimeError(f'Worker request failed ({response.status_code}): {msg}')
     return data
 
 
 def worker_get_merged_rows() -> list[dict[str, Any]]:
+    fixture = os.environ.get('DRY_RUN_MERGED_ROWS', '').strip()
+    if fixture and dry_run_enabled():
+        # Offline dry runs: read rows from a JSON file instead of calling the Worker.
+        with open(fixture, encoding='utf-8') as fh:
+            rows = json.load(fh)
+        if not isinstance(rows, list):
+            raise RuntimeError(f'DRY_RUN_MERGED_ROWS file {fixture} must contain a JSON array of rows.')
+        return rows
     data = worker_internal_post('/internal/merged-rows')
     rows = data.get('data')
     if not isinstance(rows, list):
@@ -78,7 +126,15 @@ def worker_github_automation_generate_variants(payload: dict[str, Any]) -> dict[
     return inner
 
 
+def dry_run_enabled() -> bool:
+    """DRY_RUN=1 makes D1/sheet writes and LinkedIn posts print instead of executing."""
+    return os.environ.get('DRY_RUN', '').strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
 def worker_pipeline_upsert(row: dict[str, Any]) -> None:
+    if dry_run_enabled():
+        print(f"[DRY_RUN] would upsert D1 row topic={row.get('topic')!r} status={row.get('status')!r}")
+        return
     worker_internal_post('/internal/pipeline-upsert', {'row': row})
 
 

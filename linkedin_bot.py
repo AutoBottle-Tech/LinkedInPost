@@ -1,18 +1,16 @@
 import os
 import sys
 import json
-import json5
+import time
 import datetime
 import mimetypes
 import re
 from urllib.parse import quote, urlparse
+from zoneinfo import ZoneInfo
 import uuid
 import requests
 from dotenv import load_dotenv
 load_dotenv()
-from google.cloud import storage
-from google.oauth2.service_account import Credentials
-from googleapiclient.discovery import build
 from scheduler.cloudflare_publish_scheduler import decide_publish_timing, schedule_linkedin_publish_with_worker
 
 import linkedin_d1
@@ -45,6 +43,10 @@ REFINE_INSTRUCTIONS = os.environ.get('REFINE_INSTRUCTIONS', '').strip()
 # LinkedIn API
 LINKEDIN_ACCESS_TOKEN = os.environ.get('LINKEDIN_ACCESS_TOKEN')
 LINKEDIN_PERSON_URN = os.environ.get('LINKEDIN_PERSON_URN') # e.g., urn:li:person:123456
+LINKEDIN_POST_TIMEOUT_SECONDS = 30
+PUBLISH_TIMEZONE = os.environ.get('PUBLISH_TIMEZONE', '').strip() or 'UTC'
+MAX_IMAGE_DOWNLOAD_BYTES = 10 * 1024 * 1024
+KNOWN_ACTIONS = ('draft', 'publish')
 WORKER_URL = os.environ.get('VITE_WORKER_URL', '').strip()
 WORKER_SCHEDULER_SECRET = os.environ.get('WORKER_SCHEDULER_SECRET', '').strip()
 
@@ -63,7 +65,16 @@ PIPELINE_HEADERS = [
 def load_service_account_info():
     if not GOOGLE_CREDENTIALS_JSON:
         raise ValueError('Missing GOOGLE_CREDENTIALS_JSON')
-    service_account_info = json.loads(GOOGLE_CREDENTIALS_JSON)
+    try:
+        service_account_info = json.loads(GOOGLE_CREDENTIALS_JSON)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            'GOOGLE_CREDENTIALS_JSON is not valid JSON '
+            f'({exc.msg} at line {exc.lineno} column {exc.colno}). '
+            'Paste the full service-account key file contents into the secret.'
+        ) from exc
+    if not isinstance(service_account_info, dict):
+        raise ValueError('GOOGLE_CREDENTIALS_JSON must be a JSON object (the service-account key file).')
     private_key = service_account_info.get('private_key')
     if isinstance(private_key, str) and '\\n' in private_key:
         service_account_info['private_key'] = private_key.replace('\\n', '\n')
@@ -71,7 +82,11 @@ def load_service_account_info():
 
 
 def validate_environment(action):
-    """Fail fast with actionable guidance when required environment variables are missing."""
+    """Fail fast with actionable guidance when the action is unknown or required env vars are missing."""
+    if action not in KNOWN_ACTIONS:
+        print(f"Unknown action '{action}'. Usage: python linkedin_bot.py [{'|'.join(KNOWN_ACTIONS)}]")
+        sys.exit(2)
+
     required = {
         'publish': [
             'GOOGLE_SHEET_ID',
@@ -82,6 +97,9 @@ def validate_environment(action):
     }
 
     worker_env = ('VITE_WORKER_URL', 'WORKER_SCHEDULER_SECRET')
+
+    if is_dry_run():
+        print('[DRY_RUN] enabled: LinkedIn posts, Worker scheduling and D1/sheet writes will be printed, not executed.')
 
     if action == 'draft':
         missing = [
@@ -94,7 +112,7 @@ def validate_environment(action):
             if not os.environ.get(name, '').strip():
                 missing.append(name)
     else:
-        missing = [name for name in required.get(action, []) if not os.environ.get(name)]
+        missing = [name for name in required.get(action, []) if not os.environ.get(name, '').strip()]
         if action == 'publish':
             for name in worker_env:
                 if not os.environ.get(name, '').strip():
@@ -116,7 +134,22 @@ def validate_environment(action):
     print('The dashboard configuration UI does not update GitHub Actions secrets used by linkedin_bot.py.')
     sys.exit(1)
 
-    
+
+def is_dry_run():
+    return linkedin_d1.dry_run_enabled()
+
+
+def publish_now():
+    """Current time as a tz-aware datetime in PUBLISH_TIMEZONE (default UTC)."""
+    try:
+        tz = ZoneInfo(PUBLISH_TIMEZONE)
+    except Exception as exc:  # ZoneInfoNotFoundError, ValueError, missing tzdata
+        raise ValueError(
+            f"PUBLISH_TIMEZONE '{PUBLISH_TIMEZONE}' is not a valid IANA timezone (e.g. UTC, Europe/Berlin): {exc}"
+        ) from exc
+    return datetime.datetime.now(tz)
+
+
 def should_process_target(topic, date_str):
     if not TARGET_TOPIC and not TARGET_DATE:
         return True
@@ -129,19 +162,70 @@ def should_process_target(topic, date_str):
 # ==========================================
 # GOOGLE APIS INIT
 # ==========================================
+class _DryRunWrite:
+    """Stand-in for a Google API write request: prints instead of executing."""
+
+    def __init__(self, label, kwargs):
+        self._label = label
+        self._kwargs = kwargs
+
+    def execute(self):
+        keys = ', '.join(sorted(k for k in self._kwargs if k != 'body'))
+        print(f"[DRY_RUN] skipped Google write {self._label}({keys})")
+        return {}
+
+
+class _DryRunGoogleClient:
+    """Wraps a googleapiclient resource: reads pass through, writes are printed and skipped."""
+
+    WRITE_METHODS = {'update', 'append', 'batchUpdate', 'clear', 'batchClear'}
+
+    def __init__(self, target, path=''):
+        self._target = target
+        self._path = path
+
+    def __getattr__(self, name):
+        attr = getattr(self._target, name)
+        label = f"{self._path}{name}"
+        if name in self.WRITE_METHODS:
+            return lambda *args, **kwargs: _DryRunWrite(label, kwargs)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            result = attr(*args, **kwargs)
+            if hasattr(result, 'execute'):
+                return result
+            return _DryRunGoogleClient(result, f"{label}.")
+
+        return call
+
+
 def get_google_services():
     if not GOOGLE_CREDENTIALS_JSON:
         print("Missing GOOGLE_CREDENTIALS_JSON")
         return None, None, None
+    # Imported lazily so helpers stay importable (tests, DRY_RUN, bad-action exit) without Google libs.
+    from google.cloud import storage
+    from google.oauth2.service_account import Credentials
+    from googleapiclient.discovery import build
+
     creds_dict = load_service_account_info()
     creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
     sheets_service = build('sheets', 'v4', credentials=creds)
     docs_service = build('docs', 'v1', credentials=creds)
+    if is_dry_run():
+        sheets_service = _DryRunGoogleClient(sheets_service)
+        docs_service = _DryRunGoogleClient(docs_service)
     storage_client = storage.Client.from_service_account_info(
         creds_dict,
         project=creds_dict.get('project_id'),
     )
-    storage_bucket = storage_client.bucket(GCS_BUCKET_NAME)
+    if GCS_BUCKET_NAME:
+        storage_bucket = storage_client.bucket(GCS_BUCKET_NAME)
+    else:
+        print('GOOGLE_CLOUD_STORAGE_BUCKET is not set: image upload/cleanup is disabled for this run.')
+        storage_bucket = None
     return sheets_service, docs_service, storage_bucket
 
 
@@ -360,22 +444,28 @@ def parse_gcs_object_reference(url):
     return '', ''
 
 
-def delete_unused_gcs_images(storage_bucket, image_urls, selected_image_url):
+def delete_unused_gcs_images(storage_bucket, image_urls, selected_image_urls):
+    """Delete generated GCS images that were not selected. ``selected_image_urls`` is a URL or an iterable of URLs."""
     if not storage_bucket or not DELETE_UNUSED_GENERATED_IMAGES:
         return set()
 
-    selected = (selected_image_url or '').strip()
+    if isinstance(selected_image_urls, str):
+        selected_image_urls = [selected_image_urls]
+    selected = {(u or '').strip() for u in (selected_image_urls or []) if (u or '').strip()}
     deleted_urls = set()
 
     for image_url in image_urls:
         candidate = (image_url or '').strip()
-        if not candidate or candidate == selected:
+        if not candidate or candidate in selected:
             continue
 
         bucket_name, object_name = parse_gcs_object_reference(candidate)
         if bucket_name != storage_bucket.name or not object_name:
             continue
 
+        if is_dry_run():
+            print(f"[DRY_RUN] would delete unused GCS image: {object_name}")
+            continue
         try:
             storage_bucket.blob(object_name).delete()
             print(f"Deleted unused GCS image: {object_name}")
@@ -630,7 +720,7 @@ def stringify_generated_variant(value):
             return hashtags
 
         parts = []
-        for key, item in value.items():
+        for item in value.values():
             rendered = stringify_generated_variant(item)
             if rendered:
                 parts.append(rendered)
@@ -820,19 +910,44 @@ def fetch_images(topic, num_images=4, preferred_queries=None):
     return accumulated[:num_images]
 
 def upload_image_to_gcs(storage_bucket, image_url, topic, index):
+    if storage_bucket is None:
+        print("GOOGLE_CLOUD_STORAGE_BUCKET is not configured; skipping image upload.")
+        return "", ""
+    if urlparse((image_url or '').strip()).scheme.lower() not in ('http', 'https'):
+        print(f"Skipping image URL with unsupported scheme (only http/https allowed): {image_url}")
+        return "", ""
     try:
         print(f"Downloading image {index} for '{topic}': {image_url}")
-        response = requests.get(image_url, stream=True, timeout=30)
-        response.raise_for_status()
-        mime_type = response.headers.get('Content-Type', 'image/jpeg').split(';')[0] or 'image/jpeg'
-        
-        if not mime_type.lower().startswith('image/'):
-            print(f"Skipping URL {image_url} because it returned non-image content: {mime_type}")
+        with requests.get(image_url, stream=True, timeout=30) as response:
+            response.raise_for_status()
+            mime_type = response.headers.get('Content-Type', 'image/jpeg').split(';')[0] or 'image/jpeg'
+
+            if not mime_type.lower().startswith('image/'):
+                print(f"Skipping URL {image_url} because it returned non-image content: {mime_type}")
+                return "", ""
+
+            declared = response.headers.get('Content-Length', '')
+            if declared.isdigit() and int(declared) > MAX_IMAGE_DOWNLOAD_BYTES:
+                print(f"Skipping {image_url}: declared size {declared} bytes exceeds {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
+                return "", ""
+
+            chunks = []
+            total = 0
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                total += len(chunk)
+                if total > MAX_IMAGE_DOWNLOAD_BYTES:
+                    print(f"Skipping {image_url}: download exceeded {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
+                    return "", ""
+                chunks.append(chunk)
+            content = b''.join(chunks)
+
+        if is_dry_run():
+            print(f"[DRY_RUN] would upload {len(content)} bytes of {mime_type} to GCS for '{topic}'.")
             return "", ""
-            
+
         object_name = build_gcs_object_name(topic, index, mime_type)
         blob = storage_bucket.blob(object_name)
-        blob.upload_from_string(response.content, content_type=mime_type)
+        blob.upload_from_string(content, content_type=mime_type)
         try:
             blob.make_public()
         except Exception:
@@ -858,7 +973,7 @@ def fetch_and_upload_images(storage_bucket, topic, num_images=4, image_queries=N
 
     drive_links = []
     for idx, img_url in enumerate(image_urls, start=1):
-        drive_link, drive_id = upload_image_to_gcs(storage_bucket, img_url, topic, len(drive_links) + 1)
+        drive_link, _object_name = upload_image_to_gcs(storage_bucket, img_url, topic, len(drive_links) + 1)
         if drive_link:
             drive_links.append(drive_link)
         else:
@@ -873,56 +988,64 @@ def fetch_and_upload_images(storage_bucket, topic, num_images=4, image_queries=N
 # ==========================================
 # 3. LINKEDIN PUBLISHING
 # ==========================================
-def post_to_linkedin(text, image_url):
-    """Posts to LinkedIn with an optional image."""
+def post_to_linkedin(text, image_url=''):
+    """Create a text post on LinkedIn (UGC API). Returns True only on HTTP 201.
+
+    Images are NOT attached on this legacy path: LinkedIn needs the registerUpload flow
+    (register -> upload bytes -> reference asset), which this bot no longer implements. The
+    Worker/dashboard publishing path handles images; here we log a clear warning instead.
+    """
+    if image_url:
+        print(
+            "WARNING: an image is selected for this post but images are not attached by linkedin_bot.py "
+            "(the registerUpload flow is not implemented on this path). Posting text only."
+        )
+
+    if is_dry_run():
+        preview = text if len(text) <= 200 else text[:200] + '...'
+        print(f"[DRY_RUN] would post to LinkedIn as {LINKEDIN_PERSON_URN}: {preview!r}")
+        return True
+
     print("Posting to LinkedIn...")
-    # Register image if URL provided (simplified for text-only first, then image)
-    # Note: Full LinkedIn Image posting requires registering the upload, uploading bytes, then creating post.
-    # For a robust solution using an image URL, you often need to download it and upload to LinkedIn.
-    
     post_url = "https://api.linkedin.com/v2/ugcPosts"
     headers = {
         "Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}",
         "X-Restli-Protocol-Version": "2.0.0",
         "Content-Type": "application/json",
     }
-    
-    # Simple text post payload
     payload = {
         "author": LINKEDIN_PERSON_URN,
         "lifecycleState": "PUBLISHED",
         "specificContent": {
             "com.linkedin.ugc.ShareContent": {
-                "shareCommentary": {
-                    "text": text
-                },
-                "shareMediaCategory": "NONE"
+                "shareCommentary": {"text": text},
+                "shareMediaCategory": "NONE",
             }
         },
-        "visibility": {
-            "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"
-        }
+        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
     }
-    
-    # If dealing with images, we would change shareMediaCategory to IMAGE and add media array.
-    # (Leaving image attachment on LinkedIn out for simplicity, but it can be added here)
-    
-    response = requests.post(post_url, headers=headers, json=payload)
+
+    try:
+        response = requests.post(post_url, headers=headers, json=payload, timeout=LINKEDIN_POST_TIMEOUT_SECONDS)
+    except requests.RequestException as error:
+        # No retry here on purpose: a timed-out POST may still have been accepted by LinkedIn,
+        # and retrying could double-post. The row stays Approved and is retried next run.
+        print(f"Failed to post to LinkedIn (network error): {error}")
+        return False
     if response.status_code == 201:
         print("Successfully posted to LinkedIn!")
         return True
-    else:
-        print(f"Failed to post to LinkedIn: {response.status_code}")
-        print(response.text)
-        return False
+    print(f"Failed to post to LinkedIn: {response.status_code}")
+    print(response.text[:1000])
+    return False
 
 # ==========================================
 # 4. GOOGLE DOCS LOGGING
 # ==========================================
 def log_to_google_doc(docs_service, topic, text):
     """Appends the published post to the 'Posted' Google Doc."""
-    if not GOOGLE_DOC_ID:
-        print("GOOGLE_DOC_ID not set. Skipping logging to Google Docs.")
+    if not GOOGLE_DOC_ID or docs_service is None:
+        print("GOOGLE_DOC_ID not set (or Docs unavailable). Skipping logging to Google Docs.")
         return
 
     print(f"Logging post for '{topic}' to Google Doc...")
@@ -1155,11 +1278,64 @@ def process_refinement(sheets_service, storage_bucket):
             print("Appended refined draft to Draft sheet (no existing row to update).")
 
 
+def selected_image_urls_from_row(row):
+    """Selected image URLs for a merged row (mirrors Worker parseRowImageUrls).
+
+    ``selectedImageId`` historically holds the first selected image URL and
+    ``selectedImageUrlsJson`` the full ordered list.
+    """
+    raw = (row.get('selectedImageUrlsJson') or '').strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            urls = []
+            for item in parsed:
+                url = str(item or '').strip()
+                if url and url not in urls:
+                    urls.append(url)
+            if urls:
+                return urls
+    single = (row.get('selectedImageId') or '').strip()
+    return [single] if single else []
+
+
+def mark_published_in_d1(payload, attempts=3):
+    """Persist Published status in D1 right after LinkedIn accepted the post. Returns True on success.
+
+    This is the double-post guard: if it fails, the next hourly run would post the same text again,
+    so it is retried with backoff and any final failure is reported loudly.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            linkedin_d1.worker_pipeline_upsert(payload)
+            return True
+        except Exception as error:
+            print(f"Attempt {attempt}/{attempts} to mark '{payload.get('topic')}' Published in D1 failed: {error}")
+            if attempt < attempts:
+                time.sleep(2 ** attempt)
+    return False
+
+
 def process_publishing(sheets_service, docs_service, storage_bucket):
-    """Publish from D1-backed merged rows; optionally mirror Draft/Post sheet updates."""
-    mirror = linkedin_d1.mirror_sheet_enabled()
-    ensure_required_sheets(sheets_service, include_draft_post_tabs=mirror)
-    ensure_topic_ids_in_topics_sheet(sheets_service)
+    """Publish from D1-backed merged rows; optionally mirror Draft/Post sheet updates.
+
+    Returns the number of failed rows (post failures, malformed Post Time, unresolved ids, ...).
+    The caller exits non-zero when this is > 0.
+
+    Order of operations per row is chosen so a post can never be repeated:
+      1. resolve every id/index that is needed (nothing can fail after the post for that reason),
+      2. post to LinkedIn,
+      3. mark Published in D1 immediately (retried),
+      4. only then do best-effort extras (Google Doc log, GCS cleanup, sheet mirroring).
+    """
+    failures = 0
+    mirror = linkedin_d1.mirror_sheet_enabled() and sheets_service is not None
+    if sheets_service is not None:
+        ensure_required_sheets(sheets_service, include_draft_post_tabs=mirror)
+        ensure_topic_ids_in_topics_sheet(sheets_service)
 
     merged = linkedin_d1.worker_get_merged_rows()
     post_by_key = {}
@@ -1167,7 +1343,7 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
         [post_rows] = batch_get_sheet_rows(sheets_service, [(POST_SHEET, 14)])
         post_by_key = build_existing_row_map(post_rows, 14)
 
-    now = datetime.datetime.now()
+    now = publish_now()
     draft_updates = []
     post_appends = []
     post_updates = []
@@ -1186,7 +1362,6 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
         status = (row.get('status') or '').strip()
         status_l = status.lower()
         selected_text = (row.get('selectedText') or '').strip()
-        selected_image_id = (row.get('selectedImageId') or '').strip()
         post_time_str = (row.get('postTime') or '').strip()
         topic_id = (row.get('topicId') or '').strip()
         key = build_topic_key(topic, date_str)
@@ -1211,11 +1386,22 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
             print(f"Skipping blocked row: {topic}")
             continue
 
-        if status_l == 'approved' and selected_text:
+        if status_l != 'approved' or not selected_text:
+            continue
+
+        try:
+            timing = decide_publish_timing(now, post_time_str)
+        except ValueError:
+            print(f"ERROR: malformed Post Time '{post_time_str}' for '{topic}' on '{date_str}' (expected YYYY-MM-DD HH:MM). Row skipped.")
+            failures += 1
+            continue
+
+        if timing.should_schedule_with_worker and timing.scheduled_time is not None:
             try:
-                timing = decide_publish_timing(now, post_time_str)
-                if timing.should_schedule_with_worker and timing.scheduled_time is not None:
-                    tid = topic_id or topic_id_for_topic_date(sheets_service, topic, date_str)
+                tid = topic_id or (topic_id_for_topic_date(sheets_service, topic, date_str) if sheets_service else '')
+                if is_dry_run():
+                    print(f"[DRY_RUN] would schedule Cloudflare minute-level publish for '{topic}' at {post_time_str}.")
+                else:
                     schedule_linkedin_publish_with_worker(
                         WORKER_URL,
                         WORKER_SCHEDULER_SECRET,
@@ -1225,105 +1411,167 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                         topic_id=tid or None,
                     )
                     print(f"Scheduled Cloudflare minute-level publish for topic '{topic}' at {post_time_str}.")
-                    continue
+            except Exception as err:
+                print(f"ERROR: could not schedule '{topic}': {err}")
+                failures += 1
+            continue
 
-                should_post = timing.should_publish_now
-                if should_post:
-                    print(f"Time to post topic: {topic}")
-                    success = post_to_linkedin(selected_text, selected_image_id)
+        if not timing.should_publish_now:
+            print(f"Not due yet: '{topic}' at {post_time_str} (now {now.strftime('%Y-%m-%d %H:%M %Z')}).")
+            continue
 
-                    if success:
-                        log_to_google_doc(docs_service, topic, selected_text)
+        # --- 1. resolve everything needed after the post, BEFORE posting ---
+        try:
+            tid_final = topic_id or (topic_id_for_topic_date(sheets_service, topic, date_str) if sheets_service else '')
+            if not tid_final:
+                raise ValueError(f"Missing topicId for '{topic}' on '{date_str}'.")
+            topic_row_index = resolve_topic_row_index_from_merge(sheets_service, row, key) if sheets_service else int(
+                row.get('topicRowIndex') or row.get('rowIndex') or 0
+            )
+            if topic_row_index <= 0:
+                raise ValueError(f"Unable to resolve Topics row index for '{topic}' on '{date_str}'.")
+        except Exception as err:
+            print(f"ERROR: not posting '{topic}': {err}")
+            failures += 1
+            continue
 
-                        image_urls = [
-                            row.get('imageLink1') or '',
-                            row.get('imageLink2') or '',
-                            row.get('imageLink3') or '',
-                            row.get('imageLink4') or '',
-                        ]
-                        deleted_urls = delete_unused_gcs_images(storage_bucket, image_urls, selected_image_id)
+        selected_urls = selected_image_urls_from_row(row)
 
-                        row_list = linkedin_d1.merged_dict_to_sheet_row_14(row)
-                        published_row = clear_deleted_image_slots(row_list, deleted_urls)
-                        published_row[2] = 'Published'
+        # --- 2. post ---
+        print(f"Time to post topic: {topic}")
+        if not post_to_linkedin(selected_text, selected_urls[0] if selected_urls else ''):
+            failures += 1
+            continue
 
-                        topic_row_index = resolve_topic_row_index_from_merge(sheets_service, row, key)
-                        if topic_row_index <= 0:
-                            raise ValueError(f"Unable to resolve Topics row index for '{topic}' on '{date_str}'.")
+        # --- 3. mark Published in D1 right away ---
+        row_list = linkedin_d1.merged_dict_to_sheet_row_14(row)
+        published_row = row_list[:]
+        published_row[2] = 'Published'
+        pub_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
+        base_for_publish = {**row, 'topicId': tid_final}
+        upsert_payload = linkedin_d1.upsert_row_after_publish(base_for_publish, published_row, topic_row_index, pub_at)
+        if mark_published_in_d1(upsert_payload):
+            print(f"Marked '{topic}' as Published in D1.")
+        else:
+            failures += 1
+            print(
+                f"CRITICAL: '{topic}' WAS POSTED to LinkedIn but D1 could not be updated. "
+                "Mark it Published manually (dashboard) or the next run will post it again."
+            )
 
-                        pub_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
-                        tid_final = topic_id or topic_id_for_topic_date(sheets_service, topic, date_str)
-                        if not tid_final:
-                            raise ValueError(f"Missing topicId for '{topic}' on '{date_str}'.")
+        # --- 4. best-effort extras; never raise past this point ---
+        try:
+            log_to_google_doc(docs_service, topic, selected_text)
+        except Exception as err:
+            print(f"Warning: Google Doc logging failed for '{topic}': {err}")
 
-                        base_for_publish = {**row, 'topicId': tid_final}
-                        upsert_payload = linkedin_d1.upsert_row_after_publish(
-                            base_for_publish, published_row, topic_row_index, pub_at
-                        )
-                        linkedin_d1.worker_pipeline_upsert(upsert_payload)
-                        print(f"Marked '{topic}' as Published in D1.")
+        try:
+            image_urls = [row.get(f'imageLink{i}') or '' for i in range(1, 5)]
+            deleted_urls = delete_unused_gcs_images(storage_bucket, image_urls, selected_urls)
+            if deleted_urls:
+                published_row = clear_deleted_image_slots(published_row, deleted_urls)
+                cleaned_payload = linkedin_d1.upsert_row_after_publish(
+                    base_for_publish, published_row, topic_row_index, pub_at
+                )
+                try:
+                    linkedin_d1.worker_pipeline_upsert(cleaned_payload)
+                except Exception as err:
+                    print(f"Warning: could not clear deleted image links in D1 for '{topic}': {err}")
+        except Exception as err:
+            print(f"Warning: GCS cleanup failed for '{topic}': {err}")
 
-                        if mirror:
-                            d_idx = find_sheet_row_index_for_topic_date(sheets_service, DRAFT_SHEET, topic, date_str)
-                            if d_idx:
-                                draft_updates.append({
-                                    'range': f"{DRAFT_SHEET}!A{d_idx}:N{d_idx}",
-                                    'values': [published_row],
-                                })
-                            if key in post_by_key:
-                                pri = post_by_key[key]['row_index']
-                                post_updates.append({
-                                    'range': f"{POST_SHEET}!A{pri}:N{pri}",
-                                    'values': [published_row],
-                                })
-                            else:
-                                post_appends.append(published_row)
-            except ValueError as err:
-                print(f"Publish step error for '{topic}': {err}")
+        if mirror:
+            try:
+                d_idx = find_sheet_row_index_for_topic_date(sheets_service, DRAFT_SHEET, topic, date_str)
+                if d_idx:
+                    draft_updates.append({
+                        'range': f"{DRAFT_SHEET}!A{d_idx}:N{d_idx}",
+                        'values': [published_row],
+                    })
+                if key in post_by_key:
+                    pri = post_by_key[key]['row_index']
+                    post_updates.append({
+                        'range': f"{POST_SHEET}!A{pri}:N{pri}",
+                        'values': [published_row],
+                    })
+                else:
+                    post_appends.append(published_row)
+            except Exception as err:
+                print(f"Warning: sheet mirroring lookup failed for '{topic}': {err}")
 
     if (TARGET_TOPIC or TARGET_DATE) and not target_found:
         raise ValueError(f"Unable to find draft row for topic '{TARGET_TOPIC}' on '{TARGET_DATE}'.")
 
     if mirror:
-        if draft_updates:
-            sheets_service.spreadsheets().values().batchUpdate(
-                spreadsheetId=SHEET_ID,
-                body={'valueInputOption': 'RAW', 'data': draft_updates},
-            ).execute()
+        # Mirroring is best-effort: D1 already holds the truth.
+        try:
+            if draft_updates:
+                sheets_service.spreadsheets().values().batchUpdate(
+                    spreadsheetId=SHEET_ID,
+                    body={'valueInputOption': 'RAW', 'data': draft_updates},
+                ).execute()
 
-        if post_updates:
-            sheets_service.spreadsheets().values().batchUpdate(
-                spreadsheetId=SHEET_ID,
-                body={'valueInputOption': 'RAW', 'data': post_updates},
-            ).execute()
+            if post_updates:
+                sheets_service.spreadsheets().values().batchUpdate(
+                    spreadsheetId=SHEET_ID,
+                    body={'valueInputOption': 'RAW', 'data': post_updates},
+                ).execute()
 
-        if post_appends:
-            sheets_service.spreadsheets().values().append(
-                spreadsheetId=SHEET_ID,
-                range=f"{POST_SHEET}!A:N",
-                valueInputOption='RAW',
-                insertDataOption='INSERT_ROWS',
-                body={'values': post_appends},
-            ).execute()
+            if post_appends:
+                sheets_service.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID,
+                    range=f"{POST_SHEET}!A:N",
+                    valueInputOption='RAW',
+                    insertDataOption='INSERT_ROWS',
+                    body={'values': post_appends},
+                ).execute()
 
-        if draft_updates or post_updates or post_appends:
-            print("Mirrored published posts to Draft/Post sheets.")
+            if draft_updates or post_updates or post_appends:
+                print("Mirrored published posts to Draft/Post sheets.")
+        except Exception as err:
+            print(f"Warning: mirroring published posts to Google Sheets failed: {err}")
+
+    return failures
+
+
+def main(argv=None):
+    argv = sys.argv if argv is None else argv
+    action = argv[1] if len(argv) > 1 else 'draft'
+    validate_environment(action)
+
+    try:
+        sheets_service, docs_service, storage_bucket = get_google_services()
+    except Exception as error:
+        if is_dry_run():
+            print(f"[DRY_RUN] Google services unavailable ({error}); continuing without Sheets/Docs/GCS.")
+            sheets_service = docs_service = storage_bucket = None
+        else:
+            print(f"Unable to initialise Google services: {error}")
+            return 1
+
+    if sheets_service is None and not is_dry_run():
+        return 1
+    if sheets_service is None and action != 'publish':
+        print('[DRY_RUN] draft needs Google Sheets for the Topics list; nothing to do offline.')
+        return 0
+
+    try:
+        if action == 'draft':
+            if DRAFT_MODE == 'refine':
+                process_refinement(sheets_service, storage_bucket)
+            else:
+                process_drafts(sheets_service, storage_bucket)
+            return 0
+        failures = process_publishing(sheets_service, docs_service, storage_bucket)
+    except (ValueError, RuntimeError) as error:
+        print(f"ERROR: {error}")
+        return 1
+
+    if failures:
+        print(f"{failures} publish step(s) failed; exiting with status 1.")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    action = sys.argv[1] if len(sys.argv) > 1 else 'draft'
-    validate_environment(action)
-    
-    sheets_service, docs_service, storage_bucket = get_google_services()
-    if not sheets_service:
-        sys.exit(1)
-        
-    if action == 'draft':
-        if DRAFT_MODE == 'refine':
-            process_refinement(sheets_service, storage_bucket)
-        else:
-            process_drafts(sheets_service, storage_bucket)
-    elif action == 'publish':
-        process_publishing(sheets_service, docs_service, storage_bucket)
-    else:
-        print("Unknown action. Use 'draft' or 'publish'.")
+    sys.exit(main())

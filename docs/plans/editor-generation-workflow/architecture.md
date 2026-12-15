@@ -12,6 +12,8 @@ keywords:
   - modules
 estimated_reading_time: 9
 ---
+> **Status:** Implemented (editor, variant generation and persistence shipped); historical planning reference.
+
 
 ## Frontend Module Layout
 

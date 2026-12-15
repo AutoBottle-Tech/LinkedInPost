@@ -416,6 +416,9 @@ export function DashboardQueue({
 
   return (
     <div className="flex flex-col gap-4">
+      <p className="sr-only" role="status" aria-live="polite">
+        {actionLoading !== null || bulkBusy || genWorkerBusy ? 'Working on your request…' : ''}
+      </p>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           className="flex flex-wrap gap-2"

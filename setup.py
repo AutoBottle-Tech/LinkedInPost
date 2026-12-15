@@ -63,7 +63,6 @@ from setup.cloudflare import (
     provision_generation_worker_d1,
     push_llm_secrets,
     run_typescript_dry_run,
-    set_worker_secrets,
     update_worker_wrangler_config,
     write_generation_worker_dev_vars,
     write_worker_dev_vars,

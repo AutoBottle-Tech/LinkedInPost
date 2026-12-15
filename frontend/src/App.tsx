@@ -144,6 +144,15 @@ function WorkspaceSession({
   )
 }
 
+/** `googleLogout` throws when the Google Identity script is blocked/not loaded; token cleanup must still proceed. */
+function safeGoogleLogout(): void {
+  try {
+    googleLogout()
+  } catch (err) {
+    console.warn('googleLogout failed (Google Identity script unavailable):', err)
+  }
+}
+
 function getBackendHostLabel(endpointUrl: string): string {
   try {
     return new URL(endpointUrl).host
@@ -292,7 +301,7 @@ function App() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   useEffect(() => {
     if (!idToken) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setSession(null)
       setLoading(false)
       return
@@ -325,7 +334,7 @@ function App() {
         setErrorMessage(message)
 
         if (isUnauthorizedError(error)) {
-          googleLogout()
+          safeGoogleLogout()
           localStorage.removeItem(STORED_ID_TOKEN_KEY)
           setIdToken(null)
           setSession(null)
@@ -343,7 +352,7 @@ function App() {
 
   const handleAuthExpired = useCallback(() => {
     localStorage.removeItem(STORED_ID_TOKEN_KEY)
-    googleLogout()
+    safeGoogleLogout()
     setIdToken(null)
     setSession(null)
     setErrorMessage('Your Google session expired. Sign in again to continue.')

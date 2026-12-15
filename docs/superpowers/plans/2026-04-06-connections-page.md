@@ -1,5 +1,7 @@
 # Connections Page + 403 Fix — Implementation Plan
 
+> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix Google Sheets 403 for new tenants via Drive auto-share and add a `/connections` workspace page where tenants can see, connect, disconnect, and switch all integrations.

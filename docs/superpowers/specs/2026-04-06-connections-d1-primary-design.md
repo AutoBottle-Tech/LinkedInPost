@@ -1,7 +1,7 @@
 # Design: Connections Page + D1 Primary Storage + Sheets Sync
 
 **Date:** 2026-04-06
-**Status:** Approved for implementation
+**Status:** Implemented
 
 ---
 

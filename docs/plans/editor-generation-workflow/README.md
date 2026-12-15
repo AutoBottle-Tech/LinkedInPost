@@ -12,6 +12,8 @@ keywords:
   - planning
 estimated_reading_time: 6
 ---
+> **Status:** Implemented (editor, variant generation and persistence shipped); historical planning reference.
+
 
 ## Purpose
 

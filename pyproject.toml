@@ -1,0 +1,14 @@
+# Tooling config only (this repo is scripts, not an installable package).
+[tool.ruff]
+line-length = 160
+cache-dir = "node_modules/.cache/ruff"
+target-version = "py311"
+extend-exclude = ["node_modules", "frontend", "worker", "generation-worker", "packages"]
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/python/*" = ["E402"]
+"linkedin_bot.py" = ["E402"]  # imports follow load_dotenv() on purpose

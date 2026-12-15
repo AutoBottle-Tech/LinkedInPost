@@ -3,8 +3,12 @@
 LinkedInPost dev CLI — interactive menu until you choose Exit.
 
 Usage:
-  ./linked
-  python3 linked
+  ./linked                 interactive menu
+  ./linked dev             start Worker (wrangler dev --local) + Vite frontend, stop both on Ctrl+C
+  ./linked check           non-interactive environment check (exit 1 if something is missing)
+  ./linked migrate [local|remote]   apply D1 migrations (remote needs --yes)
+  ./linked features        regenerate worker + frontend feature flags from features.yaml
+  ./linked help
 """
 
 from __future__ import annotations
@@ -56,6 +60,15 @@ def _run(
         return 127
 
 
+def _input(prompt: str = "", default: str = "") -> str:
+    """input() that survives EOF (piped/closed stdin): returns ``default`` instead of raising."""
+    try:
+        return input(prompt)
+    except EOFError:
+        print()
+        return default
+
+
 def _which_npm() -> str | None:
     return shutil.which("npm")
 
@@ -76,20 +89,20 @@ Setup (python3 setup.py)
   0) Back to main menu
 """
         )
-        c = input("Choice: ").strip()
+        c = _input("Choice: ", "0").strip()
         if c == "0":
             return
         if c == "1":
             _run([py, str(SETUP_PY)], cwd=ROOT)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "2":
             _run([py, str(SETUP_PY), "--cloudflare"], cwd=ROOT)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "3":
             _run([py, str(SETUP_PY), "--all"], cwd=ROOT)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         print("Unknown option. Choose 0–3.")
 
@@ -99,7 +112,7 @@ def menu_migrations() -> None:
     npm = _which_npm()
     if not npm:
         print("npm not found; install Node.js or use: cd worker && npx wrangler d1 migrations apply ...")
-        input("\nPress Enter to return to the main menu… ")
+        _input("\nPress Enter to return to the main menu… ")
         return
     base = [npm, "exec", "wrangler", "d1", "migrations", "apply", db]
     while True:
@@ -111,20 +124,20 @@ D1 migrations (database: {db})
   0) Back to main menu
 """
         )
-        c = input("Choice: ").strip()
+        c = _input("Choice: ", "0").strip()
         if c == "0":
             return
         if c == "1":
             _run(base + ["--local"], cwd=WORKER, stdin_disconnect=True)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "2":
-            confirm = input("Apply to REMOTE D1? Type yes: ").strip().lower()
+            confirm = _input("Apply to REMOTE D1? Type yes: ").strip().lower()
             if confirm == "yes":
                 _run(base + ["--remote"], cwd=WORKER, stdin_disconnect=True)
             else:
                 print("Cancelled.")
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         print("Unknown option. Choose 0–2.")
 
@@ -133,7 +146,7 @@ def menu_run_locally() -> None:
     npm = _which_npm()
     if not npm:
         print("npm not found.")
-        input("\nPress Enter to return to the main menu… ")
+        _input("\nPress Enter to return to the main menu… ")
         return
     while True:
         print(
@@ -145,16 +158,16 @@ Run locally
   0) Back to main menu
 """
         )
-        c = input("Choice: ").strip()
+        c = _input("Choice: ", "0").strip()
         if c == "0":
             return
         if c == "1":
             _run([npm, "run", "dev"], cwd=WORKER)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "2":
             _run([npm, "run", "dev"], cwd=FRONTEND)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "3":
             worker_proc: subprocess.Popen | None = None
@@ -179,7 +192,7 @@ Run locally
                         worker_proc.wait(timeout=15)
                     except subprocess.TimeoutExpired:
                         worker_proc.kill()
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         print("Unknown option. Choose 0–3.")
 
@@ -213,7 +226,7 @@ Features (features.yaml → generated TypeScript)
   0) Back to main menu
 """
         )
-        c = input("Choice: ").strip()
+        c = _input("Choice: ", "0").strip()
         if c == "0":
             return
         if c == "1":
@@ -222,15 +235,15 @@ Features (features.yaml → generated TypeScript)
                 print(FEATURES_YAML.read_text(encoding="utf-8"))
             else:
                 print(f"Missing {FEATURES_YAML}")
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         if c == "2":
             if not GENERATE_FEATURES.is_file():
                 print(f"Missing {GENERATE_FEATURES}")
-                input("\nPress Enter to return to the main menu… ")
+                _input("\nPress Enter to return to the main menu… ")
                 return
             _run([py, str(GENERATE_FEATURES)], cwd=ROOT, stdin_disconnect=True)
-            input("\nPress Enter to return to the main menu… ")
+            _input("\nPress Enter to return to the main menu… ")
             return
         print("Unknown option. Choose 0–2.")
 
@@ -248,7 +261,7 @@ def main_menu() -> None:
 ╚═══════════════════════════════════════════════╝
 """
         )
-        choice = input("Select: ").strip().lower()
+        choice = _input("Select: ", "0").strip().lower()
         if choice in ("0", "q", "quit", "exit"):
             print("Bye.")
             break
@@ -264,12 +277,148 @@ def main_menu() -> None:
             print("Unknown option. Choose 0–4.")
 
 
+# ---------------------------------------------------------------------------
+# Non-interactive subcommands
+# ---------------------------------------------------------------------------
+def cmd_check() -> int:
+    """Report what is needed for local development. Exit 1 if a hard requirement is missing."""
+    problems = 0
+
+    def ok(msg: str) -> None:
+        print(f"  [ok]   {msg}")
+
+    def bad(msg: str, fix: str) -> None:
+        nonlocal problems
+        problems += 1
+        print(f"  [FAIL] {msg}\n         fix: {fix}")
+
+    def warn(msg: str, fix: str) -> None:
+        print(f"  [warn] {msg}\n         hint: {fix}")
+
+    print("linked check\n")
+    if sys.version_info >= (3, 10):
+        ok(f"Python {sys.version.split()[0]}")
+    else:
+        bad(f"Python {sys.version.split()[0]} is too old", "install Python 3.10+")
+
+    npm = _which_npm()
+    if npm:
+        ok("npm found")
+    else:
+        bad("npm not found", "install Node.js 20+ from https://nodejs.org")
+
+    if (ROOT / "node_modules").is_dir():
+        ok("node_modules installed (workspace root)")
+    else:
+        bad("node_modules missing", "run `npm install` at the repo root")
+
+    dev_vars = WORKER / ".dev.vars"
+    if dev_vars.is_file():
+        ok("worker/.dev.vars present")
+    else:
+        warn(
+            "worker/.dev.vars missing",
+            "cp worker/.dev.vars.example worker/.dev.vars and fill in one LLM key (see SETUP.md)",
+        )
+
+    env_dev = FRONTEND / ".env.development"
+    if env_dev.is_file():
+        ok("frontend/.env.development present")
+    else:
+        warn("frontend/.env.development missing", "cp frontend/.env.example frontend/.env.development")
+
+    if FEATURES_YAML.is_file() and GENERATE_FEATURES.is_file():
+        ok("features.yaml + generator present")
+    else:
+        bad("features.yaml or scripts/generate_features.py missing", "restore them from git")
+
+    try:
+        import yaml  # noqa: F401
+
+        ok("PyYAML available")
+    except ImportError:
+        warn("PyYAML not installed (needed by scripts/generate_features.py)", "pip install -r requirements.txt")
+
+    print("\nAll hard requirements met." if problems == 0 else f"\n{problems} problem(s) found.")
+    return 1 if problems else 0
+
+
+def cmd_dev() -> int:
+    """Run Worker (local D1 via wrangler) and the Vite frontend; Ctrl+C stops both."""
+    npm = _which_npm()
+    if not npm:
+        print("npm not found; install Node.js 20+.", file=sys.stderr)
+        return 127
+    worker_proc: subprocess.Popen | None = None
+    code = 0
+    try:
+        worker_proc = subprocess.Popen(
+            [npm, "run", "dev"], cwd=WORKER, start_new_session=True, stdin=subprocess.DEVNULL
+        )
+        print(f"Worker PID {worker_proc.pid} (http://127.0.0.1:8787). Starting frontend (Ctrl+C stops both)...\n")
+        code = _run([npm, "run", "dev"], cwd=FRONTEND)
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        code = 130
+    finally:
+        if worker_proc and worker_proc.poll() is None:
+            _terminate_process_tree(worker_proc.pid)
+            try:
+                worker_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+    return code
+
+
+def cmd_migrate(args: list[str]) -> int:
+    npm = _which_npm()
+    if not npm:
+        print("npm not found.", file=sys.stderr)
+        return 127
+    target = args[0] if args else "local"
+    if target not in ("local", "remote"):
+        print("Usage: ./linked migrate [local|remote] [--yes]", file=sys.stderr)
+        return 2
+    if target == "remote" and "--yes" not in args:
+        print("Refusing to touch REMOTE D1 without --yes.", file=sys.stderr)
+        return 2
+    cmd = [npm, "exec", "wrangler", "d1", "migrations", "apply", _d1_database_name(), f"--{target}"]
+    return _run(cmd, cwd=WORKER, stdin_disconnect=True)
+
+
+def cmd_features() -> int:
+    return _run([_which_python(), str(GENERATE_FEATURES)], cwd=ROOT, stdin_disconnect=True)
+
+
+COMMANDS_HELP = __doc__
+
+
+def run_cli(argv: list[str]) -> int:
+    if not argv:
+        main_menu()
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "dev":
+        return cmd_dev()
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "migrate":
+        return cmd_migrate(rest)
+    if cmd == "features":
+        return cmd_features()
+    if cmd in ("help", "-h", "--help"):
+        print(COMMANDS_HELP)
+        return 0
+    print(f"Unknown command '{cmd}'.\n\n{COMMANDS_HELP}", file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
     if not ROOT.joinpath("worker").is_dir() or not ROOT.joinpath("frontend").is_dir():
         print("Run this script from the LinkedInPost repository root.", file=sys.stderr)
         sys.exit(1)
     try:
-        main_menu()
+        sys.exit(run_cli(sys.argv[1:]))
     except KeyboardInterrupt:
         print("\nBye.")
         sys.exit(130)
