@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { WORKSPACE_PATHS } from '../utils/workspaceRoutes';
 import { findRowByTopicRouteId } from '../utils/topicRoute';
 import { ReviewWorkspace } from '../../review/ReviewWorkspace';
-import { type TopicReviewPagesBaseProps, reviewShellClass } from '../types';
+import { type TopicReviewPagesBaseProps, asReviewGenerators, reviewShellClass } from '../types';
 import { useTopicNavigation } from '../hooks/useTopicNavigation';
 
 export function TopicVariantsPage(p: TopicReviewPagesBaseProps) {
@@ -54,8 +54,7 @@ export function TopicVariantsPage(p: TopicReviewPagesBaseProps) {
         }
         onSaveEmailFields={(emailTo, emailCc, emailBcc, emailSubject) => p.onSaveEmailFields(row, emailTo, emailCc, emailBcc, emailSubject)}
         globalEmailDefaults={p.globalEmailDefaults}
-        onGenerateQuickChange={p.onGenerateQuickChange}
-        onGenerateVariants={p.onGenerateVariants}
+        {...asReviewGenerators(p)}
         onSaveVariants={p.onSaveVariants}
         onFetchMoreImages={(searchQuery) => p.onFetchMoreImages(row, searchQuery)}
         onPromoteRemoteImage={(sourceUrl) => p.onPromoteRemoteImage(row, sourceUrl)}

@@ -13,7 +13,8 @@ import {
 import { Carousel, CarouselContent } from '@/components/ui/carousel';
 import { useAlert } from '@/components/useAlert';
 import { useWorkspaceChrome } from '@/components/workspace/WorkspaceChromeContext';
-import { type AppSession, type BackendApi, isAuthErrorMessage } from '@/services/backendApi';
+import { type AppSession, type BackendApi, isUnauthorizedError } from '@/services/backendApi';
+import { toastSuccess } from '@/lib/toast';
 import { type BotConfig, type BotConfigUpdate } from '@/services/configService';
 import { CHANNEL_OPTIONS, type ChannelId } from '@/integrations/channels';
 import { normalizePostTime } from '@/features/content-schedule-calendar/adapters/campaignPostAdapter';
@@ -41,7 +42,7 @@ export function CampaignPage(props: {
   onSaveConfig: (config: BotConfigUpdate) => Promise<BotConfig>;
   onAuthExpired: () => void;
 }) {
-  const { idToken, session, api, onAuthExpired } = props;
+  const { idToken, api, onAuthExpired } = props;
   const { showAlert } = useAlert();
   const { onRefreshQueue } = useWorkspaceChrome();
   const [topicsIdeas, setTopicsIdeas] = useState('');
@@ -234,27 +235,20 @@ export function CampaignPage(props: {
       });
       return;
     }
-    if (!session.config.spreadsheetId) {
-      void showAlert({
-        title: 'Spreadsheet required',
-        description: 'Configure a spreadsheet in Settings before importing.',
-      });
-      return;
-    }
     setSubmitting(true);
     try {
       const posts = editedPosts.map(campaignPostToImportPayload);
       const res = await api.bulkImportCampaign(idToken, posts);
-      void showAlert({
-        title: 'Campaign imported',
-        description: `Added ${res.imported} topic(s) with draft rows.`,
-      });
+      toastSuccess('Campaign imported', `Added ${res.imported} topic(s) with draft rows.`);
       onRefreshQueue?.();
       setPasteText('');
       setCurrentStep(0);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Import failed.';
-      if (isAuthErrorMessage(msg)) onAuthExpired();
+      if (isUnauthorizedError(e)) {
+        onAuthExpired();
+        return;
+      }
       void showAlert({ title: 'Import failed', description: msg });
     } finally {
       setSubmitting(false);
@@ -266,7 +260,6 @@ export function CampaignPage(props: {
     onAuthExpired,
     onRefreshQueue,
     parseResult.ok,
-    session.config.spreadsheetId,
     showAlert,
   ]);
 

@@ -187,7 +187,7 @@ export function ReviewHeader() {
                   ) : null}
                   {sheetVariants.length > 0 ? (
                     <p className="text-[10px] font-bold uppercase tracking-wider text-ink/60">
-                      {showPickPhase ? 'Choose variant' : 'Refine'}
+                      {showPickPhase ? 'Choose variant' : 'Edit & approve'}
                     </p>
                   ) : (
                     <p className="text-[10px] font-bold uppercase tracking-wider text-muted">Review</p>

@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useGoogleLogin } from '@react-oauth/google';
 import clsx from 'clsx';
-import { CheckCircle2, Copy, ExternalLink, XCircle } from 'lucide-react';
+import { CheckCircle2, Copy, ExternalLink, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { BackendApi, SpreadsheetStatus } from '@/services/backendApi';
+import { toastError, toastSuccess } from '@/lib/toast';
 
 interface SheetConnectionCardProps {
   idToken: string;
@@ -33,8 +34,28 @@ export function SheetConnectionCard({ idToken, api, status, onConnected }: Sheet
   const [copied, setCopied] = useState(false);
   const [showSwitchForm, setShowSwitchForm] = useState(false);
   const [showConnectForm, setShowConnectForm] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const isConnected = status.accessible;
+
+  /** Pull topics/drafts from the connected Google Sheet into the workspace (D1 stays the source of truth). */
+  async function handleSync() {
+    setSyncing(true);
+    setSyncError(null);
+    try {
+      const result = await api.syncFromSheets(idToken);
+      const count = typeof result?.count === 'number' ? result.count : 0;
+      window.dispatchEvent(new CustomEvent('lip:refresh-topics'));
+      toastSuccess('Sheet synced', `${count} row${count === 1 ? '' : 's'} imported from Google Sheets.`);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Sync failed. Please try again.';
+      setSyncError(message);
+      toastError('Sync failed', message);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function handleShare(driveAccessToken: string) {
     const spreadsheetId = extractSpreadsheetId(url);
@@ -171,7 +192,7 @@ export function SheetConnectionCard({ idToken, api, status, onConnected }: Sheet
 
       {/* Connected state: sheet name + actions (no form) */}
       {isConnected && !showSwitchForm && (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="secondary"
             size="sm"
@@ -180,6 +201,16 @@ export function SheetConnectionCard({ idToken, api, status, onConnected }: Sheet
             className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Switch sheet
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => { void handleSync(); }}
+            disabled={loading || syncing}
+            className="cursor-pointer gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw className={clsx('h-3.5 w-3.5', syncing && 'animate-spin')} aria-hidden />
+            {syncing ? 'Syncing…' : 'Sync from Google Sheets'}
           </Button>
           <Button
             variant="ghost"
@@ -192,6 +223,10 @@ export function SheetConnectionCard({ idToken, api, status, onConnected }: Sheet
           </Button>
         </div>
       )}
+
+      {isConnected && !showSwitchForm && syncError ? (
+        <p className="mt-3 text-xs text-red-600" role="alert">{syncError}</p>
+      ) : null}
 
       {/* Not connected — show connect button */}
       {!isConnected && !shouldShowForm && (

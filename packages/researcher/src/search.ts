@@ -8,6 +8,7 @@ import {
   fetchNewsDataIo,
   fetchSerpApiGoogleNews,
 } from './providers/newsApis';
+import { isInWindow, sortTimeMs, windowEndMs, windowStartMs } from './window';
 import type { ResearcherEnv } from './env';
 import type {
   NewsApiProviderId,
@@ -50,13 +51,12 @@ export async function runNewsResearch(
   const providersUsed = new Set<NewsApiProviderId>();
   const raw: ResearchArticle[] = [];
 
-  const startMs = Date.parse(payload.windowStart);
-  const endMs = Date.parse(payload.windowEnd);
+  // windowEnd is inclusive: a date-only value covers the whole day (23:59:59.999Z).
+  const startMs = windowStartMs(payload.windowStart);
+  const endMs = windowEndMs(payload.windowEnd);
 
   function inWindow(a: ResearchArticle): boolean {
-    const t = Date.parse(a.publishedAt);
-    if (Number.isNaN(t)) return true;
-    return t >= startMs && t <= endMs;
+    return isInWindow(a.publishedAt, startMs, endMs);
   }
 
   if (rssUrls.length > 0) {
@@ -75,21 +75,21 @@ export async function runNewsResearch(
 
   if (cfg.apis.newsapi && String(env.NEWSAPI_KEY || '').trim()) {
     try {
-      raw.push(...await fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd));
+      raw.push(...(await fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
       providersUsed.add('newsapi');
     } catch (e) { warnings.push(`NewsAPI: ${e instanceof Error ? e.message : 'failed'}`); }
   }
 
   if (cfg.apis.gnews && String(env.GNEWS_API_KEY || '').trim()) {
     try {
-      raw.push(...await fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd));
+      raw.push(...(await fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
       providersUsed.add('gnews');
     } catch (e) { warnings.push(`GNews: ${e instanceof Error ? e.message : 'failed'}`); }
   }
 
   if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || '').trim()) {
     try {
-      raw.push(...await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd));
+      raw.push(...(await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
       providersUsed.add('newsdata');
     } catch (e) { warnings.push(`NewsData: ${e instanceof Error ? e.message : 'failed'}`); }
   }
@@ -104,7 +104,7 @@ export async function runNewsResearch(
 
   const trimmed = raw.map(trimArticleSnippet);
   const { articles: deduped, removed } = dedupeArticles(trimmed);
-  deduped.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  deduped.sort((a, b) => sortTimeMs(b.publishedAt) - sortTimeMs(a.publishedAt));
 
   return {
     articles: deduped.slice(0, 60),

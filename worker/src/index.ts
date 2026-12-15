@@ -4,6 +4,28 @@ import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media
 import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendWhatsAppMessage } from './integrations/whatsapp';
 import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
+import { base64ToBytes, bytesToBase64, decryptSecret, encryptSecret, SecretDecryptError } from './auth/crypto';
+import { isDevBypassAllowed, isEmailAllowed, isEmailInList, isOriginAllowed, normalizeOriginForCors, parseEmailList } from './auth/allowlist';
+import { timingSafeEqualString } from './plugins/dev-google-auth-bypass/timing-safe-equal';
+import {
+  AuthError,
+  ConfigError,
+  describeError,
+  ForbiddenError,
+  NotConfiguredError,
+  NotFoundError,
+  ProviderAuthError,
+  ReauthRequiredError,
+  ServiceUnavailableError,
+  ValidationError,
+} from './errors';
+import { loadUserCredential, requireEncryptionKey } from './integrations/credentials';
+import {
+  ALLOWED_GITHUB_EVENT_TYPES,
+  assertGithubRepo,
+  normalizeRowStatus,
+  validatePostTime,
+} from './validation';
 import {
   armScheduledPublish,
   handleCancelScheduledPublishDispatch,
@@ -29,7 +51,7 @@ import { getNewsProviderKeyStatus, normalizeNewsResearchStored } from './researc
 import type { NewsResearchStored } from './researcher/types';
 import type { SheetRow } from './generation/types';
 import { upsertUser, completeUserOnboarding, setUserSpreadsheetId, setUserTenantSettings, listAllUserTenantSettings } from './db/users';
-import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegration, getSocialIntegration, PublicIntegration } from './db/socialIntegrations';
+import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegration, markSocialIntegrationNeedsReauth, PublicIntegration } from './db/socialIntegrations';
 import { getUsageSummary } from './db/llm-usage';
 import { MAX_IMAGES_PER_POST, parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
 import { tryResolveDevGoogleAuthBypassSession } from './plugins/dev-google-auth-bypass';
@@ -131,6 +153,8 @@ export interface Env {
   NEWS_SNAPSHOT_MAX_AGE_DAYS?: string;
   /** Service binding for generation worker */
   GENERATION_WORKER?: Fetcher;
+  /** Set to "production" to hard-disable the dev auth bypass even if its secret is present. */
+  ENVIRONMENT?: string;
 }
 
 interface BotConfig {
@@ -352,6 +376,8 @@ interface ApiEnvelope<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  /** Stable machine-readable error code (e.g. UNAUTHORIZED, REAUTH_REQUIRED). */
+  code?: string;
 }
 
 interface RequestPayload {
@@ -385,6 +411,8 @@ interface OAuthStateRecord {
   email: string;
   origin: string;
   redirectUri: string;
+  /** Where to send the browser after the callback when there is no popup opener (non-popup fallback). */
+  returnUrl?: string;
 }
 
 interface WhatsAppPhoneOption {
@@ -614,40 +642,24 @@ export default {
         return handleGmailCallback(request, env);
       }
 
-      return jsonResponse({ ok: false, error: 'Not found.' }, 404, corsHeaders);
+      return jsonResponse({ ok: false, error: 'Not found.', code: 'NOT_FOUND' }, 404, corsHeaders);
     }
 
     if (request.method !== 'POST') {
-      return jsonResponse({ ok: false, error: 'Method not allowed.' }, 405, corsHeaders);
+      return jsonResponse({ ok: false, error: 'Method not allowed.', code: 'METHOD_NOT_ALLOWED' }, 405, corsHeaders);
     }
 
-    if (url.pathname === '/internal/schedule-linkedin-publish') {
-      return handleScheduledLinkedInPublishRequest(request, env);
-    }
-
-    if (url.pathname === '/internal/merged-rows') {
-      return handleInternalMergedRowsRequest(request, env);
-    }
-
-    if (url.pathname === '/internal/pipeline-upsert') {
-      return handleInternalPipelineUpsertRequest(request, env);
-    }
-
-    if (url.pathname === '/internal/github-automation-gemini-model') {
-      return handleInternalGithubAutomationGeminiModelRequest(request, env);
-    }
-
-    if (url.pathname === '/internal/github-automation-generate-variants') {
-      return handleInternalGithubAutomationGenerateVariantsRequest(request, env);
+    if (url.pathname.startsWith('/internal/')) {
+      return handleInternalRequest(url.pathname, request, env);
     }
 
     try {
       const { action, idToken, payload } = await parseRequest(request);
       if (!action) {
-        throw new Error('Missing action.');
+        throw new ValidationError('Missing action.');
       }
 
-      const session = await verifySession(idToken, env);
+      const session = await verifySession(idToken, env, request);
       if (action === 'downloadDraftImage') {
         const response = await downloadDraftImage(payload ?? {});
         return withCorsHeaders(response, corsHeaders);
@@ -658,8 +670,7 @@ export default {
       const data = await dispatchAction(action, payload ?? {}, session, storedConfig, env, sheets, pipeline, request);
       return jsonResponse({ ok: true, data }, 200, corsHeaders);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected backend error.';
-      return jsonResponse({ ok: false, error: message }, 400, corsHeaders);
+      return errorResponse(error, corsHeaders);
     }
   },
   scheduled(_event, env, ctx) {
@@ -668,54 +679,138 @@ export default {
         env.PIPELINE_DB,
         newsSnapshotMaxPerTopicFromEnv(env),
         newsSnapshotMaxAgeDaysFromEnv(env),
-      ).catch(() => undefined),
+      ).catch((error) => {
+        console.error('[scheduled] pruneOldNewsSnapshots failed', error instanceof Error ? error.message : String(error));
+      }),
     );
   },
 } satisfies ExportedHandler<Env>;
 
-async function verifySchedulerSecret(request: Request, env: Env): Promise<Response | null> {
+/** Map any thrown value to the JSON error envelope with the right HTTP status. */
+function errorResponse(error: unknown, corsHeaders: Headers): Response {
+  const { status, code, message } = describeError(error);
+  if (status >= 500) {
+    console.error('[worker] request failed', { code, message, stack: error instanceof Error ? error.stack : undefined });
+  }
+  return jsonResponse({ ok: false, error: message, code }, status, corsHeaders);
+}
+
+/** All /internal/* routes: scheduler-secret auth, JSON in/out, never an unhandled exception. */
+async function handleInternalRequest(pathname: string, request: Request, env: Env): Promise<Response> {
+  try {
+    const authError = verifySchedulerSecret(request, env);
+    if (authError) {
+      return authError;
+    }
+
+    switch (pathname) {
+      case '/internal/schedule-linkedin-publish':
+        return await handleScheduledLinkedInPublishRequest(request, env);
+      case '/internal/merged-rows':
+        return await handleInternalMergedRowsRequest(request, env);
+      case '/internal/pipeline-upsert':
+        return await handleInternalPipelineUpsertRequest(request, env);
+      case '/internal/github-automation-gemini-model':
+        return await handleInternalGithubAutomationGeminiModelRequest(request, env);
+      case '/internal/github-automation-generate-variants':
+        return await handleInternalGithubAutomationGenerateVariantsRequest(request, env);
+      default:
+        return Response.json({ ok: false, error: 'Not found.', code: 'NOT_FOUND' }, { status: 404 });
+    }
+  } catch (error) {
+    const { status, code, message } = describeError(error);
+    if (status >= 500) {
+      console.error('[internal] request failed', { pathname, code, message });
+    }
+    return Response.json({ ok: false, error: message, code }, { status });
+  }
+}
+
+/** Constant-time check of X-Scheduler-Secret. Returns an error Response, or null when authorised. */
+function verifySchedulerSecret(request: Request, env: Env): Response | null {
   const providedSecret = String(request.headers.get('X-Scheduler-Secret') || '').trim();
   const expectedSecret = String(env.WORKER_SCHEDULER_SECRET || '').trim();
-  if (!expectedSecret || providedSecret !== expectedSecret) {
-    return Response.json({ ok: false, error: 'Unauthorized scheduler request.' }, { status: 401 });
+  if (!expectedSecret || !timingSafeEqualString(providedSecret, expectedSecret)) {
+    return Response.json(
+      { ok: false, error: 'Unauthorized scheduler request.', code: 'UNAUTHORIZED' },
+      { status: 401 },
+    );
   }
   return null;
 }
 
+/**
+ * Which user an /internal/* call acts for. Order: explicit `X-User-Id` header / `userId` in the body,
+ * else the user who owns the legacy shared spreadsheet, else the first admin email. Never empty when an
+ * admin exists, so D1 rows (keyed by user_id) are reachable from the scheduler / GitHub automation.
+ */
+async function resolveInternalUserId(request: Request, env: Env, bodyUserId?: unknown): Promise<string> {
+  const explicit = String(request.headers.get('X-User-Id') || bodyUserId || '').trim().toLowerCase();
+  if (explicit) {
+    return explicit;
+  }
+  try {
+    const kv = await env.CONFIG_KV.get<StoredConfig>(CONFIG_KEY, 'json');
+    const sid = String(kv?.spreadsheetId || '').trim();
+    if (sid) {
+      const owner = await env.PIPELINE_DB
+        .prepare('SELECT id FROM users WHERE spreadsheet_id = ?1 ORDER BY created_at ASC LIMIT 1')
+        .bind(sid)
+        .first<{ id: string }>();
+      if (owner?.id) {
+        return owner.id;
+      }
+    }
+  } catch (error) {
+    console.error('[internal] could not resolve spreadsheet owner', error instanceof Error ? error.message : String(error));
+  }
+  return resolveAdminEmailAllowlist(env)[0] ?? '';
+}
+
+async function readJsonBody<T>(request: Request): Promise<T> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    throw new ValidationError('Invalid JSON body.');
+  }
+}
+
 async function handleScheduledLinkedInPublishRequest(request: Request, env: Env): Promise<Response> {
-  const authError = await verifySchedulerSecret(request, env);
-  if (authError) {
-    return authError;
+  const payload = await readJsonBody<ScheduledPublishTask & { topic?: string; date?: string }>(request);
+  const userId = await resolveInternalUserId(request, env, payload.userId);
+  if (!userId) {
+    throw new ValidationError('Missing userId and no admin/owner could be resolved for this scheduled publish.');
   }
-
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
-  if (!config.linkedinPersonUrn || (!config.linkedinAccessTokenCiphertext && !config.linkedinAccessToken)) {
-    return Response.json({ ok: false, error: 'LinkedIn publishing is not configured in the Worker.' }, { status: 400 });
-  }
-
-  const payload = await request.json<ScheduledPublishTask & { topic?: string; date?: string }>();
+  const config = await loadStoredConfig(env, userId);
   let topicId = String(payload.topicId || '').trim();
   const scheduledTime = String(payload.scheduledTime || '').trim();
   const topic = String(payload.topic || '').trim();
   const date = String(payload.date || '').trim();
+  const channel = String(payload.channel || 'linkedin').trim() || 'linkedin';
 
   if (!scheduledTime) {
-    return Response.json({ ok: false, error: 'Missing scheduledTime in scheduling payload.' }, { status: 400 });
+    throw new ValidationError('Missing scheduledTime in scheduling payload.');
+  }
+  if (parseScheduledTimeToTimestamp(scheduledTime) === null) {
+    throw new ValidationError('scheduledTime must look like "YYYY-MM-DD HH:mm".');
+  }
+
+  // Fail now (HTTP 4xx) rather than at alarm time when the owner cannot publish on this channel anyway.
+  if (channel === 'linkedin') {
+    await resolveLinkedInCredential(env, userId, isAdminEmail(env, userId), config);
+  } else if (channel === 'instagram') {
+    await resolveInstagramCredential(env, userId, isAdminEmail(env, userId), config);
   }
 
   if (!topicId && topic && date) {
-    const { sheets, pipeline } = buildServices(env);
-    const rows = await pipeline.getMergedRows(sheets, config.spreadsheetId);
+    const { sheets, pipeline } = buildServices(env, userId);
+    const rows = await pipeline.listRows(sheets, config.spreadsheetId);
     const match = rows.find((r) => r.topic.trim() === topic && r.date.trim() === date);
     topicId = String(match?.topicId || '').trim();
   }
 
   if (!topicId) {
-    return Response.json(
-      { ok: false, error: 'Missing topicId (or topic + date so the Worker can resolve it).' },
-      { status: 400 },
-    );
+    throw new ValidationError('Missing topicId (or topic + date so the Worker can resolve it).');
   }
 
   const response = await armScheduledPublish(env, {
@@ -726,6 +821,7 @@ async function handleScheduledLinkedInPublishRequest(request: Request, env: Env)
     intent: payload.intent || 'publish',
     channel: payload.channel,
     recipientId: payload.recipientId,
+    userId,
   });
   const body = await response.text();
   return new Response(body, {
@@ -737,47 +833,33 @@ async function handleScheduledLinkedInPublishRequest(request: Request, env: Env)
 }
 
 async function handleInternalMergedRowsRequest(request: Request, env: Env): Promise<Response> {
-  const authError = await verifySchedulerSecret(request, env);
-  if (authError) {
-    return authError;
-  }
-
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
-  const { sheets, pipeline } = buildServices(env);
-  const rows = await pipeline.getMergedRows(sheets, config.spreadsheetId);
+  const userId = await resolveInternalUserId(request, env);
+  const config = await loadStoredConfig(env, userId);
+  const { sheets, pipeline } = buildServices(env, userId);
+  const rows = await pipeline.listRows(sheets, config.spreadsheetId);
   return Response.json({ ok: true, data: rows });
 }
 
 async function handleInternalPipelineUpsertRequest(request: Request, env: Env): Promise<Response> {
-  const authError = await verifySchedulerSecret(request, env);
-  if (authError) {
-    return authError;
-  }
-
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
-  const body = (await request.json()) as { row?: unknown };
+  const body = await readJsonBody<{ row?: unknown; userId?: unknown }>(request);
+  const userId = await resolveInternalUserId(request, env, body.userId);
+  const config = await loadStoredConfig(env, userId);
   const row = coerceSheetRow(body.row);
-  const { pipeline } = buildServices(env);
+  const { pipeline } = buildServices(env, userId);
   await pipeline.upsertFull(config.spreadsheetId, row);
   return Response.json({ ok: true });
 }
 
 /** Same Gemini model id the Worker injects into GitHub `repository_dispatch` for draft automation. */
 async function handleInternalGithubAutomationGeminiModelRequest(request: Request, env: Env): Promise<Response> {
-  const authError = await verifySchedulerSecret(request, env);
-  if (authError) {
-    return authError;
-  }
-
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
+  const userId = await resolveInternalUserId(request, env);
+  const config = await loadStoredConfig(env, userId);
   const llmSettings = await seedLlmSettingsIfEmpty(
     env.PIPELINE_DB,
     config.spreadsheetId,
     config,
     GOOGLE_MODEL_DEFAULT,
+    userId,
   );
   const auto = llmSettings.github_automation;
   if (auto.provider === 'gemini') {
@@ -789,34 +871,20 @@ async function handleInternalGithubAutomationGeminiModelRequest(request: Request
 }
 
 async function handleInternalGithubAutomationGenerateVariantsRequest(request: Request, env: Env): Promise<Response> {
-  const authError = await verifySchedulerSecret(request, env);
-  if (authError) {
-    return authError;
-  }
+  const body = await readJsonBody<unknown>(request);
+  const bodyUserId = body && typeof body === 'object' ? (body as Record<string, unknown>).userId : undefined;
+  const userId = await resolveInternalUserId(request, env, bodyUserId);
+  const config = await loadStoredConfig(env, userId);
 
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ ok: false, error: 'Invalid JSON body.' }, { status: 400 });
-  }
-
-  try {
-    const data = await runGithubAutomationGenerateVariants(
-      env,
-      config.spreadsheetId,
-      config,
-      body,
-      GOOGLE_MODEL_DEFAULT,
-    );
-    return Response.json({ ok: true, data });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'GitHub automation generation failed.';
-    return Response.json({ ok: false, error: message }, { status: 400 });
-  }
+  const data = await runGithubAutomationGenerateVariants(
+    env,
+    config.spreadsheetId,
+    config,
+    body,
+    GOOGLE_MODEL_DEFAULT,
+    userId,
+  );
+  return Response.json({ ok: true, data });
 }
 
 async function dispatchAction(
@@ -831,15 +899,26 @@ async function dispatchAction(
 ): Promise<unknown> {
   switch (action) {
     case 'bootstrap': {
-      const llmSettings = storedConfig.spreadsheetId
-        ? await seedLlmSettingsIfEmpty(env.PIPELINE_DB, storedConfig.spreadsheetId, storedConfig, GOOGLE_MODEL_DEFAULT)
-        : undefined;
-      const publicConfig = toPublicConfig(storedConfig, env);
+      // LLM settings are per-workspace (sheet tenants) or per-user (D1-only tenants). Seeding is a
+      // convenience: a failure here must not lock the user out of the app.
+      let llmSettings: LlmSettingsMap | undefined;
+      try {
+        llmSettings = await seedLlmSettingsIfEmpty(
+          env.PIPELINE_DB,
+          storedConfig.spreadsheetId,
+          storedConfig,
+          GOOGLE_MODEL_DEFAULT,
+          session.userId,
+        );
+      } catch (error) {
+        console.error('[bootstrap] LLM settings seed failed', error instanceof Error ? error.message : String(error));
+      }
       const [integrations, userRow] = await Promise.all([
         listSocialIntegrations(env.PIPELINE_DB, session.userId),
         env.PIPELINE_DB.prepare('SELECT onboarding_completed FROM users WHERE id = ?1')
           .bind(session.userId).first<{ onboarding_completed: number }>(),
       ]);
+      const publicConfig = overlayUserIntegrations(toPublicConfig(storedConfig, env), integrations);
       return {
         email: session.email,
         isAdmin: session.isAdmin,
@@ -862,7 +941,7 @@ async function dispatchAction(
     }
     case 'listLlmModels': {
       if (!FEATURE_MULTI_PROVIDER_LLM) {
-        throw new Error('Multi-provider LLM is disabled for this deployment.');
+        throw new NotConfiguredError('Multi-provider LLM is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       const provider = String(payload.provider || '').trim();
       if (provider === 'gemini') {
@@ -894,11 +973,11 @@ async function dispatchAction(
         const filtered = full.filter((m) => allow.has(m.value));
         return filtered.length > 0 ? filtered : STATIC_OPENROUTER_MODELS.filter((m) => allow.has(m.value));
       }
-      throw new Error('Unknown LLM provider.');
+      throw new ValidationError('Unknown LLM provider.');
     }
     case 'getLlmProviderCatalog': {
       if (!FEATURE_MULTI_PROVIDER_LLM) {
-        throw new Error('Multi-provider LLM is disabled for this deployment.');
+        throw new NotConfiguredError('Multi-provider LLM is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       const catalog = await getLlmProviderCatalog(env);
       const ws = workspaceConfigFromStored(storedConfig.googleModel, storedConfig.allowedGoogleModels, storedConfig.llm);
@@ -934,9 +1013,13 @@ async function dispatchAction(
       };
     }
     case 'getLlmSettings': {
-      ensureSpreadsheetConfigured(storedConfig);
-      const settings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, storedConfig.spreadsheetId, storedConfig, GOOGLE_MODEL_DEFAULT);
-      return settings;
+      return seedLlmSettingsIfEmpty(
+        env.PIPELINE_DB,
+        storedConfig.spreadsheetId,
+        storedConfig,
+        GOOGLE_MODEL_DEFAULT,
+        session.userId,
+      );
     }
     case 'getUsageSummary': {
       const isAdminReq = session.isAdmin;
@@ -956,50 +1039,38 @@ async function dispatchAction(
     }
     case 'saveLlmSetting': {
       ensureAdmin(session);
-      ensureSpreadsheetConfigured(storedConfig);
       const key = String(payload.key || '').trim() as LlmSettingKey;
       if (!(LLM_SETTING_KEYS as readonly string[]).includes(key)) {
-        throw new Error(`Unknown LLM setting key: ${key}`);
+        throw new ValidationError(`Unknown LLM setting key: ${key}`);
       }
       const ref = payload.ref as { provider?: string; model?: string } | undefined;
       if (!ref?.provider || !ref?.model) {
-        throw new Error('saveLlmSetting requires payload.ref with provider and model.');
+        throw new ValidationError('saveLlmSetting requires payload.ref with provider and model.');
       }
       const provider = String(ref.provider).trim();
       const model = String(ref.model).trim();
       if (provider !== 'gemini' && provider !== 'grok' && provider !== 'openrouter') {
-        throw new Error(`Unknown provider: ${provider}`);
+        throw new ValidationError(`Unknown provider: ${provider}`);
       }
       if (!isLlmProviderConfigured(env, provider as import('./llm/types').LlmProviderId)) {
-        throw new Error(`Provider "${provider}" is not configured in this Worker environment.`);
+        throw new NotConfiguredError(`Provider "${provider}" is not configured in this Worker environment.`);
       }
-      await setLlmSettingInD1(env.PIPELINE_DB, storedConfig.spreadsheetId, key, { provider: provider as import('./llm/types').LlmProviderId, model });
+      await setLlmSettingInD1(
+        env.PIPELINE_DB,
+        storedConfig.spreadsheetId,
+        key,
+        { provider: provider as import('./llm/types').LlmProviderId, model },
+        session.userId,
+      );
       return { ok: true, key, provider, model };
     }
-    case 'getRows': {
-      const sid = String(storedConfig.spreadsheetId || '').trim();
-      if (!sid) {
-        // No sheet configured — return rows from D1 only
-        return pipeline.getRowsByUserId();
-      }
-      // Sheet configured — merge Sheets + D1; fall back to D1 on access errors (e.g. 403)
-      try {
-        return await pipeline.getMergedRows(sheets, sid);
-      } catch (e) {
-        console.error('[getRows] Sheets merge failed, falling back to D1:', e);
-        return pipeline.getRowsByUserId();
-      }
-    }
+    case 'getRows':
+      // D1-only tenants read D1; sheet tenants merge Sheets + D1 and fall back to D1 on Google errors.
+      return pipeline.listRows(sheets, storedConfig.spreadsheetId);
     case 'generateQuickChange':
-      ensureSpreadsheetConfigured(storedConfig);
-      return generateQuickChangePreview(env, storedConfig, payload, (templateId) =>
-        sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId),
-      );
+      return generateQuickChangePreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline));
     case 'generateVariantsPreview':
-      ensureSpreadsheetConfigured(storedConfig);
-      return generateVariantsPreview(env, storedConfig, payload, (templateId) =>
-        sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId),
-      );
+      return generateVariantsPreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline));
     case 'saveDraftVariants':
       return pipeline.saveDraftVariants(
         storedConfig.spreadsheetId,
@@ -1019,7 +1090,8 @@ async function dispatchAction(
       );
     case 'addTopic': {
       const topicText = String(payload.topic || '').trim();
-      if (!topicText) throw new Error('topic is required.');
+      if (!topicText) throw new ValidationError('topic is required.');
+      if (topicText.length > 2000) throw new ValidationError('topic is too long (max 2000 characters).');
       const topicId = crypto.randomUUID();
       const date = String(payload.date || new Date().toISOString().slice(0, 10)).trim();
       const sid = String(storedConfig.spreadsheetId || '').trim();
@@ -1038,10 +1110,10 @@ async function dispatchAction(
       return pipeline.updateRowStatus(
         storedConfig.spreadsheetId,
         coerceSheetRow(payload.row),
-        String(payload.status || ''),
+        normalizeRowStatus(payload.status),
         String(payload.selectedText || ''),
         String(payload.selectedImageId || ''),
-        String(payload.postTime || ''),
+        validatePostTime(payload.postTime),
         String(payload.emailTo || ''),
         String(payload.emailCc || ''),
         String(payload.emailBcc || ''),
@@ -1058,14 +1130,13 @@ async function dispatchAction(
         String(payload.emailSubject || ''),
       );
     case 'createDraftFromPublished':
-      ensureSpreadsheetConfigured(storedConfig);
       return pipeline.createDraftFromPublished(
         sheets,
         storedConfig.spreadsheetId,
         coerceSheetRow(payload.row),
         String(payload.selectedText || ''),
         String(payload.selectedImageId || ''),
-        String(payload.postTime || ''),
+        validatePostTime(payload.postTime),
         String(payload.emailTo || ''),
         String(payload.emailCc || ''),
         String(payload.emailBcc || ''),
@@ -1076,18 +1147,30 @@ async function dispatchAction(
       return pipeline.updatePostSchedule(
         storedConfig.spreadsheetId,
         coerceSheetRow(payload.row),
-        String(payload.postTime || ''),
+        validatePostTime(payload.postTime),
       );
     case 'deleteRow': {
-      ensureSpreadsheetConfigured(storedConfig);
+      const sid = String(storedConfig.spreadsheetId || '').trim();
       const rowToDelete = coerceSheetRow(payload.row);
       const topicIdToDelete = requireTopicId(rowToDelete);
-      await deleteGcsObjectsForTopicRow(env, rowToDelete);
+      // Image cleanup uses the row as stored in D1 for THIS user, never URLs supplied by the client.
+      const storedRow = await pipeline.getRowByTopicIdFromD1(topicIdToDelete);
+      if (storedRow) {
+        await deleteGcsObjectsForTopicRow(env, storedRow);
+      }
       await Promise.all([
-        pipeline.deletePipelineRow(storedConfig.spreadsheetId, topicIdToDelete),
-        deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, storedConfig.spreadsheetId, topicIdToDelete),
+        pipeline.deletePipelineRow(sid, topicIdToDelete),
+        deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, sid, topicIdToDelete, session.userId),
       ]);
-      return sheets.deleteRow(storedConfig.spreadsheetId, rowToDelete);
+      // Sheets is an optional mirror: only touched when this tenant connected one.
+      if (sid) {
+        try {
+          await sheets.deleteRow(sid, rowToDelete);
+        } catch (e) {
+          console.error('[deleteRow] Sheets delete failed (D1 row already removed):', e);
+        }
+      }
+      return { success: true };
     }
     case 'saveConfig':
       ensureAdmin(session);
@@ -1120,7 +1203,7 @@ async function dispatchAction(
     case 'listPostTemplates': {
       const sid = String(storedConfig.spreadsheetId || '').trim();
       if (!sid) {
-        return [];
+        return pipeline.listPostTemplatesD1();
       }
       try {
         return await sheets.listPostTemplates(sid);
@@ -1129,24 +1212,29 @@ async function dispatchAction(
         return [];
       }
     }
-    case 'createPostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
-      return sheets.createPostTemplate(
-        storedConfig.spreadsheetId,
-        String(payload.name || '').trim(),
-        String(payload.rules ?? ''),
-      );
-    case 'updatePostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
-      return sheets.updatePostTemplate(
-        storedConfig.spreadsheetId,
-        String(payload.templateId || '').trim(),
-        String(payload.name || '').trim(),
-        String(payload.rules ?? ''),
-      );
-    case 'deletePostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
-      return sheets.deletePostTemplate(storedConfig.spreadsheetId, String(payload.templateId || '').trim());
+    case 'createPostTemplate': {
+      const name = String(payload.name || '').trim();
+      if (!name) throw new ValidationError('Template name is required.');
+      return storedConfig.spreadsheetId
+        ? sheets.createPostTemplate(storedConfig.spreadsheetId, name, String(payload.rules ?? ''))
+        : pipeline.createPostTemplateD1(name, String(payload.rules ?? ''));
+    }
+    case 'updatePostTemplate': {
+      const templateId = String(payload.templateId || '').trim();
+      if (!templateId) throw new ValidationError('Template id is required.');
+      const name = String(payload.name || '').trim();
+      if (!name) throw new ValidationError('Template name is required.');
+      return storedConfig.spreadsheetId
+        ? sheets.updatePostTemplate(storedConfig.spreadsheetId, templateId, name, String(payload.rules ?? ''))
+        : pipeline.updatePostTemplateD1(templateId, name, String(payload.rules ?? ''));
+    }
+    case 'deletePostTemplate': {
+      const templateId = String(payload.templateId || '').trim();
+      if (!templateId) throw new ValidationError('Template id is required.');
+      return storedConfig.spreadsheetId
+        ? sheets.deletePostTemplate(storedConfig.spreadsheetId, templateId)
+        : pipeline.deletePostTemplateD1(templateId);
+    }
     case 'saveGenerationTemplateId':
       return pipeline.saveGenerationTemplateId(
         storedConfig.spreadsheetId,
@@ -1161,17 +1249,16 @@ async function dispatchAction(
           payload.topicGenerationModel !== undefined ? String(payload.topicGenerationModel ?? '') : undefined,
       });
     case 'startLinkedInAuth':
-      return startLinkedInAuth(request, env, session);
+      return startLinkedInAuth(request, env, session, payload);
     case 'startInstagramAuth':
-      return startInstagramAuth(request, env, session);
+      return startInstagramAuth(request, env, session, payload);
     case 'startWhatsAppAuth':
       ensureAdmin(session);
-      return startWhatsAppAuth(request, env, session);
+      return startWhatsAppAuth(request, env, session, payload);
     case 'startGmailAuth':
-      return startGmailAuth(request, env, session);
+      return startGmailAuth(request, env, session, payload);
     case 'disconnectChannelAuth':
-      ensureAdmin(session);
-      return disconnectChannelAuth(env, storedConfig, String(payload.provider || '').trim());
+      return disconnectChannelAuth(env, session, storedConfig, String(payload.provider || '').trim());
     case 'completeWhatsAppConnection':
       ensureAdmin(session);
       return completeWhatsAppConnection(env, session, payload);
@@ -1185,28 +1272,33 @@ async function dispatchAction(
     case 'uploadDraftImage':
       return uploadDraftImage(env, payload);
     case 'triggerGithubAction':
-      return triggerGithubAction(env, storedConfig, payload);
+      ensureAdmin(session);
+      return triggerGithubAction(env, storedConfig, payload, session.userId);
     case 'publishContent':
-      ensureSpreadsheetConfigured(storedConfig);
       return publishContent(env, session.userId, storedConfig, payload, sheets, pipeline);
-    case 'cancelScheduledPublish':
-      ensureSpreadsheetConfigured(storedConfig);
-      return handleCancelScheduledPublishDispatch(env, payload);
+    case 'cancelScheduledPublish': {
+      const topicIdToCancel = String(payload.topicId || '').trim();
+      if (!topicIdToCancel) throw new ValidationError('Missing topicId to cancel scheduled publish.');
+      // A user may only cancel schedules for rows they own (the DO is addressed by topicId alone).
+      if (!(await pipeline.rowExistsForUser(topicIdToCancel))) {
+        throw new NotFoundError('Row not found for this account.');
+      }
+      return handleCancelScheduledPublishDispatch(env, { ...payload, userId: session.userId });
+    }
     case 'searchNewsResearch':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
-        throw new Error('News research is disabled for this deployment.');
+        throw new NotConfiguredError('News research is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       return searchNewsResearch(
         env,
         normalizeNewsResearchStored(storedConfig.newsResearch),
         payload,
         storedConfig.spreadsheetId,
+        session.userId,
       );
     case 'bulkImportCampaign':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_CAMPAIGN) {
-        throw new Error('Campaign import is disabled for this deployment.');
+        throw new NotConfiguredError('Campaign import is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       return pipeline.bulkImportCampaign(
         sheets,
@@ -1214,9 +1306,8 @@ async function dispatchAction(
         coerceBulkCampaignPostsFromPayload(payload),
       );
     case 'listNewsResearchHistory':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
-        throw new Error('News research is disabled for this deployment.');
+        throw new NotConfiguredError('News research is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       {
         const topicId = String(payload.topicId || '').trim();
@@ -1225,21 +1316,21 @@ async function dispatchAction(
         return listNewsResearchHistory(env.PIPELINE_DB, storedConfig.spreadsheetId, {
           topicId: topicId || undefined,
           limit,
+          userId: session.userId,
         });
       }
     case 'getNewsResearchSnapshot':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
-        throw new Error('News research is disabled for this deployment.');
+        throw new NotConfiguredError('News research is disabled for this deployment.', 'FEATURE_DISABLED');
       }
       {
         const id = String(payload.id || '').trim();
         if (!id) {
-          throw new Error('Snapshot id is required.');
+          throw new ValidationError('Snapshot id is required.');
         }
-        const snap = await getNewsResearchSnapshotById(env.PIPELINE_DB, storedConfig.spreadsheetId, id);
+        const snap = await getNewsResearchSnapshotById(env.PIPELINE_DB, storedConfig.spreadsheetId, id, session.userId);
         if (!snap) {
-          throw new Error('Snapshot not found.');
+          throw new NotFoundError('Snapshot not found.');
         }
         let articles: unknown[] = [];
         try {
@@ -1262,9 +1353,8 @@ async function dispatchAction(
       }
     case 'runContentReview': {
       if (!FEATURE_CONTENT_REVIEW) {
-        throw new Error('Content review is disabled for this deployment.');
+        throw new NotConfiguredError('Content review is disabled for this deployment.', 'FEATURE_DISABLED');
       }
-      ensureSpreadsheetConfigured(storedConfig);
       const baseRow = coerceSheetRow(payload.row);
       const editorText = String(payload.editorText ?? '');
       const urlsRaw = payload.selectedImageUrls;
@@ -1290,6 +1380,7 @@ async function dispatchAction(
           visionRef: cr?.visionRef,
           newsMode: cr?.newsMode,
         },
+        session.userId,
       );
       await pipeline.updateContentReview(
         storedConfig.spreadsheetId,
@@ -1302,20 +1393,25 @@ async function dispatchAction(
     }
     case 'callGenerationWorker': {
       if (!FEATURE_CONTENT_FLOW) {
-        throw new Error('Generation worker integration is disabled for this deployment.');
+        throw new NotConfiguredError('Generation worker integration is disabled for this deployment.', 'FEATURE_DISABLED');
       }
-      ensureSpreadsheetConfigured(storedConfig);
       if (!isGenerationWorkerConfigured(env)) {
-        throw new Error('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
+        throw new NotConfiguredError('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
       }
+      const genPayload = payload as Record<string, unknown>;
+      // Per-module model choices (enrichment_* settings) travel with the request; the generation worker
+      // treats `llmByModule` as an optional field and falls back to its own defaults per module.
+      const { llmByModule, generationLlm } = await loadGenerationLlmSettings(env, storedConfig, session.userId);
       const genResult = await callGenerationWorker(env, {
         spreadsheetId: storedConfig.spreadsheetId,
-        ...(payload as Record<string, unknown>),
+        ...genPayload,
+        ...(genPayload.llm === undefined && generationLlm ? { llm: generationLlm } : {}),
+        ...(Object.keys(llmByModule).length > 0 ? { llmByModule } : {}),
         ...(storedConfig.imageGen ? { imageGen: storedConfig.imageGen } : {}),
       } as Parameters<typeof callGenerationWorker>[1]);
 
       // C4: Auto-save generation results to D1
-      const topicIdForSave = String((payload as Record<string, unknown>).topicId || '').trim();
+      const topicIdForSave = String(genPayload.topicId || '').trim();
       if (topicIdForSave && genResult.primaryPatternId) {
         try {
           const rowForSave = await pipeline.getRowByTopicId(sheets, storedConfig.spreadsheetId, topicIdForSave);
@@ -1332,6 +1428,7 @@ async function dispatchAction(
         }
       }
 
+      // Returned unchanged: variants[].review, warnings, imageCandidates, trace, ...
       return genResult;
     }
     case 'getPatternAssignment': {
@@ -1343,9 +1440,9 @@ async function dispatchAction(
     case 'savePatternMetadata': {
       return handleSavePatternMetadata(pipeline, storedConfig.spreadsheetId, payload, async () => {
         const topicId = String(payload.topicId || '').trim();
-        if (!topicId) throw new Error('topicId is required.');
+        if (!topicId) throw new ValidationError('topicId is required.');
         const row = await pipeline.getRowByTopicId(sheets, storedConfig.spreadsheetId, topicId);
-        if (!row) throw new Error(`Row not found for topicId: ${topicId}`);
+        if (!row) throw new NotFoundError(`Row not found for topicId: ${topicId}`);
         return row;
       });
     }
@@ -1355,7 +1452,7 @@ async function dispatchAction(
     case 'listPatterns': {
       const baseUrl = String(env.GENERATION_WORKER_URL || '').trim().replace(/\/$/, '');
       if (!baseUrl) {
-        throw new Error('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
+        throw new NotConfiguredError('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
       }
       const secret = String(env.GENERATION_WORKER_SECRET || '').trim();
       const response = await fetch(`${baseUrl}/v1/patterns/full`, {
@@ -1374,11 +1471,14 @@ async function dispatchAction(
         patternRationale?: string;
         generationRunId?: string;
       };
+      const cleanPatternId = String(patternId || '').trim();
+      if (!cleanPatternId) throw new ValidationError('patternId is required.');
+      if (cleanPatternId.length > 200) throw new ValidationError('patternId is too long.');
       return pipeline.savePatternMetadata(storedConfig.spreadsheetId, coerceSheetRow(row), {
-        generationRunId: generationRunId || '',
-        patternId: String(patternId || '').trim(),
-        patternName: patternName || '',
-        patternRationale: patternRationale || '',
+        generationRunId: String(generationRunId || '').slice(0, 200),
+        patternId: cleanPatternId,
+        patternName: String(patternName || '').slice(0, 300),
+        patternRationale: String(patternRationale || '').slice(0, 4000),
       });
     }
     case 'getIntegrations':
@@ -1386,7 +1486,7 @@ async function dispatchAction(
 
     case 'deleteIntegration': {
       const provider = String(payload.provider || '').trim();
-      if (!provider) throw new Error('Missing provider.');
+      if (!provider) throw new ValidationError('Missing provider.');
       await deleteSocialIntegration(env.PIPELINE_DB, session.userId, provider);
       return { ok: true };
     }
@@ -1396,8 +1496,8 @@ async function dispatchAction(
         spreadsheetId: string;
         driveAccessToken: string;
       };
-      if (!String(spreadsheetId || '').trim()) throw new Error('spreadsheetId is required.');
-      if (!String(driveAccessToken || '').trim()) throw new Error('driveAccessToken is required.');
+      if (!String(spreadsheetId || '').trim()) throw new ValidationError('spreadsheetId is required.');
+      if (!String(driveAccessToken || '').trim()) throw new ValidationError('driveAccessToken is required.');
       const sid = String(spreadsheetId).trim();
       const token = String(driveAccessToken).trim();
 
@@ -1441,7 +1541,7 @@ async function dispatchAction(
 
     case 'syncFromSheets': {
       const sid = String(storedConfig.spreadsheetId || '').trim();
-      if (!sid) throw new Error('No Google Sheet is connected. Connect one from the Connections page first.');
+      if (!sid) throw new NotConfiguredError('No Google Sheet is connected. Connect one from the Connections page first.', 'SHEET_NOT_CONNECTED');
       const rows = await pipeline.getMergedRows(sheets, sid);
       return { ok: true, count: rows.length };
     }
@@ -1482,35 +1582,84 @@ async function dispatchAction(
     }
 
     default:
-      throw new Error(`Unknown action: ${action}`);
-  }
-}
-
-function ensureSpreadsheetConfigured(config: StoredConfig): void {
-  if (!config.spreadsheetId) {
-    throw new Error('Missing spreadsheet configuration. Ask an admin to configure the shared workspace.');
+      throw new ValidationError(`Unknown action: ${action}`, 'UNKNOWN_ACTION');
   }
 }
 
 function ensureAdmin(session: VerifiedSession): void {
   if (!session.isAdmin) {
-    throw new Error('Only admin users can change shared configuration.');
+    throw new ForbiddenError('Only admin users can change shared configuration.');
+  }
+}
+
+/** Resolve post-template rules for generation: connected Sheet first (if any), then D1, else no template. */
+function templateRulesResolver(
+  config: StoredConfig,
+  sheets: SheetsGateway,
+  pipeline: PipelineStore,
+): (templateId: string) => Promise<string | null> {
+  return async (templateId: string) => {
+    const sid = String(config.spreadsheetId || '').trim();
+    if (sid) {
+      try {
+        const fromSheet = await sheets.getPostTemplateRulesById(sid, templateId);
+        if (fromSheet !== null) return fromSheet;
+      } catch (e) {
+        console.error('[templateRules] Sheets lookup failed, falling back to D1:', e instanceof Error ? e.message : String(e));
+      }
+    }
+    try {
+      return await pipeline.getPostTemplateRulesByIdD1(templateId);
+    } catch (e) {
+      console.error('[templateRules] D1 lookup failed:', e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  };
+}
+
+/** `enrichment_*` D1 settings -> `{ persona: {provider, model}, ... }` plus the generation_worker default. */
+async function loadGenerationLlmSettings(
+  env: Env,
+  config: StoredConfig,
+  userId: string,
+): Promise<{
+  llmByModule: Record<string, { provider: LlmRef['provider']; model: string }>;
+  generationLlm?: { provider: LlmRef['provider']; model: string };
+}> {
+  try {
+    const settings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, config.spreadsheetId, config, GOOGLE_MODEL_DEFAULT, userId);
+    const llmByModule: Record<string, { provider: LlmRef['provider']; model: string }> = {};
+    for (const key of LLM_SETTING_KEYS) {
+      if (!key.startsWith('enrichment_')) continue;
+      const ref = settings[key];
+      if (ref?.provider && ref.model) {
+        llmByModule[key.slice('enrichment_'.length)] = { provider: ref.provider, model: ref.model };
+      }
+    }
+    const gw = settings.generation_worker;
+    return {
+      llmByModule,
+      generationLlm: gw?.provider && gw.model ? { provider: gw.provider, model: gw.model } : undefined,
+    };
+  } catch (error) {
+    console.error('[callGenerationWorker] could not load LLM settings; using generation-worker defaults', error instanceof Error ? error.message : String(error));
+    return { llmByModule: {} };
   }
 }
 
 export function coerceSheetRow(value: unknown): SheetRow {
   if (!value || typeof value !== 'object') {
-    throw new Error('Missing row payload.');
+    throw new ValidationError('Missing row payload.');
   }
   const obj = value as Record<string, unknown>;
   if (typeof obj['topic'] !== 'string') {
-    throw new Error('Row payload is missing required field: topic');
+    throw new ValidationError('Row payload is missing required field: topic');
   }
   if (typeof obj['date'] !== 'string') {
-    throw new Error('Row payload is missing required field: date');
+    throw new ValidationError('Row payload is missing required field: date');
   }
   if (typeof obj['topicId'] !== 'string') {
-    throw new Error('Row payload is missing required field: topicId');
+    throw new ValidationError('Row payload is missing required field: topicId');
   }
   return value as SheetRow;
 }
@@ -1518,82 +1667,106 @@ export function coerceSheetRow(value: unknown): SheetRow {
 async function parseRequest(request: Request): Promise<RequestPayload> {
   const contentType = request.headers.get('content-type') || '';
 
-  if (contentType.includes('application/json')) {
-    return request.json<RequestPayload>();
+  try {
+    if (contentType.includes('application/json')) {
+      return await request.json<RequestPayload>();
+    }
+
+    const formData = await request.formData();
+    const rawPayload = formData.get('payload');
+    return {
+      action: String(formData.get('action') || ''),
+      idToken: String(formData.get('idToken') || ''),
+      payload: rawPayload ? (JSON.parse(String(rawPayload)) as Record<string, unknown>) : {},
+    };
+  } catch {
+    throw new ValidationError('Request body is not valid JSON / form data.', 'INVALID_BODY');
   }
-
-  const formData = await request.formData();
-  const rawPayload = formData.get('payload');
-  return {
-    action: String(formData.get('action') || ''),
-    idToken: String(formData.get('idToken') || ''),
-    payload: rawPayload ? (JSON.parse(String(rawPayload)) as Record<string, unknown>) : {},
-  };
 }
 
-function parseEmailList(value: string | undefined): string[] {
-  return String(value || '')
-    .split(/[\s,]+/)
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-/** Used when `ADMIN_EMAILS` is missing or empty so we never treat every user as admin. */
-const DEFAULT_ADMIN_EMAIL = '99pratyush@gmail.com';
-
+/**
+ * Admin allowlist from ADMIN_EMAILS. Fails CLOSED: when the variable is missing or empty nobody is an
+ * admin (there is no built-in default admin address any more).
+ */
 function resolveAdminEmailAllowlist(env: Env): string[] {
-  const fromEnv = parseEmailList(env.ADMIN_EMAILS);
-  if (fromEnv.length > 0) {
-    return fromEnv;
-  }
-  return [DEFAULT_ADMIN_EMAIL];
+  return parseEmailList(env.ADMIN_EMAILS);
 }
 
-async function verifySession(idToken: string | undefined, env: Env): Promise<VerifiedSession> {
+function isAdminEmail(env: Env, email: string): boolean {
+  return isEmailInList(email, resolveAdminEmailAllowlist(env));
+}
+
+async function verifySession(idToken: string | undefined, env: Env, request?: Request): Promise<VerifiedSession> {
   if (!idToken) {
-    throw new Error('Unauthorized: missing Google ID token.');
+    throw new AuthError('Unauthorized: missing Google ID token.');
   }
 
-  const bypassSession = tryResolveDevGoogleAuthBypassSession(idToken, env);
+  // Dev bypass: only for loopback requests on non-production deployments.
+  const bypassAllowed = request ? isDevBypassAllowed(request.url, env.ENVIRONMENT) : false;
+  const bypassSession = bypassAllowed ? tryResolveDevGoogleAuthBypassSession(idToken, env) : null;
   if (bypassSession) {
     // Dev bypass: upsert a synthetic user row so the rest of the code works.
-    await upsertUser(env.PIPELINE_DB, bypassSession.email, 'Dev User', '').catch(() => undefined);
+    await upsertUser(env.PIPELINE_DB, bypassSession.email, 'Dev User', '').catch((error) => {
+      console.error('[verifySession] dev user upsert failed', error instanceof Error ? error.message : String(error));
+    });
     return { ...bypassSession, userId: bypassSession.email };
   }
 
-  const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-  if (!response.ok) {
-    throw new Error('Unauthorized: invalid or expired Google token.');
+  const expectedAudience = String(env.GOOGLE_CLIENT_ID || '').trim();
+  if (!expectedAudience) {
+    // Without an audience we cannot tell tokens minted for other apps from ours: refuse everything.
+    throw new ConfigError('Server auth is not configured: GOOGLE_CLIENT_ID is missing.', 'AUTH_NOT_CONFIGURED');
   }
 
-  const tokenInfo = (await response.json()) as GoogleTokenInfo;
+  let response: Response;
+  try {
+    response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    console.error('[verifySession] tokeninfo request failed', error instanceof Error ? error.message : String(error));
+    throw new ServiceUnavailableError('Could not reach Google to verify your sign-in. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
+  }
+  if (response.status >= 500 || response.status === 429) {
+    throw new ServiceUnavailableError('Google sign-in verification is temporarily unavailable. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
+  }
+  if (!response.ok) {
+    throw new AuthError('Unauthorized: invalid or expired Google token.', 'INVALID_TOKEN');
+  }
+
+  let tokenInfo: GoogleTokenInfo;
+  try {
+    tokenInfo = (await response.json()) as GoogleTokenInfo;
+  } catch {
+    throw new ServiceUnavailableError('Google returned an unreadable sign-in verification response.', 'AUTH_UPSTREAM_UNAVAILABLE');
+  }
   const email = String(tokenInfo.email || '').toLowerCase();
   const emailVerified = String(tokenInfo.email_verified || '').toLowerCase() === 'true';
 
   if (!email || !emailVerified) {
-    throw new Error('Unauthorized: Google account email is not verified.');
+    throw new AuthError('Unauthorized: Google account email is not verified.', 'EMAIL_NOT_VERIFIED');
   }
 
-  if (env.GOOGLE_CLIENT_ID && tokenInfo.aud !== env.GOOGLE_CLIENT_ID) {
-    throw new Error('Unauthorized: Google token audience does not match this app.');
+  if (tokenInfo.aud !== expectedAudience) {
+    throw new AuthError('Unauthorized: Google token audience does not match this app.', 'AUDIENCE_MISMATCH');
   }
 
-  // ALLOWED_EMAILS is now optional: if set, acts as an allowlist; if empty, any Google account can log in.
-  const allowedEmails = parseEmailList(env.ALLOWED_EMAILS);
-  if (allowedEmails.length > 0 && !allowedEmails.includes(email)) {
-    throw new Error('Unauthorized: this Google account is not on the allowed users list.');
+  // ALLOWED_EMAILS is optional: if set, acts as an allowlist; if empty, any Google account can log in.
+  if (!isEmailAllowed(email, env.ALLOWED_EMAILS)) {
+    throw new ForbiddenError('Unauthorized: this Google account is not on the allowed users list.', 'EMAIL_NOT_ALLOWED');
   }
 
   // Upsert user into D1 on every login (updates name/avatar if they changed).
   const displayName = String(tokenInfo.name || '').trim();
   const avatarUrl = String(tokenInfo.picture || '').trim();
-  await upsertUser(env.PIPELINE_DB, email, displayName, avatarUrl).catch(() => undefined);
+  await upsertUser(env.PIPELINE_DB, email, displayName, avatarUrl).catch((error) => {
+    console.error('[verifySession] user upsert failed', error instanceof Error ? error.message : String(error));
+  });
 
-  const adminEmails = resolveAdminEmailAllowlist(env);
   return {
     email,
     userId: email,
-    isAdmin: adminEmails.includes(email),
+    isAdmin: isAdminEmail(env, email),
   };
 }
 
@@ -1620,6 +1793,10 @@ async function loadStoredConfig(
 
   const devSpreadsheetId = String(env.DEV_SPREADSHEET_ID || '').trim();
   const kvSpreadsheetId = String(config?.spreadsheetId || '').trim();
+  // Shared (KV / env-var) LinkedIn, Instagram and Gmail credentials belong to the admin workspace only.
+  // A signed-in non-admin must publish with their own social_integrations row, so we hide the shared ones.
+  const isAdminCtx = userId ? (ctx?.isAdmin ?? isAdminEmail(env, userId)) : true;
+  const sharedSocial = (value: string | undefined): string | undefined => (isAdminCtx ? value : undefined);
 
   // Per-user spreadsheet from D1 when a user session is loaded. Optional Sheets: tenants without a
   // connected sheet use D1 only — we do not fall back to CONFIG_KV spreadsheetId (that caused
@@ -1660,22 +1837,22 @@ async function loadStoredConfig(
     disconnectedAuthProviders,
     githubTokenCiphertext: config?.githubTokenCiphertext || undefined,
     defaultChannel,
-    instagramUserId: instagramDisconnected ? '' : (config?.instagramUserId || String(env.INSTAGRAM_USER_ID || '').trim()),
-    instagramUsername: instagramDisconnected ? '' : (config?.instagramUsername || String(env.INSTAGRAM_USERNAME || '').trim()),
-    instagramAccessTokenCiphertext: instagramDisconnected ? undefined : (config?.instagramAccessTokenCiphertext || undefined),
-    instagramAccessToken: instagramDisconnected ? undefined : (String(env.INSTAGRAM_ACCESS_TOKEN || '').trim() || undefined),
-    linkedinPersonUrn: linkedinDisconnected ? '' : (config?.linkedinPersonUrn || String(env.LINKEDIN_PERSON_URN || '').trim()),
-    linkedinAccessTokenCiphertext: linkedinDisconnected ? undefined : (config?.linkedinAccessTokenCiphertext || undefined),
-    linkedinAccessToken: linkedinDisconnected ? undefined : (String(env.LINKEDIN_ACCESS_TOKEN || '').trim() || undefined),
-    gmailEmailAddress: gmailDisconnected ? '' : (config?.gmailEmailAddress || ''),
+    instagramUserId: instagramDisconnected || !isAdminCtx ? '' : (config?.instagramUserId || String(env.INSTAGRAM_USER_ID || '').trim()),
+    instagramUsername: instagramDisconnected || !isAdminCtx ? '' : (config?.instagramUsername || String(env.INSTAGRAM_USERNAME || '').trim()),
+    instagramAccessTokenCiphertext: instagramDisconnected ? undefined : sharedSocial(config?.instagramAccessTokenCiphertext || undefined),
+    instagramAccessToken: instagramDisconnected ? undefined : sharedSocial(String(env.INSTAGRAM_ACCESS_TOKEN || '').trim() || undefined),
+    linkedinPersonUrn: linkedinDisconnected || !isAdminCtx ? '' : (config?.linkedinPersonUrn || String(env.LINKEDIN_PERSON_URN || '').trim()),
+    linkedinAccessTokenCiphertext: linkedinDisconnected ? undefined : sharedSocial(config?.linkedinAccessTokenCiphertext || undefined),
+    linkedinAccessToken: linkedinDisconnected ? undefined : sharedSocial(String(env.LINKEDIN_ACCESS_TOKEN || '').trim() || undefined),
+    gmailEmailAddress: gmailDisconnected || !isAdminCtx ? '' : (config?.gmailEmailAddress || ''),
     gmailDefaultTo: config?.gmailDefaultTo || '',
     gmailDefaultCc: config?.gmailDefaultCc || '',
     gmailDefaultBcc: config?.gmailDefaultBcc || '',
     gmailDefaultSubject: config?.gmailDefaultSubject || '',
-    gmailAccessTokenCiphertext: gmailDisconnected ? undefined : (config?.gmailAccessTokenCiphertext || undefined),
-    gmailAccessToken: gmailDisconnected ? undefined : (config?.gmailAccessToken || undefined),
-    gmailRefreshTokenCiphertext: gmailDisconnected ? undefined : (config?.gmailRefreshTokenCiphertext || undefined),
-    gmailRefreshToken: gmailDisconnected ? undefined : (config?.gmailRefreshToken || undefined),
+    gmailAccessTokenCiphertext: gmailDisconnected ? undefined : sharedSocial(config?.gmailAccessTokenCiphertext || undefined),
+    gmailAccessToken: gmailDisconnected ? undefined : sharedSocial(config?.gmailAccessToken || undefined),
+    gmailRefreshTokenCiphertext: gmailDisconnected ? undefined : sharedSocial(config?.gmailRefreshTokenCiphertext || undefined),
+    gmailRefreshToken: gmailDisconnected ? undefined : sharedSocial(config?.gmailRefreshToken || undefined),
     telegramBotTokenCiphertext: config?.telegramBotTokenCiphertext || undefined,
     telegramBotToken: String(env.TELEGRAM_BOT_TOKEN || '').trim() || undefined,
     telegramRecipients: normalizeTelegramRecipients(config?.telegramRecipients),
@@ -1766,6 +1943,39 @@ function toPublicConfig(config: StoredConfig, env: Env): BotConfig {
   return out;
 }
 
+/**
+ * Per-user connections live in `social_integrations`, not in the shared KV blob. Reflect them in the
+ * public config flags the dashboard uses to enable LinkedIn / Instagram / Gmail publishing.
+ */
+function overlayUserIntegrations(config: BotConfig, integrations: PublicIntegration[]): BotConfig {
+  const next: BotConfig = { ...config };
+  for (const integration of integrations) {
+    if (integration.needsReauth) continue;
+    if (integration.provider === 'linkedin') {
+      next.hasLinkedInAccessToken = true;
+      next.linkedinPersonUrn = integration.internalId || next.linkedinPersonUrn;
+    } else if (integration.provider === 'instagram') {
+      next.hasInstagramAccessToken = true;
+      next.instagramUserId = integration.internalId || next.instagramUserId;
+      next.instagramUsername = integration.displayName || next.instagramUsername;
+    } else if (integration.provider === 'gmail') {
+      next.hasGmailAccessToken = true;
+      next.gmailEmailAddress = integration.internalId || integration.displayName || next.gmailEmailAddress;
+    }
+  }
+  return next;
+}
+
+async function buildPublicConfigForUser(env: Env, config: StoredConfig, userId: string): Promise<BotConfig> {
+  const base = toPublicConfig(config, env);
+  try {
+    return overlayUserIntegrations(base, await listSocialIntegrations(env.PIPELINE_DB, userId));
+  } catch (error) {
+    console.error('[buildPublicConfigForUser] could not load integrations', error instanceof Error ? error.message : String(error));
+    return base;
+  }
+}
+
 function hasInstagramOAuthConfig(env: Env): boolean {
   return Boolean(String(env.INSTAGRAM_APP_ID || '').trim() && String(env.INSTAGRAM_APP_SECRET || '').trim());
 }
@@ -1788,13 +1998,79 @@ function buildWorkerOrigin(request: Request, env?: Pick<Env, 'OAUTH_REDIRECT_BAS
   return new URL(request.url).origin;
 }
 
-function requireFrontendOrigin(request: Request): string {
+function requireFrontendOrigin(request: Request, env: Env): string {
   const origin = String(request.headers.get('origin') || '').trim();
   if (!origin) {
-    throw new Error('Missing frontend origin. Open the dashboard in a browser and try again.');
+    throw new ValidationError('Missing frontend origin. Open the dashboard in a browser and try again.', 'MISSING_ORIGIN');
+  }
+  // The origin is later used as the postMessage target of the OAuth popup, so it must be one we trust.
+  if (!isOriginAllowed(origin, env.CORS_ALLOWED_ORIGINS)) {
+    throw new ForbiddenError('This origin is not allowed to start a channel connection.', 'ORIGIN_NOT_ALLOWED');
   }
 
   return origin;
+}
+
+/**
+ * Optional `returnUrl` from the frontend: where to send the browser after OAuth when there is no popup
+ * opener (popup blocked -> full-page redirect). Must be an http(s) URL on the same origin as the request.
+ */
+function resolveReturnUrl(payload: Record<string, unknown>, origin: string): string | undefined {
+  const raw = String(payload.returnUrl || '').trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (normalizeOriginForCors(parsed.origin) !== normalizeOriginForCors(origin)) return undefined;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    parsed.searchParams.delete('connected');
+    parsed.searchParams.delete('connect_error');
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Build the non-popup fallback redirect: `?connected=<provider>` on success, `?connect_error=<provider>` on failure. */
+function buildOAuthReturnRedirect(state: OAuthStateRecord, ok: boolean, errorMessage?: string): string | undefined {
+  const base = state.returnUrl || (state.origin ? `${state.origin.replace(/\/+$/, '')}/` : '');
+  if (!base) return undefined;
+  try {
+    const target = new URL(base);
+    if (ok) {
+      target.searchParams.set('connected', state.provider);
+    } else {
+      target.searchParams.set('connect_error', state.provider);
+      if (errorMessage) target.searchParams.set('connect_error_message', errorMessage.slice(0, 300));
+    }
+    return target.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Popup result for a callback whose state record has been consumed. Validates the stored origin first. */
+function oauthResult(
+  env: Env,
+  state: OAuthStateRecord,
+  message: Record<string, unknown>,
+): Response {
+  if (!isOriginAllowed(state.origin, env.CORS_ALLOWED_ORIGINS)) {
+    return oauthPopupResponse(null, {
+      ...message,
+      ok: false,
+      error: 'The frontend origin for this connection is not allowed.',
+    });
+  }
+  const ok = Boolean(message.ok);
+  return oauthPopupResponse(state.origin, message, buildOAuthReturnRedirect(state, ok, ok ? undefined : String(message.error || '')));
 }
 
 function createRandomToken(byteLength = 24): string {
@@ -1815,24 +2091,31 @@ async function consumeOAuthState(env: Env, state: string, provider: AuthProvider
   await env.CONFIG_KV.delete(key);
 
   if (!record || record.provider !== provider) {
-    throw new Error('The OAuth session is missing or expired. Start the connection again.');
+    throw new ValidationError('The OAuth session is missing or expired. Start the connection again.', 'OAUTH_STATE_EXPIRED');
   }
 
   return record;
 }
 
-async function startLinkedInAuth(request: Request, env: Env, session: VerifiedSession): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
+async function startLinkedInAuth(
+  request: Request,
+  env: Env,
+  session: VerifiedSession,
+  payload: Record<string, unknown> = {},
+): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
   if (!hasLinkedInOAuthConfig(env)) {
-    throw new Error('LinkedIn OAuth is not configured in the Worker environment. Add LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET first.');
+    throw new NotConfiguredError('LinkedIn OAuth is not configured in the Worker environment. Add LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET first.');
   }
 
+  const frontendOrigin = requireFrontendOrigin(request, env);
   const state = createRandomToken();
   const callbackOrigin = buildWorkerOrigin(request, env);
   const redirectUri = `${callbackOrigin}/auth/linkedin/callback`;
   await storeOAuthState(env, state, {
     provider: 'linkedin',
     email: session.email,
-    origin: requireFrontendOrigin(request),
+    origin: frontendOrigin,
+    returnUrl: resolveReturnUrl(payload, frontendOrigin),
     redirectUri,
   });
 
@@ -1850,18 +2133,25 @@ async function startLinkedInAuth(request: Request, env: Env, session: VerifiedSe
   };
 }
 
-async function startInstagramAuth(request: Request, env: Env, session: VerifiedSession): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
+async function startInstagramAuth(
+  request: Request,
+  env: Env,
+  session: VerifiedSession,
+  payload: Record<string, unknown> = {},
+): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
   if (!hasInstagramOAuthConfig(env)) {
-    throw new Error('Instagram OAuth is not configured in the Worker environment. Add INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET first.');
+    throw new NotConfiguredError('Instagram OAuth is not configured in the Worker environment. Add INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET first.');
   }
 
+  const frontendOrigin = requireFrontendOrigin(request, env);
   const state = createRandomToken();
   const callbackOrigin = buildWorkerOrigin(request, env);
   const redirectUri = `${callbackOrigin}/auth/instagram/callback`;
   await storeOAuthState(env, state, {
     provider: 'instagram',
     email: session.email,
-    origin: requireFrontendOrigin(request),
+    origin: frontendOrigin,
+    returnUrl: resolveReturnUrl(payload, frontendOrigin),
     redirectUri,
   });
 
@@ -1879,18 +2169,25 @@ async function startInstagramAuth(request: Request, env: Env, session: VerifiedS
   };
 }
 
-async function startWhatsAppAuth(request: Request, env: Env, session: VerifiedSession): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
+async function startWhatsAppAuth(
+  request: Request,
+  env: Env,
+  session: VerifiedSession,
+  payload: Record<string, unknown> = {},
+): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
   if (!hasMetaOAuthConfig(env)) {
-    throw new Error('Meta OAuth is not configured in the Worker environment. Add META_APP_ID and META_APP_SECRET first.');
+    throw new NotConfiguredError('Meta OAuth is not configured in the Worker environment. Add META_APP_ID and META_APP_SECRET first.');
   }
 
+  const frontendOrigin = requireFrontendOrigin(request, env);
   const state = createRandomToken();
   const callbackOrigin = buildWorkerOrigin(request, env);
   const redirectUri = `${callbackOrigin}/auth/whatsapp/callback`;
   await storeOAuthState(env, state, {
     provider: 'whatsapp',
     email: session.email,
-    origin: requireFrontendOrigin(request),
+    origin: frontendOrigin,
+    returnUrl: resolveReturnUrl(payload, frontendOrigin),
     redirectUri,
   });
 
@@ -1908,18 +2205,25 @@ async function startWhatsAppAuth(request: Request, env: Env, session: VerifiedSe
   };
 }
 
-async function startGmailAuth(request: Request, env: Env, session: VerifiedSession): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
+async function startGmailAuth(
+  request: Request,
+  env: Env,
+  session: VerifiedSession,
+  payload: Record<string, unknown> = {},
+): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
   if (!hasGmailOAuthConfig(env)) {
-    throw new Error('Gmail OAuth is not configured in the Worker environment. Add GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET first.');
+    throw new NotConfiguredError('Gmail OAuth is not configured in the Worker environment. Add GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET first.');
   }
 
+  const frontendOrigin = requireFrontendOrigin(request, env);
   const state = createRandomToken();
   const callbackOrigin = buildWorkerOrigin(request, env);
   const redirectUri = `${callbackOrigin}/auth/gmail/callback`;
   await storeOAuthState(env, state, {
     provider: 'gmail',
     email: session.email,
-    origin: requireFrontendOrigin(request),
+    origin: frontendOrigin,
+    returnUrl: resolveReturnUrl(payload, frontendOrigin),
     redirectUri,
   });
 
@@ -1948,17 +2252,17 @@ async function completeWhatsAppConnection(
   const phoneNumberId = String(payload.phoneNumberId || '').trim();
 
   if (!connectionId || !phoneNumberId) {
-    throw new Error('Missing WhatsApp phone selection.');
+    throw new ValidationError('Missing WhatsApp phone selection.');
   }
 
   const key = `${WHATSAPP_PENDING_PREFIX}${connectionId}`;
   const pending = await env.CONFIG_KV.get<PendingWhatsAppConnectionRecord>(key, 'json');
   if (!pending) {
-    throw new Error('The WhatsApp connection session expired. Start the connection again.');
+    throw new ValidationError('The WhatsApp connection session expired. Start the connection again.', 'OAUTH_STATE_EXPIRED');
   }
 
   if (pending.email !== session.email) {
-    throw new Error('This WhatsApp connection belongs to a different admin session. Start the connection again.');
+    throw new ForbiddenError('This WhatsApp connection belongs to a different admin session. Start the connection again.');
   }
 
   const selectedOption = pending.options.find((option) => option.phoneNumberId === phoneNumberId);
@@ -2002,17 +2306,17 @@ async function handleLinkedInCallback(request: Request, env: Env): Promise<Respo
 
   const errorMessage = String(url.searchParams.get('error_description') || url.searchParams.get('error') || '').trim();
   if (errorMessage) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'linkedin',
       ok: false,
-      error: decodeURIComponent(errorMessage),
+      error: safeDecodeURIComponent(errorMessage),
     });
   }
 
   const code = String(url.searchParams.get('code') || '').trim();
   if (!code) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'linkedin',
       ok: false,
@@ -2021,29 +2325,16 @@ async function handleLinkedInCallback(request: Request, env: Env): Promise<Respo
   }
 
   try {
-    const accessToken = await exchangeLinkedInCodeForToken(code, oauthState.redirectUri, env);
+    const { accessToken, expiresInSec } = await exchangeLinkedInCodeForToken(code, oauthState.redirectUri, env);
     const personUrn = await fetchLinkedInPersonUrn(accessToken);
-    await persistLinkedInConnection(env, accessToken, personUrn);
-    // Also store per-user token in D1
-    const encKey = requireSecretEncryptionKey(env);
-    await upsertSocialIntegration(env.PIPELINE_DB, {
-      userId: oauthState.email,
-      provider: 'linkedin',
-      internalId: personUrn,
-      displayName: '',
-      profilePicture: '',
-      accessTokenEnc: await encryptSecret(accessToken, encKey),
-      refreshTokenEnc: '',
-      tokenExpiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(), // 60 days
-      scopes: 'openid profile w_member_social r_basicprofile',
-    }).catch(() => undefined);
-    return oauthPopupResponse(oauthState.origin, {
+    await persistLinkedInConnection(env, oauthState.email, accessToken, personUrn, expiresInSec);
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'linkedin',
       ok: true,
     });
   } catch (error) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'linkedin',
       ok: false,
@@ -2078,17 +2369,17 @@ async function handleInstagramCallback(request: Request, env: Env): Promise<Resp
 
   const errorMessage = String(url.searchParams.get('error_description') || url.searchParams.get('error') || '').trim();
   if (errorMessage) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'instagram',
       ok: false,
-      error: decodeURIComponent(errorMessage),
+      error: safeDecodeURIComponent(errorMessage),
     });
   }
 
   const code = String(url.searchParams.get('code') || '').replace(/#_$/, '').trim();
   if (!code) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'instagram',
       ok: false,
@@ -2097,29 +2388,16 @@ async function handleInstagramCallback(request: Request, env: Env): Promise<Resp
   }
 
   try {
-    const accessToken = await exchangeInstagramCodeForLongLivedToken(code, oauthState.redirectUri, env);
+    const { accessToken, expiresInSec } = await exchangeInstagramCodeForLongLivedToken(code, oauthState.redirectUri, env);
     const instagramAccount = await fetchInstagramAccount(accessToken);
-    await persistInstagramConnection(env, accessToken, instagramAccount.userId, instagramAccount.username);
-    // Also store per-user token in D1
-    const encKey = requireSecretEncryptionKey(env);
-    await upsertSocialIntegration(env.PIPELINE_DB, {
-      userId: oauthState.email,
-      provider: 'instagram',
-      internalId: instagramAccount.userId,
-      displayName: instagramAccount.username,
-      profilePicture: '',
-      accessTokenEnc: await encryptSecret(accessToken, encKey),
-      refreshTokenEnc: '',
-      tokenExpiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(), // 60 days
-      scopes: 'instagram_basic,instagram_content_publish,pages_show_list',
-    }).catch(() => undefined);
-    return oauthPopupResponse(oauthState.origin, {
+    await persistInstagramConnection(env, oauthState.email, accessToken, instagramAccount.userId, instagramAccount.username, expiresInSec);
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'instagram',
       ok: true,
     });
   } catch (error) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'instagram',
       ok: false,
@@ -2154,17 +2432,17 @@ async function handleWhatsAppCallback(request: Request, env: Env): Promise<Respo
 
   const errorMessage = String(url.searchParams.get('error_description') || url.searchParams.get('error') || '').trim();
   if (errorMessage) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'whatsapp',
       ok: false,
-      error: decodeURIComponent(errorMessage),
+      error: safeDecodeURIComponent(errorMessage),
     });
   }
 
   const code = String(url.searchParams.get('code') || '').trim();
   if (!code) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'whatsapp',
       ok: false,
@@ -2182,7 +2460,7 @@ async function handleWhatsAppCallback(request: Request, env: Env): Promise<Respo
 
     if (options.length === 1) {
       await persistWhatsAppConnection(env, accessToken, options[0].phoneNumberId);
-      return oauthPopupResponse(oauthState.origin, {
+      return oauthResult(env, oauthState, {
         source: 'channel-bot-oauth',
         provider: 'whatsapp',
         ok: true,
@@ -2202,7 +2480,7 @@ async function handleWhatsAppCallback(request: Request, env: Env): Promise<Respo
       { expirationTtl: WHATSAPP_PENDING_TTL_SECONDS },
     );
 
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'whatsapp',
       ok: true,
@@ -2212,7 +2490,7 @@ async function handleWhatsAppCallback(request: Request, env: Env): Promise<Respo
       },
     });
   } catch (error) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'whatsapp',
       ok: false,
@@ -2247,17 +2525,17 @@ async function handleGmailCallback(request: Request, env: Env): Promise<Response
 
   const errorMessage = String(url.searchParams.get('error') || '').trim();
   if (errorMessage) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'gmail',
       ok: false,
-      error: decodeURIComponent(errorMessage),
+      error: safeDecodeURIComponent(errorMessage),
     });
   }
 
   const code = String(url.searchParams.get('code') || '').trim();
   if (!code) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'gmail',
       ok: false,
@@ -2268,28 +2546,14 @@ async function handleGmailCallback(request: Request, env: Env): Promise<Response
   try {
     const tokens = await exchangeGmailCodeForToken(code, oauthState.redirectUri, env);
     const profile = await fetchGmailProfile(tokens.access_token);
-    await persistGmailConnection(env, tokens.access_token, tokens.refresh_token || '', profile.email);
-    // Also store per-user token in D1
-    const encKey = requireSecretEncryptionKey(env);
-    const refreshToken = tokens.refresh_token || '';
-    await upsertSocialIntegration(env.PIPELINE_DB, {
-      userId: oauthState.email,
-      provider: 'gmail',
-      internalId: profile.email,
-      displayName: profile.email,
-      profilePicture: '',
-      accessTokenEnc: await encryptSecret(tokens.access_token, encKey),
-      refreshTokenEnc: refreshToken ? await encryptSecret(refreshToken, encKey) : '',
-      tokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(), // 1 hour
-      scopes: GMAIL_OAUTH_SCOPES,
-    }).catch(() => undefined);
-    return oauthPopupResponse(oauthState.origin, {
+    await persistGmailConnection(env, oauthState.email, tokens.access_token, tokens.refresh_token || '', profile.email, tokens.expires_in);
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'gmail',
       ok: true,
     });
   } catch (error) {
-    return oauthPopupResponse(oauthState.origin, {
+    return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
       provider: 'gmail',
       ok: false,
@@ -2298,7 +2562,20 @@ async function handleGmailCallback(request: Request, env: Env): Promise<Response
   }
 }
 
-async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, env: Env): Promise<string> {
+const DEFAULT_LINKEDIN_TOKEN_TTL_SEC = 60 * 24 * 60 * 60; // LinkedIn member tokens last 60 days
+const DEFAULT_INSTAGRAM_TOKEN_TTL_SEC = 60 * 24 * 60 * 60; // long-lived Instagram tokens last 60 days
+const DEFAULT_GMAIL_TOKEN_TTL_SEC = 60 * 60;
+
+function expiryIso(expiresInSec: number | undefined, fallbackSec: number): string {
+  const sec = typeof expiresInSec === 'number' && Number.isFinite(expiresInSec) && expiresInSec > 0 ? expiresInSec : fallbackSec;
+  return new Date(Date.now() + sec * 1000).toISOString();
+}
+
+async function exchangeLinkedInCodeForToken(
+  code: string,
+  redirectUri: string,
+  env: Env,
+): Promise<{ accessToken: string; expiresInSec?: number }> {
   const response = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
     method: 'POST',
     headers: {
@@ -2319,10 +2596,14 @@ async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, e
     throw new Error(payload?.error_description || payload?.error || `LinkedIn token exchange failed with status ${response.status}.`);
   }
 
-  return accessToken;
+  return { accessToken, expiresInSec: payload?.expires_in };
 }
 
-async function exchangeGmailCodeForToken(code: string, redirectUri: string, env: Env): Promise<{ access_token: string; refresh_token?: string }> {
+async function exchangeGmailCodeForToken(
+  code: string,
+  redirectUri: string,
+  env: Env,
+): Promise<{ access_token: string; refresh_token?: string; expires_in?: number }> {
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: {
@@ -2346,16 +2627,16 @@ async function exchangeGmailCodeForToken(code: string, redirectUri: string, env:
   return {
     access_token: accessToken,
     refresh_token: payload?.refresh_token ? String(payload.refresh_token).trim() : undefined,
+    expires_in: payload?.expires_in,
   };
 }
 
-async function refreshGmailAccessToken(env: Env, config: StoredConfig): Promise<string> {
-  const refreshToken = config.gmailRefreshTokenCiphertext
-    ? await decryptSecret(config.gmailRefreshTokenCiphertext, requireSecretEncryptionKey(env), GMAIL_TOKEN_REAUTH_MESSAGE)
-    : String(config.gmailRefreshToken || '').trim();
-
+async function refreshGmailAccessToken(
+  env: Env,
+  refreshToken: string,
+): Promise<{ accessToken: string; expiresInSec?: number }> {
   if (!refreshToken) {
-    throw new Error(GMAIL_TOKEN_REAUTH_MESSAGE);
+    throw new ReauthRequiredError('gmail');
   }
 
   const response = await fetch('https://oauth2.googleapis.com/token', {
@@ -2372,10 +2653,14 @@ async function refreshGmailAccessToken(env: Env, config: StoredConfig): Promise<
   const payload = (await response.json().catch(() => null)) as GmailTokenResponse | null;
   const newAccessToken = String(payload?.access_token || '').trim();
   if (!response.ok || !newAccessToken) {
-    throw new Error(payload?.error_description || payload?.error || 'Gmail token refresh failed. Reconnect Gmail in Settings.');
+    if (response.status === 400 || response.status === 401) {
+      // invalid_grant: the refresh token was revoked/expired.
+      throw new ReauthRequiredError('gmail');
+    }
+    throw new Error(payload?.error_description || payload?.error || 'Gmail token refresh failed.');
   }
 
-  return newAccessToken;
+  return { accessToken: newAccessToken, expiresInSec: payload?.expires_in };
 }
 
 async function fetchGmailProfile(accessToken: string): Promise<{ email: string }> {
@@ -2396,7 +2681,11 @@ async function fetchGmailProfile(accessToken: string): Promise<{ email: string }
   return { email };
 }
 
-async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri: string, env: Env): Promise<string> {
+async function exchangeInstagramCodeForLongLivedToken(
+  code: string,
+  redirectUri: string,
+  env: Env,
+): Promise<{ accessToken: string; expiresInSec?: number }> {
   const shortResponse = await fetch('https://api.instagram.com/oauth/access_token', {
     method: 'POST',
     body: new URLSearchParams({
@@ -2423,7 +2712,9 @@ async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri:
   );
   const longPayload = (await longResponse.json().catch(() => null)) as MetaTokenResponse | null;
   const longToken = String(longPayload?.access_token || '').trim();
-  return longResponse.ok && longToken ? longToken : shortToken;
+  return longResponse.ok && longToken
+    ? { accessToken: longToken, expiresInSec: longPayload?.expires_in }
+    : { accessToken: shortToken, expiresInSec: 60 * 60 }; // short-lived fallback token: ~1 hour
 }
 
 async function fetchInstagramAccount(accessToken: string): Promise<{ userId: string; username: string }> {
@@ -2557,31 +2848,78 @@ function extractWhatsAppPhoneOptionsFromBusinesses(businesses: MetaBusinessNode[
   return businesses.flatMap((business) => extractWhatsAppPhoneOptions(business.owned_whatsapp_business_accounts?.data ?? []));
 }
 
-async function persistLinkedInConnection(env: Env, accessToken: string, personUrn: string): Promise<BotConfig> {
-  const current = await loadStoredConfig(env);
-  const nextConfig: StoredConfig = {
-    ...current,
-    disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'linkedin'),
-    linkedinPersonUrn: personUrn,
-    linkedinAccessTokenCiphertext: await encryptSecret(accessToken, requireSecretEncryptionKey(env)),
-    linkedinAccessToken: undefined,
-  };
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return toPublicConfig(nextConfig, env);
+/**
+ * Persist a LinkedIn connection. The per-user `social_integrations` row is the source of truth and its
+ * failure is propagated (the popup reports it). Only admins also refresh the shared KV workspace blob.
+ */
+async function persistLinkedInConnection(
+  env: Env,
+  userEmail: string,
+  accessToken: string,
+  personUrn: string,
+  expiresInSec?: number,
+): Promise<void> {
+  const encKey = requireEncryptionKey(env);
+  const accessTokenEnc = await encryptSecret(accessToken, encKey);
+  await upsertSocialIntegration(env.PIPELINE_DB, {
+    userId: userEmail,
+    provider: 'linkedin',
+    internalId: personUrn,
+    displayName: '',
+    profilePicture: '',
+    accessTokenEnc,
+    refreshTokenEnc: '',
+    tokenExpiresAt: expiryIso(expiresInSec, DEFAULT_LINKEDIN_TOKEN_TTL_SEC),
+    scopes: LINKEDIN_OAUTH_SCOPE,
+  });
+
+  if (isAdminEmail(env, userEmail)) {
+    const current = await loadStoredConfig(env);
+    const nextConfig: StoredConfig = {
+      ...current,
+      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'linkedin'),
+      linkedinPersonUrn: personUrn,
+      linkedinAccessTokenCiphertext: accessTokenEnc,
+      linkedinAccessToken: undefined,
+    };
+    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+  }
 }
 
-async function persistInstagramConnection(env: Env, accessToken: string, instagramUserId: string, instagramUsername: string): Promise<BotConfig> {
-  const current = await loadStoredConfig(env);
-  const nextConfig: StoredConfig = {
-    ...current,
-    disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'instagram'),
-    instagramUserId,
-    instagramUsername,
-    instagramAccessTokenCiphertext: await encryptSecret(accessToken, requireSecretEncryptionKey(env)),
-    instagramAccessToken: undefined,
-  };
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return toPublicConfig(nextConfig, env);
+async function persistInstagramConnection(
+  env: Env,
+  userEmail: string,
+  accessToken: string,
+  instagramUserId: string,
+  instagramUsername: string,
+  expiresInSec?: number,
+): Promise<void> {
+  const encKey = requireEncryptionKey(env);
+  const accessTokenEnc = await encryptSecret(accessToken, encKey);
+  await upsertSocialIntegration(env.PIPELINE_DB, {
+    userId: userEmail,
+    provider: 'instagram',
+    internalId: instagramUserId,
+    displayName: instagramUsername,
+    profilePicture: '',
+    accessTokenEnc,
+    refreshTokenEnc: '',
+    tokenExpiresAt: expiryIso(expiresInSec, DEFAULT_INSTAGRAM_TOKEN_TTL_SEC),
+    scopes: INSTAGRAM_OAUTH_SCOPE,
+  });
+
+  if (isAdminEmail(env, userEmail)) {
+    const current = await loadStoredConfig(env);
+    const nextConfig: StoredConfig = {
+      ...current,
+      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'instagram'),
+      instagramUserId,
+      instagramUsername,
+      instagramAccessTokenCiphertext: accessTokenEnc,
+      instagramAccessToken: undefined,
+    };
+    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+  }
 }
 
 async function persistWhatsAppConnection(env: Env, accessToken: string, phoneNumberId: string): Promise<BotConfig> {
@@ -2597,28 +2935,75 @@ async function persistWhatsAppConnection(env: Env, accessToken: string, phoneNum
   return toPublicConfig(nextConfig, env);
 }
 
-async function persistGmailConnection(env: Env, accessToken: string, refreshToken: string, email: string): Promise<BotConfig> {
-  const current = await loadStoredConfig(env);
-  const nextConfig: StoredConfig = {
-    ...current,
-    disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'gmail'),
-    gmailEmailAddress: email,
-    gmailAccessTokenCiphertext: await encryptSecret(accessToken, requireSecretEncryptionKey(env)),
-    gmailAccessToken: undefined,
-  };
+async function persistGmailConnection(
+  env: Env,
+  userEmail: string,
+  accessToken: string,
+  refreshToken: string,
+  gmailAddress: string,
+  expiresInSec?: number,
+): Promise<void> {
+  const encKey = requireEncryptionKey(env);
+  const accessTokenEnc = await encryptSecret(accessToken, encKey);
+  // Google only returns a refresh token on (re)consent; keep the stored one when this response has none.
+  const existing = await env.PIPELINE_DB
+    .prepare(`SELECT refresh_token_enc FROM social_integrations WHERE user_id = ?1 AND provider = 'gmail'`)
+    .bind(userEmail)
+    .first<{ refresh_token_enc: string }>();
+  const refreshTokenEnc = refreshToken
+    ? await encryptSecret(refreshToken, encKey)
+    : String(existing?.refresh_token_enc || '');
 
-  if (refreshToken) {
-    nextConfig.gmailRefreshTokenCiphertext = await encryptSecret(refreshToken, requireSecretEncryptionKey(env));
-    nextConfig.gmailRefreshToken = undefined;
+  await upsertSocialIntegration(env.PIPELINE_DB, {
+    userId: userEmail,
+    provider: 'gmail',
+    internalId: gmailAddress,
+    displayName: gmailAddress,
+    profilePicture: '',
+    accessTokenEnc,
+    refreshTokenEnc,
+    tokenExpiresAt: expiryIso(expiresInSec, DEFAULT_GMAIL_TOKEN_TTL_SEC),
+    scopes: GMAIL_OAUTH_SCOPES,
+  });
+
+  if (isAdminEmail(env, userEmail)) {
+    const current = await loadStoredConfig(env);
+    const nextConfig: StoredConfig = {
+      ...current,
+      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'gmail'),
+      gmailEmailAddress: gmailAddress,
+      gmailAccessTokenCiphertext: accessTokenEnc,
+      gmailAccessToken: undefined,
+    };
+    if (refreshToken) {
+      nextConfig.gmailRefreshTokenCiphertext = await encryptSecret(refreshToken, encKey);
+      nextConfig.gmailRefreshToken = undefined;
+    }
+    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
   }
-
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return toPublicConfig(nextConfig, env);
 }
 
-async function disconnectChannelAuth(env: Env, current: StoredConfig, provider: string): Promise<BotConfig> {
+/**
+ * Disconnect a channel for the CALLER: their `social_integrations` row is deleted. Admins additionally
+ * clear the shared KV credentials (WhatsApp is shared-only and therefore admin-only).
+ */
+async function disconnectChannelAuth(
+  env: Env,
+  session: VerifiedSession,
+  current: StoredConfig,
+  provider: string,
+): Promise<BotConfig> {
   if (provider !== 'instagram' && provider !== 'linkedin' && provider !== 'whatsapp' && provider !== 'gmail') {
-    throw new Error('Choose a valid OAuth channel to disconnect.');
+    throw new ValidationError('Choose a valid OAuth channel to disconnect.');
+  }
+  if (provider === 'whatsapp') {
+    ensureAdmin(session);
+  } else {
+    await deleteSocialIntegration(env.PIPELINE_DB, session.userId, provider);
+  }
+
+  if (!session.isAdmin) {
+    return buildPublicConfigForUser(env, current, session.userId);
   }
 
   const nextConfig: StoredConfig = {
@@ -2654,13 +3039,13 @@ async function disconnectChannelAuth(env: Env, current: StoredConfig, provider: 
   }
 
   await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return toPublicConfig(nextConfig, env);
+  return buildPublicConfigForUser(env, nextConfig, session.userId);
 }
 
 
 async function resolveTelegramBotToken(env: Env, config: StoredConfig): Promise<string> {
   if (!config.telegramBotTokenCiphertext && !config.telegramBotToken) {
-    throw new Error('Telegram delivery is not configured. Ask an admin to add the bot token.');
+    throw new NotConfiguredError('Telegram delivery is not configured. Ask an admin to add the bot token.');
   }
 
   if (config.telegramBotTokenCiphertext) {
@@ -2692,7 +3077,7 @@ async function verifyTelegramChat(
 ): Promise<TelegramChatVerificationResult> {
   const chatId = normalizeTelegramChatId(String(payload.chatId || ''));
   if (!chatId) {
-    throw new Error('Enter a valid Telegram chat ID or @channel username.');
+    throw new ValidationError('Enter a valid Telegram chat ID or @channel username.');
   }
 
   const providedToken = String(payload.botToken || '').trim();
@@ -2700,7 +3085,8 @@ async function verifyTelegramChat(
   return verifyTelegramChatRequest({ botToken, chatId });
 }
 
-function oauthPopupResponse(origin: string | null, message: Record<string, unknown>): Response {
+function oauthPopupResponse(origin: string | null, message: Record<string, unknown>, returnUrl?: string): Response {
+  const returnUrlJson = returnUrl ? JSON.stringify(returnUrl).replace(/</g, '\\u003c') : 'null';
   const messageJson = JSON.stringify(message).replace(/</g, '\\u003c');
   const originJson = origin ? JSON.stringify(origin) : 'null';
   const statusText = JSON.stringify(
@@ -2735,15 +3121,23 @@ function oauthPopupResponse(origin: string | null, message: Record<string, unkno
   <script>
     const message = ${messageJson};
     const targetOrigin = ${originJson};
+    const returnUrl = ${returnUrlJson};
+    let handedBack = false;
     if (targetOrigin && window.opener) {
       try {
         window.opener.postMessage(message, targetOrigin);
+        handedBack = true;
       } catch (e) {
         console.error(e);
       }
     }
-    window.setTimeout(() => { try { window.close(); } catch (e) { console.error(e); } }, 120);
     document.getElementById('status').textContent = ${statusText};
+    if (handedBack) {
+      window.setTimeout(() => { try { window.close(); } catch (e) { console.error(e); } }, 120);
+    } else if (returnUrl) {
+      // Non-popup fallback: no opener to message, so go back to the app with ?connected=<provider>.
+      window.setTimeout(() => { window.location.replace(returnUrl); }, 400);
+    }
   </script>
 </body>
 </html>`,
@@ -3028,17 +3422,29 @@ async function saveConfig(env: Env, current: StoredConfig, update: BotConfigUpda
 
   await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
   await setUserSpreadsheetId(env.PIPELINE_DB, session.userId, String(nextConfig.spreadsheetId || '').trim());
-  return toPublicConfig(nextConfig, env);
+  return buildPublicConfigForUser(env, nextConfig, session.userId);
 }
 
-async function triggerGithubAction(env: Env, config: StoredConfig, payload: Record<string, unknown>): Promise<{ success: true }> {
+async function triggerGithubAction(
+  env: Env,
+  config: StoredConfig,
+  payload: Record<string, unknown>,
+  userId = '',
+): Promise<{ success: true }> {
   if (!config.githubRepo || !config.githubTokenCiphertext) {
-    throw new Error('GitHub dispatch is not configured. Ask an admin to complete the shared settings.');
+    throw new NotConfiguredError('GitHub dispatch is not configured. Complete the GitHub settings first.');
   }
+  const githubRepo = assertGithubRepo(config.githubRepo);
 
-  const eventType = String(payload.eventType || '');
+  const eventType = String(payload.eventType || '').trim();
   if (!eventType) {
-    throw new Error('Missing repository dispatch event type.');
+    throw new ValidationError('Missing repository dispatch event type.');
+  }
+  if (!(ALLOWED_GITHUB_EVENT_TYPES as readonly string[]).includes(eventType)) {
+    throw new ValidationError(
+      `Unsupported repository dispatch event type. Allowed: ${ALLOWED_GITHUB_EVENT_TYPES.join(', ')}.`,
+      'EVENT_TYPE_NOT_ALLOWED',
+    );
   }
 
   let githubToken: string;
@@ -3066,6 +3472,7 @@ async function triggerGithubAction(env: Env, config: StoredConfig, payload: Reco
     config.spreadsheetId,
     config,
     GOOGLE_MODEL_DEFAULT,
+    userId,
   );
   const auto = llmSettings.github_automation;
   const automationGemini =
@@ -3080,7 +3487,7 @@ async function triggerGithubAction(env: Env, config: StoredConfig, payload: Reco
       )
     : automationGemini;
 
-  const response = await fetch(`https://api.github.com/repos/${config.githubRepo}/dispatches`, {
+  const response = await fetch(`https://api.github.com/repos/${githubRepo}/dispatches`, {
     method: 'POST',
     headers: {
       Accept: 'application/vnd.github+json',
@@ -3097,61 +3504,118 @@ async function triggerGithubAction(env: Env, config: StoredConfig, payload: Reco
 
   if (response.status !== 204) {
     const message = await response.text();
-    throw new Error(`GitHub dispatch failed: ${message || response.status}`);
+    throw new Error(`GitHub dispatch failed: ${message.slice(0, 300) || response.status}`);
   }
 
   return { success: true };
 }
 
-export async function executeScheduledPublish(env: Env, task: ScheduledPublishTask): Promise<void> {
-  const config = await loadStoredConfig(env);
-  ensureSpreadsheetConfigured(config);
+export type ScheduledPublishOutcome =
+  | { outcome: 'published'; messageId: string | null; warning?: string }
+  | { outcome: 'skipped'; reason: string }
+  | { outcome: 'failed'; error: string };
 
-  const { sheets, pipeline } = buildServices(env);
+/**
+ * Run a scheduled publish (called from the ScheduledPublishAlarm Durable Object).
+ *
+ * Contract:
+ * - Never returns silently: every exit path is logged and returns a typed outcome.
+ * - A missing row / failed provider call marks the row 'Failed' with `publish_error` (or keeps 'Published'
+ *   with the error text for a failed republish) instead of throwing into the alarm.
+ * - The row is atomically claimed as 'Publishing' BEFORE the provider call, so a duplicate alarm delivery
+ *   cannot post twice.
+ * - It only THROWS for transient infrastructure errors that happen before the claim (e.g. D1 unavailable);
+ *   the DO caps how often it retries those.
+ */
+export async function executeScheduledPublish(env: Env, task: ScheduledPublishTask): Promise<ScheduledPublishOutcome> {
   const topicId = String(task.topicId || '').trim();
   if (!topicId) {
-    return;
+    console.error('[scheduled-publish] task has no topicId', { task });
+    return { outcome: 'failed', error: 'Scheduled task has no topicId.' };
   }
+
+  let userId = String(task.userId || '').trim().toLowerCase();
+  if (!userId) {
+    // Tasks armed before userId was persisted: fall back to the workspace owner / first admin.
+    userId = await resolveInternalUserId(new Request('https://scheduled-publish.internal/'), env);
+    console.warn('[scheduled-publish] legacy task without userId; resolved owner', { topicId, userId });
+  }
+  if (!userId) {
+    console.error('[scheduled-publish] cannot determine task owner', { topicId });
+    return { outcome: 'failed', error: 'Scheduled task has no owner (userId) and no admin could be resolved.' };
+  }
+
+  const config = await loadStoredConfig(env, userId, { isAdmin: isAdminEmail(env, userId) });
+  const { sheets, pipeline } = buildServices(env, userId);
   const row = await pipeline.getRowByTopicId(sheets, config.spreadsheetId, topicId);
   if (!row) {
-    return;
+    console.error('[scheduled-publish] row not found; nothing to publish', { topicId, userId });
+    return { outcome: 'failed', error: `Row ${topicId} was not found for ${userId}.` };
   }
 
-  const normalizedStatus = String(row.status || '').trim().toLowerCase();
-  if (normalizedStatus === 'blocked') {
-    return;
-  }
   const intent = task.intent || 'publish';
+  const normalizedStatus = String(row.status || '').trim().toLowerCase();
+  const skip = (reason: string): ScheduledPublishOutcome => {
+    console.warn('[scheduled-publish] skipped', { topicId, userId, intent, status: row.status, reason });
+    return { outcome: 'skipped', reason };
+  };
 
-  if (intent === 'publish' && (normalizedStatus === 'published' || normalizedStatus !== 'approved')) {
-    return;
+  if (normalizedStatus === 'blocked') {
+    return skip('row is Blocked');
+  }
+  if (intent === 'publish' && normalizedStatus !== 'approved') {
+    return skip(`row status is "${row.status}", expected Approved`);
   }
   if (intent === 'republish' && normalizedStatus !== 'published') {
-    return;
+    return skip(`row status is "${row.status}", expected Published`);
+  }
+  if (String(row.postTime || '').trim() !== task.scheduledTime.trim()) {
+    return skip('row was rescheduled after this alarm was armed');
   }
 
-  if (String(row.postTime || '').trim() !== task.scheduledTime.trim()) {
-    return;
-  }
+  const restoreStatus = intent === 'republish' ? 'Published' : undefined;
+  const fail = async (message: string): Promise<ScheduledPublishOutcome> => {
+    console.error('[scheduled-publish] failed', { topicId, userId, channel: task.channel, error: message });
+    try {
+      await pipeline.markRowPublishFailed(topicId, message, restoreStatus);
+    } catch (markError) {
+      console.error('[scheduled-publish] could not record failure on row', {
+        topicId,
+        error: markError instanceof Error ? markError.message : String(markError),
+      });
+    }
+    return { outcome: 'failed', error: message };
+  };
 
   if (!String(row.selectedText || '').trim()) {
-    return;
+    return fail('Approved content text is empty.');
   }
 
-  await publishContent(
-    env,
-    task.userId || '',
-    config,
-    {
-      row,
-      channel: task.channel || 'linkedin',
-      recipientId: task.recipientId,
-      message: row.selectedText,
-      isScheduledExecution: true,
-    },
-    sheets,
-    pipeline,
-  );
+  // Idempotency: only one execution may move the row into 'Publishing'.
+  const claimed = await pipeline.claimRowForPublish(topicId, [intent === 'republish' ? 'published' : 'approved']);
+  if (!claimed) {
+    return skip('row was already claimed by another publish attempt');
+  }
+
+  try {
+    const result = await publishContent(
+      env,
+      userId,
+      config,
+      {
+        row: { ...row, status: 'Publishing' },
+        channel: task.channel || 'linkedin',
+        recipientId: task.recipientId,
+        message: row.selectedText,
+        isScheduledExecution: true,
+      },
+      sheets,
+      pipeline,
+    );
+    return { outcome: 'published', messageId: result.messageId, warning: result.warning };
+  } catch (error) {
+    return fail(describeError(error).message);
+  }
 }
 
 function resolvePublishImageUrls(payload: Record<string, unknown>, row: SheetRow): string[] {
@@ -3177,6 +3641,199 @@ function resolvePublishImageUrls(payload: Record<string, unknown>, row: SheetRow
   return parseRowImageUrls(row);
 }
 
+/**
+ * Decrypt a SHARED (KV workspace) credential. A ciphertext that no longer decrypts is cleared from KV and
+ * surfaces as a typed reconnect error - there is no silent fallback to some other token.
+ */
+async function decryptSharedCredential(
+  env: Env,
+  config: StoredConfig,
+  cipherField:
+    | 'linkedinAccessTokenCiphertext'
+    | 'instagramAccessTokenCiphertext'
+    | 'gmailAccessTokenCiphertext'
+    | 'gmailRefreshTokenCiphertext',
+  plain: string | undefined,
+  provider: string,
+  reauthMessage: string,
+): Promise<string> {
+  const cipher = config[cipherField];
+  if (!cipher) {
+    return String(plain || '').trim();
+  }
+  try {
+    return await decryptSecret(cipher, requireSecretEncryptionKey(env), reauthMessage);
+  } catch (error) {
+    if (error instanceof SecretDecryptError) {
+      await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify({ ...config, [cipherField]: undefined }));
+      throw new ReauthRequiredError(provider);
+    }
+    throw error;
+  }
+}
+
+interface LinkedInCredential {
+  source: 'user' | 'shared';
+  accessToken: string;
+  personUrn: string;
+}
+
+/** Per-user credential first; the shared KV token is a fallback for admins ONLY. */
+async function resolveLinkedInCredential(
+  env: Env,
+  userId: string,
+  isAdmin: boolean,
+  config: StoredConfig,
+): Promise<LinkedInCredential> {
+  const user = await loadUserCredential(env.PIPELINE_DB, env, userId, 'linkedin');
+  if (user) {
+    if (!user.internalId) {
+      throw new ReauthRequiredError('linkedin');
+    }
+    return { source: 'user', accessToken: user.accessToken, personUrn: user.internalId };
+  }
+  if (isAdmin && config.linkedinPersonUrn && (config.linkedinAccessTokenCiphertext || config.linkedinAccessToken)) {
+    const accessToken = await decryptSharedCredential(
+      env,
+      config,
+      'linkedinAccessTokenCiphertext',
+      config.linkedinAccessToken,
+      'linkedin',
+      LINKEDIN_TOKEN_REAUTH_MESSAGE,
+    );
+    return { source: 'shared', accessToken, personUrn: config.linkedinPersonUrn };
+  }
+  throw new NotConfiguredError('LinkedIn is not connected. Connect your LinkedIn account from Connections.', 'NOT_CONNECTED');
+}
+
+interface InstagramCredential {
+  source: 'user' | 'shared';
+  accessToken: string;
+  instagramUserId: string;
+}
+
+async function resolveInstagramCredential(
+  env: Env,
+  userId: string,
+  isAdmin: boolean,
+  config: StoredConfig,
+): Promise<InstagramCredential> {
+  const user = await loadUserCredential(env.PIPELINE_DB, env, userId, 'instagram');
+  if (user) {
+    if (!user.internalId) {
+      throw new ReauthRequiredError('instagram');
+    }
+    return { source: 'user', accessToken: user.accessToken, instagramUserId: user.internalId };
+  }
+  if (isAdmin && config.instagramUserId && (config.instagramAccessTokenCiphertext || config.instagramAccessToken)) {
+    const accessToken = await decryptSharedCredential(
+      env,
+      config,
+      'instagramAccessTokenCiphertext',
+      config.instagramAccessToken,
+      'instagram',
+      INSTAGRAM_TOKEN_REAUTH_MESSAGE,
+    );
+    return { source: 'shared', accessToken, instagramUserId: config.instagramUserId };
+  }
+  throw new NotConfiguredError('Instagram is not connected. Connect your Instagram account from Connections.', 'NOT_CONNECTED');
+}
+
+interface GmailCredential {
+  source: 'user' | 'shared';
+  accessToken: string;
+}
+
+/** Exchange a per-user Gmail refresh token for a new access token and persist it. */
+async function refreshUserGmailCredential(
+  env: Env,
+  userId: string,
+  user: { internalId: string; displayName: string; refreshTokenEnc: string },
+): Promise<string> {
+  if (!user.refreshTokenEnc) {
+    await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'gmail');
+    throw new ReauthRequiredError('gmail');
+  }
+  const encKey = requireSecretEncryptionKey(env);
+  let refreshToken: string;
+  try {
+    refreshToken = await decryptSecret(user.refreshTokenEnc, encKey, GMAIL_TOKEN_REAUTH_MESSAGE);
+  } catch (error) {
+    if (error instanceof SecretDecryptError) {
+      await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'gmail');
+      throw new ReauthRequiredError('gmail');
+    }
+    throw error;
+  }
+  let refreshed: { accessToken: string; expiresInSec?: number };
+  try {
+    refreshed = await refreshGmailAccessToken(env, refreshToken);
+  } catch (error) {
+    if (error instanceof ReauthRequiredError) {
+      await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'gmail');
+    }
+    throw error;
+  }
+  await upsertSocialIntegration(env.PIPELINE_DB, {
+    userId,
+    provider: 'gmail',
+    internalId: user.internalId,
+    displayName: user.displayName,
+    profilePicture: '',
+    accessTokenEnc: await encryptSecret(refreshed.accessToken, encKey),
+    refreshTokenEnc: user.refreshTokenEnc,
+    tokenExpiresAt: expiryIso(refreshed.expiresInSec, DEFAULT_GMAIL_TOKEN_TTL_SEC),
+    scopes: GMAIL_OAUTH_SCOPES,
+  });
+  return refreshed.accessToken;
+}
+
+async function resolveGmailCredential(
+  env: Env,
+  userId: string,
+  isAdmin: boolean,
+  config: StoredConfig,
+): Promise<GmailCredential> {
+  const user = await loadUserCredential(env.PIPELINE_DB, env, userId, 'gmail', { allowExpired: true });
+  if (user) {
+    // Gmail access tokens last ~1h: refresh proactively instead of failing a scheduled send.
+    const accessToken = user.expired ? await refreshUserGmailCredential(env, userId, user) : user.accessToken;
+    return { source: 'user', accessToken };
+  }
+  if (isAdmin && config.gmailEmailAddress && (config.gmailAccessTokenCiphertext || config.gmailAccessToken)) {
+    const accessToken = await decryptSharedCredential(
+      env,
+      config,
+      'gmailAccessTokenCiphertext',
+      config.gmailAccessToken,
+      'gmail',
+      GMAIL_TOKEN_REAUTH_MESSAGE,
+    );
+    return { source: 'shared', accessToken };
+  }
+  throw new NotConfiguredError('Gmail is not connected. Connect your Gmail account from Connections.', 'NOT_CONNECTED');
+}
+
+/** A provider rejected the token: flag the caller's integration and surface a stable reconnect error. */
+async function handleProviderAuthFailure(
+  env: Env,
+  userId: string,
+  provider: 'linkedin' | 'instagram' | 'gmail',
+  source: 'user' | 'shared',
+): Promise<never> {
+  if (source === 'user') {
+    try {
+      await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, provider);
+    } catch (error) {
+      console.error('[publish] could not flag integration needs_reauth', {
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  throw new ReauthRequiredError(provider);
+}
+
 async function publishContent(
   env: Env,
   userId: string,
@@ -3192,9 +3849,12 @@ async function publishContent(
   deliveryMode: 'queued' | 'sent';
   mediaMode: 'image' | 'text';
   scheduledTime?: string;
+  /** Present when the post went out but saving the result locally did not fully succeed. */
+  warning?: string;
 }> {
   const row = coerceSheetRow(payload.row);
   const channel = coerceChannelId(payload.channel);
+  const isAdmin = isAdminEmail(env, userId);
   const rawRecipientId = String(payload.recipientId || payload.recipientPhoneNumber || '').trim();
   const recipientId = channel === 'telegram'
     ? normalizeTelegramChatId(rawRecipientId)
@@ -3202,29 +3862,72 @@ async function publishContent(
   const message = String(payload.message || row.selectedText || '').trim();
   const imageUrls = resolvePublishImageUrls(payload, row);
   const publishedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const topicIdForRow = requireTopicId(row);
 
-  async function markPublishedForChannel(): Promise<void> {
-    const cleanedRow = await cleanupUnusedGeneratedImages(env, row, imageUrls);
+  /**
+   * Called AFTER the provider accepted the post. The post is live at this point, so a failure while
+   * saving it locally must never surface as a publish failure (the user would re-publish and duplicate
+   * it, and a scheduled run would retry). We try the full write, then a minimal one, and report a warning.
+   */
+  async function markPublishedForChannel(): Promise<string | undefined> {
+    let cleanedRow = row;
+    try {
+      cleanedRow = await cleanupUnusedGeneratedImages(env, row, imageUrls);
+    } catch (error) {
+      console.warn('[publish] image cleanup skipped', error instanceof Error ? error.message : String(error));
+    }
     const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(imageUrls);
-    await pipeline.markRowPublished(config.spreadsheetId, {
-      ...cleanedRow,
-      status: 'Published',
-      selectedText: message,
-      selectedImageId,
-      selectedImageUrlsJson,
-      postTime: publishedAt,
-    });
+    try {
+      await pipeline.markRowPublished(config.spreadsheetId, {
+        ...cleanedRow,
+        status: 'Published',
+        selectedText: message,
+        selectedImageId,
+        selectedImageUrlsJson,
+        postTime: publishedAt,
+        publishError: '',
+      });
+      return undefined;
+    } catch (error) {
+      console.error('[publish] post is live but saving the Published row failed', {
+        topicId: topicIdForRow,
+        channel,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    try {
+      await pipeline.forceStatusPublished(topicIdForRow, new Date().toISOString());
+      return `Published to ${channel}, but some post details could not be saved.`;
+    } catch (error) {
+      console.error('[publish] post is live but even the minimal Published status write failed', {
+        topicId: topicIdForRow,
+        channel,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return `Published to ${channel}, but the row status could not be updated. Do not publish it again.`;
+    }
   }
 
   if (!message) {
-    throw new Error('Approved content text is empty. Approve or edit the draft before sending it.');
+    throw new ValidationError('Approved content text is empty. Approve or edit the draft before sending it.');
   }
 
   const scheduledAt = parseScheduledTimeToTimestamp(row.postTime || '');
   if (!payload.isScheduledExecution && scheduledAt && scheduledAt > Date.now() + 60000) {
+    // Fail now (not at alarm time) when the channel cannot publish for this user anyway.
+    if (channel === 'linkedin') {
+      await resolveLinkedInCredential(env, userId, isAdmin, config);
+    } else if (channel === 'instagram') {
+      if (imageUrls.length === 0) {
+        throw new ValidationError('Instagram publishing requires a selected image.');
+      }
+      await resolveInstagramCredential(env, userId, isAdmin, config);
+    } else if (channel === 'gmail') {
+      await resolveGmailCredential(env, userId, isAdmin, config);
+    }
     const intent = String(row.status || '').trim().toLowerCase() === 'published' ? 'republish' : 'publish';
-    await armScheduledPublish(env, {
-      topicId: requireTopicId(row),
+    const armResponse = await armScheduledPublish(env, {
+      topicId: topicIdForRow,
       topic: row.topic,
       date: row.date,
       scheduledTime: row.postTime!,
@@ -3233,6 +3936,10 @@ async function publishContent(
       recipientId: recipientId || undefined,
       userId,
     });
+    if (!armResponse.ok) {
+      const detail = (await armResponse.text().catch(() => '')).slice(0, 200);
+      throw new Error(`Could not schedule the post (${armResponse.status}). ${detail}`.trim());
+    }
     return {
       success: true,
       channel,
@@ -3246,62 +3953,27 @@ async function publishContent(
 
   if (channel === 'instagram') {
     if (imageUrls.length === 0) {
-      throw new Error('Instagram publishing requires a selected image.');
+      throw new ValidationError('Instagram publishing requires a selected image.');
     }
 
-    // Try per-user D1 token first
-    let instagramAccessToken: string | undefined;
-    let instagramUserId: string | undefined;
-    const userInstagram = await getSocialIntegration(env.PIPELINE_DB, userId, 'instagram');
-    if (userInstagram && !userInstagram.needs_reauth) {
-      try {
-        instagramAccessToken = await decryptSecret(
-          userInstagram.access_token_enc,
-          requireSecretEncryptionKey(env),
-          'Instagram token could not be decrypted.',
-        );
-        instagramUserId = userInstagram.internal_id;
-      } catch {
-        // Fall through to shared config
+    const credential = await resolveInstagramCredential(env, userId, isAdmin, config);
+    let publishResult: { postId: string | null };
+    try {
+      publishResult = await publishInstagramPost({
+        accessToken: credential.accessToken,
+        instagramUserId: credential.instagramUserId,
+        caption: message,
+        imageUrls,
+        altText: row.topic,
+      });
+    } catch (error) {
+      if (error instanceof ProviderAuthError) {
+        return handleProviderAuthFailure(env, userId, 'instagram', credential.source);
       }
+      throw error;
     }
 
-    if (!instagramAccessToken) {
-      if (!config.instagramUserId || (!config.instagramAccessTokenCiphertext && !config.instagramAccessToken)) {
-        throw new Error('Instagram publishing is not configured. Ask an admin to complete the Instagram settings.');
-      }
-      if (config.instagramAccessTokenCiphertext) {
-        try {
-          instagramAccessToken = await decryptSecret(
-            config.instagramAccessTokenCiphertext,
-            requireSecretEncryptionKey(env),
-            INSTAGRAM_TOKEN_REAUTH_MESSAGE,
-          );
-        } catch (error) {
-          if (error instanceof Error && error.message === INSTAGRAM_TOKEN_REAUTH_MESSAGE) {
-            const nextConfig: StoredConfig = {
-              ...config,
-              instagramAccessTokenCiphertext: undefined,
-            };
-            await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-          }
-          throw error;
-        }
-      } else {
-        instagramAccessToken = String(config.instagramAccessToken || '').trim();
-      }
-      instagramUserId = config.instagramUserId;
-    }
-
-    const publishResult = await publishInstagramPost({
-      accessToken: instagramAccessToken,
-      instagramUserId: instagramUserId!,
-      caption: message,
-      imageUrls,
-      altText: row.topic,
-    });
-
-    await markPublishedForChannel();
+    const warning = await markPublishedForChannel();
 
     return {
       success: true,
@@ -3310,63 +3982,29 @@ async function publishContent(
       messageId: publishResult.postId,
       deliveryMode: 'sent',
       mediaMode: 'image',
+      ...(warning ? { warning } : {}),
     };
   }
 
   if (channel === 'linkedin') {
-    // Try per-user D1 token first
-    let linkedinAccessToken: string | undefined;
-    let linkedinPersonUrn: string | undefined;
-    const userLinkedin = await getSocialIntegration(env.PIPELINE_DB, userId, 'linkedin');
-    if (userLinkedin && !userLinkedin.needs_reauth) {
-      try {
-        linkedinAccessToken = await decryptSecret(
-          userLinkedin.access_token_enc,
-          requireSecretEncryptionKey(env),
-          'LinkedIn token could not be decrypted.',
-        );
-        linkedinPersonUrn = userLinkedin.internal_id;
-      } catch {
-        // Fall through to shared config
+    const credential = await resolveLinkedInCredential(env, userId, isAdmin, config);
+    let publishResult: { postId: string | null };
+    try {
+      publishResult = await publishLinkedInPost({
+        accessToken: credential.accessToken,
+        personUrn: credential.personUrn,
+        text: message,
+        imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
+        imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+      });
+    } catch (error) {
+      if (error instanceof ProviderAuthError) {
+        return handleProviderAuthFailure(env, userId, 'linkedin', credential.source);
       }
+      throw error;
     }
 
-    if (!linkedinAccessToken) {
-      if (!config.linkedinPersonUrn || (!config.linkedinAccessTokenCiphertext && !config.linkedinAccessToken)) {
-        throw new Error('LinkedIn publishing is not configured. Ask an admin to complete the LinkedIn settings.');
-      }
-      if (config.linkedinAccessTokenCiphertext) {
-        try {
-          linkedinAccessToken = await decryptSecret(
-            config.linkedinAccessTokenCiphertext,
-            requireSecretEncryptionKey(env),
-            LINKEDIN_TOKEN_REAUTH_MESSAGE,
-          );
-        } catch (error) {
-          if (error instanceof Error && error.message === LINKEDIN_TOKEN_REAUTH_MESSAGE) {
-            const nextConfig: StoredConfig = {
-              ...config,
-              linkedinAccessTokenCiphertext: undefined,
-            };
-            await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-          }
-          throw error;
-        }
-      } else {
-        linkedinAccessToken = String(config.linkedinAccessToken || '').trim();
-      }
-      linkedinPersonUrn = config.linkedinPersonUrn;
-    }
-
-    const publishResult = await publishLinkedInPost({
-      accessToken: linkedinAccessToken,
-      personUrn: linkedinPersonUrn!,
-      text: message,
-      imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
-      imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
-    });
-
-    await markPublishedForChannel();
+    const warning = await markPublishedForChannel();
 
     return {
       success: true,
@@ -3375,12 +4013,13 @@ async function publishContent(
       messageId: publishResult.postId,
       deliveryMode: 'sent',
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
+      ...(warning ? { warning } : {}),
     };
   }
 
   if (channel === 'telegram') {
     if (!recipientId) {
-      throw new Error('A valid Telegram chat ID is required.');
+      throw new ValidationError('A valid Telegram chat ID is required.');
     }
 
     const botToken = await resolveTelegramBotToken(env, config);
@@ -3393,7 +4032,7 @@ async function publishContent(
       imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
     });
 
-    await markPublishedForChannel();
+    const warning = await markPublishedForChannel();
 
     return {
       success: true,
@@ -3402,53 +4041,15 @@ async function publishContent(
       messageId: sendResult.messageId,
       deliveryMode: 'sent',
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
+      ...(warning ? { warning } : {}),
     };
   }
 
   if (channel === 'gmail') {
-    // Try per-user D1 token first
-    let accessToken: string | undefined;
-    const userGmail = await getSocialIntegration(env.PIPELINE_DB, userId, 'gmail');
-    if (userGmail && !userGmail.needs_reauth) {
-      try {
-        accessToken = await decryptSecret(
-          userGmail.access_token_enc,
-          requireSecretEncryptionKey(env),
-          'Gmail token could not be decrypted.',
-        );
-      } catch {
-        // Fall through to shared config
-      }
-    }
-
-    if (!accessToken) {
-      if (!config.gmailEmailAddress || (!config.gmailAccessTokenCiphertext && !config.gmailAccessToken)) {
-        throw new Error('Gmail delivery is not configured. Ask an admin to connect a Gmail account.');
-      }
-      if (config.gmailAccessTokenCiphertext) {
-        try {
-          accessToken = await decryptSecret(
-            config.gmailAccessTokenCiphertext,
-            requireSecretEncryptionKey(env),
-            GMAIL_TOKEN_REAUTH_MESSAGE,
-          );
-        } catch (error) {
-          if (error instanceof Error && error.message === GMAIL_TOKEN_REAUTH_MESSAGE) {
-            const nextConfig: StoredConfig = {
-              ...config,
-              gmailAccessTokenCiphertext: undefined,
-            };
-            await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-          }
-          throw error;
-        }
-      } else {
-        accessToken = String(config.gmailAccessToken || '').trim();
-      }
-    }
+    const credential = await resolveGmailCredential(env, userId, isAdmin, config);
 
     const gmailRequest: Parameters<typeof sendGmailMessage>[0] = {
-      accessToken,
+      accessToken: credential.accessToken,
       to: String(payload.emailTo || row.emailTo || ''),
       cc: String(payload.emailCc || row.emailCc || ''),
       bcc: String(payload.emailBcc || row.emailBcc || ''),
@@ -3464,22 +4065,45 @@ async function publishContent(
     try {
       sendResult = await sendGmailMessage(gmailRequest);
     } catch (error) {
-      if (error instanceof GmailAuthError) {
-        const newAccessToken = await refreshGmailAccessToken(env, config);
-        const encryptionKey = requireSecretEncryptionKey(env);
+      if (!(error instanceof GmailAuthError)) {
+        throw error;
+      }
+      // Access token rejected: refresh once, then retry the send.
+      let newAccessToken: string;
+      if (credential.source === 'user') {
+        const row2 = await loadUserCredential(env.PIPELINE_DB, env, userId, 'gmail', { allowExpired: true });
+        if (!row2) {
+          throw new ReauthRequiredError('gmail');
+        }
+        newAccessToken = await refreshUserGmailCredential(env, userId, row2);
+      } else {
+        const sharedRefresh = await decryptSharedCredential(
+          env,
+          config,
+          'gmailRefreshTokenCiphertext',
+          config.gmailRefreshToken,
+          'gmail',
+          GMAIL_TOKEN_REAUTH_MESSAGE,
+        );
+        newAccessToken = (await refreshGmailAccessToken(env, sharedRefresh)).accessToken;
         const nextConfig: StoredConfig = {
           ...config,
-          gmailAccessTokenCiphertext: await encryptSecret(newAccessToken, encryptionKey),
+          gmailAccessTokenCiphertext: await encryptSecret(newAccessToken, requireSecretEncryptionKey(env)),
           gmailAccessToken: undefined,
         };
         await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+      }
+      try {
         sendResult = await sendGmailMessage({ ...gmailRequest, accessToken: newAccessToken });
-      } else {
-        throw error;
+      } catch (retryError) {
+        if (retryError instanceof GmailAuthError) {
+          return handleProviderAuthFailure(env, userId, 'gmail', credential.source);
+        }
+        throw retryError;
       }
     }
 
-    await markPublishedForChannel();
+    const warning = await markPublishedForChannel();
 
     const gmailTo = String(payload.emailTo || row.emailTo || '').trim();
 
@@ -3490,15 +4114,16 @@ async function publishContent(
       messageId: sendResult.messageId,
       deliveryMode: 'sent',
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
+      ...(warning ? { warning } : {}),
     };
   }
 
   if (!recipientId) {
-    throw new Error('A valid WhatsApp recipient phone number is required.');
+    throw new ValidationError('A valid WhatsApp recipient phone number is required.');
   }
 
   if (!config.whatsappPhoneNumberId || (!config.whatsappAccessTokenCiphertext && !config.whatsappAccessToken)) {
-    throw new Error('WhatsApp delivery is not configured. Ask an admin to add the phone number ID and access token.');
+    throw new NotConfiguredError('WhatsApp delivery is not configured. Ask an admin to add the phone number ID and access token.');
   }
 
   let accessToken: string;
@@ -3510,7 +4135,7 @@ async function publishContent(
         WHATSAPP_TOKEN_REAUTH_MESSAGE,
       );
     } catch (error) {
-      if (error instanceof Error && error.message === WHATSAPP_TOKEN_REAUTH_MESSAGE) {
+      if (error instanceof SecretDecryptError) {
         const nextConfig: StoredConfig = {
           ...config,
           whatsappAccessTokenCiphertext: undefined,
@@ -3532,7 +4157,7 @@ async function publishContent(
     imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
   });
 
-  await markPublishedForChannel();
+  const warning = await markPublishedForChannel();
 
   return {
     success: true,
@@ -3541,6 +4166,7 @@ async function publishContent(
     messageId: sendResult.messageId,
     deliveryMode: 'sent',
     mediaMode: imageUrls.length > 0 ? 'image' : 'text',
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -3718,7 +4344,7 @@ function coerceChannelId(value: unknown): ChannelId {
     value !== 'whatsapp' &&
     value !== 'gmail'
   ) {
-    throw new Error('Unsupported delivery channel.');
+    throw new ValidationError('Unsupported delivery channel.');
   }
 
   return value;
@@ -3778,11 +4404,7 @@ function normalizePhoneNumber(value: string): string {
 }
 
 function requireSecretEncryptionKey(env: Env): string {
-  if (!env.GITHUB_TOKEN_ENCRYPTION_KEY) {
-    throw new Error('Missing GITHUB_TOKEN_ENCRYPTION_KEY in the Worker environment.');
-  }
-
-  return env.GITHUB_TOKEN_ENCRYPTION_KEY;
+  return requireEncryptionKey(env);
 }
 
 
@@ -3951,7 +4573,7 @@ function buildSearchQueries(topic: string, imageSearch = false): string[] {
 function requireSerpApiKey(env: Env): string {
   const apiKey = String(env.SERPAPI_API_KEY || '').trim();
   if (!apiKey) {
-    throw new Error('Missing SERPAPI_API_KEY in the Worker environment. Add it before requesting alternate images.');
+    throw new NotConfiguredError('Missing SERPAPI_API_KEY in the Worker environment. Add it before requesting alternate images.');
   }
 
   return apiKey;
@@ -3960,7 +4582,7 @@ function requireSerpApiKey(env: Env): string {
 function requireStorageBucket(env: Env): string {
   const bucketName = String(env.GOOGLE_CLOUD_STORAGE_BUCKET || '').trim();
   if (!bucketName) {
-    throw new Error('Missing GOOGLE_CLOUD_STORAGE_BUCKET in the Worker environment. Add it before uploading or refreshing images.');
+    throw new NotConfiguredError('Missing GOOGLE_CLOUD_STORAGE_BUCKET in the Worker environment. Add it before uploading or refreshing images.');
   }
 
   return bucketName;
@@ -4092,10 +4714,17 @@ async function uploadBytesToGcs(
   return buildPublicGcsUrl(bucketName, objectName);
 }
 
+/** Max decoded size of an uploaded draft image (matches the download cap in integrations/media.ts). */
+const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+
 function decodeDataUrl(dataUrl: string): { bytes: ArrayBuffer; contentType: string } {
+  // base64 inflates by 4/3; reject before decoding so a huge payload cannot exhaust Worker memory.
+  if (dataUrl.length > Math.ceil((MAX_UPLOAD_IMAGE_BYTES * 4) / 3) + 512) {
+    throw new ValidationError('Uploaded image is larger than the 10MB limit.', 'PAYLOAD_TOO_LARGE');
+  }
   const match = dataUrl.match(/^data:([^;,]+);base64,(.+)$/);
   if (!match) {
-    throw new Error('Invalid uploaded image payload.');
+    throw new ValidationError('Invalid uploaded image payload.');
   }
 
   const contentType = match[1]?.trim() || 'image/jpeg';
@@ -4113,7 +4742,7 @@ async function fetchDraftImages(env: Env, payload: Record<string, unknown>): Pro
   const count = Number.isFinite(requestedCount) ? Math.min(8, Math.max(1, Math.trunc(requestedCount))) : 8;
 
   if (!topic) {
-    throw new Error('Topic is required to fetch alternate images.');
+    throw new ValidationError('Topic is required to fetch alternate images.');
   }
 
   let candidates: string[];
@@ -4139,10 +4768,10 @@ async function promoteDraftImageUrl(env: Env, payload: Record<string, unknown>):
   const sourceUrl = String(payload.sourceUrl || '').trim();
 
   if (!topicId) {
-    throw new Error('topicId is required to save the selected image.');
+    throw new ValidationError('topicId is required to save the selected image.');
   }
   if (!sourceUrl) {
-    throw new Error('Image URL is required.');
+    throw new ValidationError('Image URL is required.');
   }
 
   const asset = await fetchImageAsset(normalizeDeliveryImageUrl(sourceUrl));
@@ -4157,17 +4786,17 @@ async function uploadDraftImage(env: Env, payload: Record<string, unknown>): Pro
   const dataUrl = String(payload.dataUrl || '').trim();
 
   if (!topicId) {
-    throw new Error('topicId is required to upload an image.');
+    throw new ValidationError('topicId is required to upload an image.');
   }
 
   if (!dataUrl) {
-    throw new Error('Missing uploaded image payload.');
+    throw new ValidationError('Missing uploaded image payload.');
   }
 
   const decoded = decodeDataUrl(dataUrl);
   const contentType = decoded.contentType || fallbackContentType;
   if (!contentType.toLowerCase().startsWith('image/')) {
-    throw new Error('Only image uploads are supported.');
+    throw new ValidationError('Only image uploads are supported.');
   }
 
   const imageUrl = await uploadBytesToGcs(env, gcsObjectPrefixFromTopicId(topicId), 1, decoded.bytes, contentType, fileName);
@@ -4175,7 +4804,12 @@ async function uploadDraftImage(env: Env, payload: Record<string, unknown>): Pro
 }
 
 function sanitizeDownloadFileName(fileName: string, contentType: string): string {
-  const cleaned = fileName.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  // ASCII allowlist only (no quotes, CR/LF, slashes or path dots), capped, so it is safe inside a header.
+  const cleaned = fileName
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 100);
   if (cleaned) {
     return cleaned;
   }
@@ -4188,7 +4822,7 @@ async function downloadDraftImage(payload: Record<string, unknown>): Promise<Res
   const suggestedFileName = String(payload.fileName || '').trim();
 
   if (!rawUrl) {
-    throw new Error('Image URL is required to download an image.');
+    throw new ValidationError('Image URL is required to download an image.');
   }
 
   const asset = await fetchImageAsset(normalizeDeliveryImageUrl(rawUrl));
@@ -4279,10 +4913,6 @@ async function signJwt(
   return `${signingInput}.${base64UrlEncode(signature)}`;
 }
 
-function normalizeOriginForCors(value: string): string {
-  return value.trim().toLowerCase().replace(/\/+$/, '');
-}
-
 function buildCorsHeaders(request: Request, env: Env): Headers {
   const origin = request.headers.get('Origin');
   const allowedOrigins = parseEmailList(env.CORS_ALLOWED_ORIGINS).map(normalizeOriginForCors);
@@ -4327,44 +4957,6 @@ function withCorsHeaders(response: Response, corsHeaders: Headers): Response {
   });
 }
 
-async function encryptSecret(plaintext: string, base64Key: string): Promise<string> {
-  const key = await importAesKey(base64Key, ['encrypt']);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, textEncoder.encode(plaintext));
-
-  const payload = new Uint8Array(iv.byteLength + ciphertext.byteLength);
-  payload.set(iv, 0);
-  payload.set(new Uint8Array(ciphertext), iv.byteLength);
-  return bytesToBase64(payload);
-}
-
-async function decryptSecret(ciphertext: string, base64Key: string, reauthMessage: string): Promise<string> {
-  const key = await importAesKey(base64Key, ['decrypt']);
-  const bytes = base64ToBytes(ciphertext);
-  const iv = bytes.slice(0, 12);
-  const payload = bytes.slice(12);
-
-  if (iv.byteLength !== 12 || payload.byteLength === 0) {
-    throw new Error(reauthMessage);
-  }
-
-  try {
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, payload);
-    return textDecoder.decode(plaintext);
-  } catch {
-    throw new Error(reauthMessage);
-  }
-}
-
-async function importAesKey(base64Key: string, usages: Array<'encrypt' | 'decrypt'>): Promise<CryptoKey> {
-  const keyBytes = base64ToBytes(base64Key);
-  if (keyBytes.byteLength !== 32) {
-    throw new Error('GITHUB_TOKEN_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
-  }
-
-  return crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, usages);
-}
-
 function pemToArrayBuffer(pem: string): ArrayBuffer {
   const normalized = pem
     .replace(/-----BEGIN PRIVATE KEY-----/, '')
@@ -4381,24 +4973,4 @@ function base64UrlEncode(value: string | ArrayBuffer): string {
   return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
 const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();

@@ -1,3 +1,4 @@
+import { resolveScope } from '../../db/scope';
 import type { NewsSnapshotDbRow, NewsSnapshotListItem } from './types';
 
 function parseArticleCount(articlesJson: string): number {
@@ -27,6 +28,8 @@ export async function insertNewsSnapshotAndPrune(
   db: D1Database,
   input: {
     spreadsheetId: string;
+    /** Owner for D1-only tenants (spreadsheetId === ''); ignored for sheet-backed workspaces. */
+    userId?: string;
     topicId: string;
     fetchedAt: string;
     windowStart: string;
@@ -39,16 +42,18 @@ export async function insertNewsSnapshotAndPrune(
   },
 ): Promise<void> {
   const id = crypto.randomUUID();
+  const scope = resolveScope(input.spreadsheetId, input.userId);
   const insert = db
     .prepare(
       `INSERT INTO news_snapshots (
-        id, spreadsheet_id, topic_id, fetched_at, window_start, window_end,
+        id, spreadsheet_id, user_id, topic_id, fetched_at, window_start, window_end,
         custom_query, providers_summary, articles, dedupe_removed
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
-      input.spreadsheetId,
+      scope.spreadsheetId,
+      scope.userId,
       input.topicId,
       input.fetchedAt,
       input.windowStart,
@@ -63,14 +68,14 @@ export async function insertNewsSnapshotAndPrune(
     .prepare(
       `WITH ranked AS (
       SELECT id,
-        ROW_NUMBER() OVER (PARTITION BY spreadsheet_id, topic_id ORDER BY fetched_at DESC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY spreadsheet_id, user_id, topic_id ORDER BY fetched_at DESC) AS rn
       FROM news_snapshots
-      WHERE spreadsheet_id = ?1 AND topic_id = ?2
+      WHERE spreadsheet_id = ?1 AND user_id = ?2 AND topic_id = ?3
     )
     DELETE FROM news_snapshots
-    WHERE id IN (SELECT id FROM ranked WHERE rn > ?3)`,
+    WHERE id IN (SELECT id FROM ranked WHERE rn > ?4)`,
     )
-    .bind(input.spreadsheetId, input.topicId, input.maxPerTopic);
+    .bind(scope.spreadsheetId, scope.userId, input.topicId, input.maxPerTopic);
 
   await db.batch([insert, prune]);
 }
@@ -78,27 +83,28 @@ export async function insertNewsSnapshotAndPrune(
 export async function listNewsResearchHistory(
   db: D1Database,
   spreadsheetId: string,
-  options: { topicId?: string; limit: number },
+  options: { topicId?: string; limit: number; userId?: string },
 ): Promise<NewsSnapshotListItem[]> {
+  const scope = resolveScope(spreadsheetId, options.userId);
   let stmt: D1PreparedStatement;
   if (options.topicId) {
     stmt = db
       .prepare(
         `SELECT * FROM news_snapshots
-         WHERE spreadsheet_id = ?1 AND topic_id = ?2
+         WHERE spreadsheet_id = ?1 AND user_id = ?2 AND topic_id = ?3
          ORDER BY fetched_at DESC
-         LIMIT ?3`,
+         LIMIT ?4`,
       )
-      .bind(spreadsheetId, options.topicId, options.limit);
+      .bind(scope.spreadsheetId, scope.userId, options.topicId, options.limit);
   } else {
     stmt = db
       .prepare(
         `SELECT * FROM news_snapshots
-         WHERE spreadsheet_id = ?1
+         WHERE spreadsheet_id = ?1 AND user_id = ?2
          ORDER BY fetched_at DESC
-         LIMIT ?2`,
+         LIMIT ?3`,
       )
-      .bind(spreadsheetId, options.limit);
+      .bind(scope.spreadsheetId, scope.userId, options.limit);
   }
   const res = await stmt.all<NewsSnapshotDbRow>();
   const rows = (res.results ?? []) as NewsSnapshotDbRow[];
@@ -109,10 +115,12 @@ export async function getNewsResearchSnapshotById(
   db: D1Database,
   spreadsheetId: string,
   id: string,
+  userId = '',
 ): Promise<NewsSnapshotDbRow | null> {
+  const scope = resolveScope(spreadsheetId, userId);
   const row = await db
-    .prepare(`SELECT * FROM news_snapshots WHERE id = ?1 AND spreadsheet_id = ?2 LIMIT 1`)
-    .bind(id, spreadsheetId)
+    .prepare(`SELECT * FROM news_snapshots WHERE id = ?1 AND spreadsheet_id = ?2 AND user_id = ?3 LIMIT 1`)
+    .bind(id, scope.spreadsheetId, scope.userId)
     .first<NewsSnapshotDbRow>();
   return row ?? null;
 }
@@ -131,22 +139,22 @@ export async function pruneOldNewsSnapshots(
   }
 
   const { results = [] } = await db
-    .prepare(`SELECT DISTINCT spreadsheet_id, topic_id FROM news_snapshots`)
-    .all<{ spreadsheet_id: string; topic_id: string }>();
+    .prepare(`SELECT DISTINCT spreadsheet_id, user_id, topic_id FROM news_snapshots`)
+    .all<{ spreadsheet_id: string; user_id: string; topic_id: string }>();
 
   const pruneStmts = results.map((t) =>
     db
       .prepare(
         `WITH ranked AS (
           SELECT id,
-            ROW_NUMBER() OVER (PARTITION BY spreadsheet_id, topic_id ORDER BY fetched_at DESC) AS rn
+            ROW_NUMBER() OVER (PARTITION BY spreadsheet_id, user_id, topic_id ORDER BY fetched_at DESC) AS rn
           FROM news_snapshots
-          WHERE spreadsheet_id = ?1 AND topic_id = ?2
+          WHERE spreadsheet_id = ?1 AND user_id = ?2 AND topic_id = ?3
         )
         DELETE FROM news_snapshots
-        WHERE id IN (SELECT id FROM ranked WHERE rn > ?3)`,
+        WHERE id IN (SELECT id FROM ranked WHERE rn > ?4)`,
       )
-      .bind(t.spreadsheet_id, t.topic_id, maxPerTopic),
+      .bind(t.spreadsheet_id, t.user_id, t.topic_id, maxPerTopic),
   );
 
   for (let i = 0; i < pruneStmts.length; i += 128) {
@@ -159,11 +167,13 @@ export async function deleteNewsSnapshotsByTopicId(
   db: D1Database,
   spreadsheetId: string,
   topicId: string,
+  userId = '',
 ): Promise<void> {
   const id = String(topicId || '').trim();
   if (!id) return;
+  const scope = resolveScope(spreadsheetId, userId);
   await db
-    .prepare(`DELETE FROM news_snapshots WHERE spreadsheet_id = ? AND topic_id = ?`)
-    .bind(spreadsheetId, id)
+    .prepare(`DELETE FROM news_snapshots WHERE spreadsheet_id = ?1 AND user_id = ?2 AND topic_id = ?3`)
+    .bind(scope.spreadsheetId, scope.userId, id)
     .run();
 }

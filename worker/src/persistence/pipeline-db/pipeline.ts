@@ -1,7 +1,8 @@
-import type { SheetRow } from '../../generation/types';
+import type { PostTemplate, SheetRow } from '../../generation/types';
+import { resolveScope } from '../../db/scope';
 import { buildTopicKey, mergePipelineVariantsWithSelection, type BulkCampaignSheetPostInput } from '../drafts';
 import type { SheetsGateway } from '../drafts';
-import { mergeTopicWithPipeline, pipelineFieldsFromGooglePipelineRow, sheetRowToPipelineColumns } from './mappers';
+import { mergeTopicWithPipeline, pipelineDbRowToFields, pipelineFieldsFromGooglePipelineRow, sheetRowToPipelineColumns } from './mappers';
 import type { PipelineStateDbRow } from './types';
 
 /**
@@ -135,6 +136,7 @@ export class PipelineStore {
   constructor(private readonly db: D1Database, private readonly userId: string = '') {}
 
   async ensureWorkspace(spreadsheetId: string): Promise<void> {
+    if (!String(spreadsheetId || '').trim()) return; // D1-only tenant: no workspace row needed
     await this.db
       .prepare(`INSERT OR IGNORE INTO workspaces (spreadsheet_id) VALUES (?)`)
       .bind(spreadsheetId)
@@ -175,7 +177,27 @@ export class PipelineStore {
     return map;
   }
 
+  /**
+   * All rows for the caller. D1-only tenants (no spreadsheet) read straight from D1; sheet-backed
+   * tenants merge Sheets + D1 and fall back to D1 when Google rejects the read (e.g. 403).
+   */
+  async listRows(sheets: SheetsGateway, spreadsheetId: string): Promise<SheetRow[]> {
+    const sid = String(spreadsheetId || '').trim();
+    if (!sid) {
+      return this.getRowsByUserId();
+    }
+    try {
+      return await this.getMergedRows(sheets, sid);
+    } catch (e) {
+      console.error('[pipeline.listRows] Sheets merge failed, falling back to D1:', e);
+      return this.getRowsByUserId();
+    }
+  }
+
   async getMergedRows(sheets: SheetsGateway, spreadsheetId: string): Promise<SheetRow[]> {
+    if (!String(spreadsheetId || '').trim()) {
+      return this.getRowsByUserId();
+    }
     await sheets.ensurePipelineSheets(spreadsheetId);
     await this.ensureWorkspace(spreadsheetId);
 
@@ -243,8 +265,90 @@ export class PipelineStore {
   ): Promise<SheetRow | null> {
     const id = String(topicId || '').trim();
     if (!id) return null;
-    const rows = await this.getMergedRows(sheets, spreadsheetId);
+    const rows = await this.listRows(sheets, spreadsheetId);
     return rows.find((r) => String(r.topicId || '').trim() === id) ?? null;
+  }
+
+  /** Single row straight from D1 (no Sheets involvement). */
+  async getRowByTopicIdFromD1(topicId: string): Promise<SheetRow | null> {
+    const id = String(topicId || '').trim();
+    if (!id) return null;
+    const row = await this.db
+      .prepare(`SELECT * FROM pipeline_state WHERE user_id = ?1 AND topic_id = ?2`)
+      .bind(this.userId, id)
+      .first<PipelineStateDbRow>();
+    return row ? this.dbRowToSheetRow(row) : null;
+  }
+
+  /** True when this user owns a pipeline row with the given topic id. */
+  async rowExistsForUser(topicId: string): Promise<boolean> {
+    const id = String(topicId || '').trim();
+    if (!id) return false;
+    const row = await this.db
+      .prepare(`SELECT 1 AS ok FROM pipeline_state WHERE user_id = ?1 AND topic_id = ?2`)
+      .bind(this.userId, id)
+      .first<{ ok: number }>();
+    return Boolean(row);
+  }
+
+  /**
+   * Atomically move a row to 'Publishing' when its current status is one of `fromStatuses`
+   * (case-insensitive). Returns false when another execution already claimed it / status changed,
+   * which makes scheduled publishing idempotent.
+   */
+  async claimRowForPublish(topicId: string, fromStatuses: string[]): Promise<boolean> {
+    const id = String(topicId || '').trim();
+    const statuses = fromStatuses.map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (!id || statuses.length === 0) return false;
+    const ph = statuses.map((_, i) => `?${i + 3}`).join(',');
+    const res = await this.db
+      .prepare(
+        `UPDATE pipeline_state
+         SET status = 'Publishing', publish_error = '', updated_at = datetime('now')
+         WHERE user_id = ?1 AND topic_id = ?2 AND lower(trim(status)) IN (${ph})`,
+      )
+      .bind(this.userId, id, ...statuses)
+      .run();
+    return Number(res.meta?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Record a failed publish. Without `restoreStatus` the row becomes 'Failed'; with it (republish of an
+   * already-published row) the previous status is kept and only the error text is stored.
+   */
+  async markRowPublishFailed(topicId: string, error: string, restoreStatus?: string): Promise<void> {
+    const id = String(topicId || '').trim();
+    if (!id) return;
+    await this.db
+      .prepare(
+        `UPDATE pipeline_state
+         SET status = ?3, publish_error = ?4, updated_at = datetime('now')
+         WHERE user_id = ?1 AND topic_id = ?2`,
+      )
+      .bind(this.userId, id, restoreStatus || 'Failed', String(error || '').slice(0, 1000))
+      .run();
+  }
+
+  /** Last-resort minimal write used when the full upsert after a successful publish keeps failing. */
+  async forceStatusPublished(topicId: string, publishedAtIso: string): Promise<void> {
+    const id = String(topicId || '').trim();
+    if (!id) return;
+    await this.db
+      .prepare(
+        `UPDATE pipeline_state
+         SET status = 'Published', published_at = ?3, publish_error = '', updated_at = datetime('now')
+         WHERE user_id = ?1 AND topic_id = ?2`,
+      )
+      .bind(this.userId, id, publishedAtIso)
+      .run();
+  }
+
+  private dbRowToSheetRow(row: PipelineStateDbRow): SheetRow {
+    return {
+      rowIndex: 0,
+      sourceSheet: (row.status?.toLowerCase() === 'published' ? 'Post' : 'Draft') as SheetRow['sourceSheet'],
+      ...pipelineDbRowToFields(row),
+    };
   }
 
   async upsertFull(spreadsheetId: string, row: SheetRow): Promise<void> {
@@ -392,15 +496,17 @@ export class PipelineStore {
 
     const topicId = String(row.topicId || '').trim();
     const testGroup = getRandomizedTestGroup(topicId);
+    const scope = resolveScope(spreadsheetId, this.userId);
     await this.db
       .prepare(
         `INSERT OR REPLACE INTO template_assignments (
-          spreadsheet_id, topic_id, generation_run_id,
+          spreadsheet_id, user_id, topic_id, generation_run_id,
           pattern_id, pattern_name, pattern_rationale, test_group
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
       )
       .bind(
-        spreadsheetId,
+        scope.spreadsheetId,
+        scope.userId,
         topicId,
         meta.generationRunId,
         meta.patternId,
@@ -425,12 +531,13 @@ export class PipelineStore {
   } | null> {
     const tid = String(topicId || '').trim();
     if (!tid) return null;
+    const scope = resolveScope(spreadsheetId, this.userId);
     const row = await this.db
       .prepare(
         `SELECT generation_run_id, pattern_id, pattern_name, pattern_rationale, test_group
-         FROM template_assignments WHERE spreadsheet_id = ? AND topic_id = ?`,
+         FROM template_assignments WHERE spreadsheet_id = ?1 AND user_id = ?2 AND topic_id = ?3`,
       )
-      .bind(spreadsheetId, tid)
+      .bind(scope.spreadsheetId, scope.userId, tid)
       .first<{
         generation_run_id: string;
         pattern_id: string;
@@ -461,12 +568,13 @@ export class PipelineStore {
       assignedAt: string;
     }>
   > {
+    const scope = resolveScope(spreadsheetId, this.userId);
     const res = await this.db
       .prepare(
         `SELECT topic_id, generation_run_id, pattern_id, pattern_name, pattern_rationale, test_group, assigned_at
-         FROM template_assignments WHERE spreadsheet_id = ? ORDER BY assigned_at DESC`,
+         FROM template_assignments WHERE spreadsheet_id = ?1 AND user_id = ?2 ORDER BY assigned_at DESC`,
       )
-      .bind(spreadsheetId)
+      .bind(scope.spreadsheetId, scope.userId)
       .all<{
         topic_id: string;
         generation_run_id: string;
@@ -521,11 +629,15 @@ export class PipelineStore {
     emailSubject: string,
     selectedImageUrlsJson = '',
   ): Promise<{ success: true; topicId: string }> {
-    await sheets.ensurePipelineSheets(spreadsheetId);
+    const sid = String(spreadsheetId || '').trim();
     const today = new Date().toISOString().slice(0, 10);
     const topicId = crypto.randomUUID();
 
-    await sheets.appendTopicRows(spreadsheetId, [[sourceRow.topic, today, topicId]]);
+    // Sheets is an optional mirror: only touch it when this tenant connected one.
+    if (sid) {
+      await sheets.ensurePipelineSheets(sid);
+      await sheets.appendTopicRows(sid, [[sourceRow.topic, today, topicId]]);
+    }
 
     const merged = mergePipelineVariantsWithSelection(
       sourceRow.variant1 || '',
@@ -595,8 +707,11 @@ export class PipelineStore {
       throw new Error('At least one post is required.');
     }
 
-    await sheets.ensurePipelineSheets(spreadsheetId);
-    const merged = await this.getMergedRows(sheets, spreadsheetId);
+    const sid = String(spreadsheetId || '').trim();
+    if (sid) {
+      await sheets.ensurePipelineSheets(sid);
+    }
+    const merged = await this.listRows(sheets, sid);
     const existingTopicIds = new Set(merged.map((r) => String(r.topicId || '').trim()).filter(Boolean));
     const existingTopicDate = new Set(merged.map((r) => buildTopicKey(r.topic, r.date)));
 
@@ -622,8 +737,10 @@ export class PipelineStore {
       throw new Error(`Import conflicts: ${sample}${more}.`);
     }
 
-    const topicsValues = posts.map((p) => [p.topic, p.date, p.topicId]);
-    await sheets.appendTopicRows(spreadsheetId, topicsValues);
+    if (sid) {
+      const topicsValues = posts.map((p) => [p.topic, p.date, p.topicId]);
+      await sheets.appendTopicRows(sid, topicsValues);
+    }
 
     await this.ensureWorkspace(spreadsheetId);
     const stmts: D1PreparedStatement[] = [];
@@ -691,42 +808,7 @@ export class PipelineStore {
       .prepare(`SELECT * FROM pipeline_state WHERE user_id = ?1 ORDER BY date ASC, topic ASC`)
       .bind(uid)
       .all<PipelineStateDbRow>();
-    return (results ?? []).map((row) => ({
-      rowIndex: 0,
-      sourceSheet: (row.status?.toLowerCase() === 'published' ? 'Post' : 'Draft') as SheetRow['sourceSheet'],
-      topicId: row.topic_id,
-      topic: row.topic,
-      date: row.date,
-      status: row.status || 'Pending',
-      variant1: row.variant1 ?? '',
-      variant2: row.variant2 ?? '',
-      variant3: row.variant3 ?? '',
-      variant4: row.variant4 ?? '',
-      imageLink1: row.image_link1 ?? '',
-      imageLink2: row.image_link2 ?? '',
-      imageLink3: row.image_link3 ?? '',
-      imageLink4: row.image_link4 ?? '',
-      selectedText: row.selected_text ?? '',
-      selectedImageId: row.selected_image_id ?? '',
-      selectedImageUrlsJson: row.selected_image_urls_json ?? '',
-      postTime: row.post_time ?? '',
-      emailTo: row.email_to ?? '',
-      emailCc: row.email_cc ?? '',
-      emailBcc: row.email_bcc ?? '',
-      emailSubject: row.email_subject ?? '',
-      topicGenerationRules: row.topic_generation_rules ?? '',
-      generationTemplateId: row.generation_template_id ?? '',
-      publishedAt: row.published_at ?? undefined,
-      topicDeliveryChannel: row.topic_delivery_channel ?? '',
-      topicGenerationModel: row.topic_generation_model ?? '',
-      contentReviewFingerprint: row.content_review_fingerprint ?? '',
-      contentReviewAt: row.content_review_at ?? undefined,
-      contentReviewJson: row.content_review_json ?? '',
-      generationRunId: row.generation_run_id ?? '',
-      patternId: row.pattern_id ?? '',
-      patternName: row.pattern_name ?? '',
-      patternRationale: row.pattern_rationale ?? '',
-    }));
+    return (results ?? []).map((row) => this.dbRowToSheetRow(row));
   }
 
   async addTopicToD1(topic: string, date: string, topicId: string, spreadsheetIdForRow = ''): Promise<SheetRow> {
@@ -761,5 +843,60 @@ export class PipelineStore {
       topicGenerationRules: '', generationTemplateId: '',
       topicDeliveryChannel: '', topicGenerationModel: '',
     };
+  }
+
+  // ---- D1 post templates (tenants without a connected sheet) -----------------------------------
+
+  async listPostTemplatesD1(): Promise<PostTemplate[]> {
+    const { results } = await this.db
+      .prepare(`SELECT id, name, rules FROM post_templates WHERE user_id = ?1 ORDER BY created_at ASC, name ASC`)
+      .bind(this.userId)
+      .all<{ id: string; name: string; rules: string }>();
+    return (results ?? []).map((r) => ({ id: r.id, name: r.name, rules: r.rules ?? '' }));
+  }
+
+  async getPostTemplateRulesByIdD1(templateId: string): Promise<string | null> {
+    const id = String(templateId || '').trim();
+    if (!id) return null;
+    const row = await this.db
+      .prepare(`SELECT rules FROM post_templates WHERE user_id = ?1 AND id = ?2`)
+      .bind(this.userId, id)
+      .first<{ rules: string }>();
+    return row ? String(row.rules ?? '') : null;
+  }
+
+  async createPostTemplateD1(name: string, rules: string): Promise<PostTemplate> {
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName) {
+      throw new Error('Template name is required.');
+    }
+    const id = crypto.randomUUID();
+    await this.db
+      .prepare(`INSERT INTO post_templates (user_id, id, name, rules) VALUES (?1, ?2, ?3, ?4)`)
+      .bind(this.userId, id, trimmedName, String(rules || ''))
+      .run();
+    return { id, name: trimmedName, rules: String(rules || '') };
+  }
+
+  async updatePostTemplateD1(templateId: string, name: string, rules: string): Promise<PostTemplate> {
+    const id = String(templateId || '').trim();
+    const trimmedName = String(name || '').trim();
+    if (!id) throw new Error('Template id is required.');
+    if (!trimmedName) throw new Error('Template name is required.');
+    const res = await this.db
+      .prepare(`UPDATE post_templates SET name = ?3, rules = ?4, updated_at = datetime('now') WHERE user_id = ?1 AND id = ?2`)
+      .bind(this.userId, id, trimmedName, String(rules || ''))
+      .run();
+    if (Number(res.meta?.changes ?? 0) === 0) {
+      throw new Error('Template not found.');
+    }
+    return { id, name: trimmedName, rules: String(rules || '') };
+  }
+
+  async deletePostTemplateD1(templateId: string): Promise<{ success: true }> {
+    const id = String(templateId || '').trim();
+    if (!id) throw new Error('Template id is required.');
+    await this.db.prepare(`DELETE FROM post_templates WHERE user_id = ?1 AND id = ?2`).bind(this.userId, id).run();
+    return { success: true };
   }
 }

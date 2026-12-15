@@ -1,41 +1,64 @@
 import type { ChannelFormattedOutput, TypographySignal } from '../_shared/types';
 import type { TextVariant } from '../../types';
-
-// ---------------------------------------------------------------------------
-// Channel Limits
-// ---------------------------------------------------------------------------
-
-const CHANNEL_LIMITS: Record<string, number> = {
-  linkedin: 3000,
-  instagram: 2200,
-  email: 10000,
-  whatsapp: 1000,
-  telegram: 4096,
-};
-
-const CHANNEL_HASHTAG_COUNTS: Record<string, number> = {
-  linkedin: 5,
-  instagram: 15,
-  email: 0,
-  whatsapp: 0,
-  telegram: 3,
-};
+import { getChannelLimit } from '../_shared/channelLimits';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function extractHashtags(text: string, maxCount: number): { cleaned: string; hashtags: string[] } {
-  if (maxCount === 0) {
-    // Strip all hashtags from text
-    const cleaned = text.replace(/#\w+/g, '').replace(/\s{2,}/g, ' ').trim();
-    return { cleaned, hashtags: [] };
+/** A hashtag starts at a word boundary and needs a letter/digit/underscore after '#', so "C#" and "F# " are never tags. */
+const HASHTAG_RE = /(?<!\w)#[\p{L}\d_]+/gu;
+const HASHTAG_TOKEN_RE = /^#[\p{L}\d_]+$/u;
+const TRAILING_HASHTAGS_RE = /(?:[ \t]+#[\p{L}\d_]+)+[ \t]*$/u;
+
+/**
+ * Whitespace hygiene that never touches line structure:
+ * collapses runs of spaces/tabs (not newlines), trims line ends, limits blank lines to one.
+ */
+function tidyWhitespace(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/(\S)[ \t]{2,}/g, '$1 ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** Remove only the hashtags that sit at the very end of the post (hashtag-only lines or a trailing run on the last line). */
+function popTrailingHashtags(text: string): { body: string; tags: string[] } {
+  const lines = text.replace(/\s+$/, '').split('\n');
+  const tags: string[] = [];
+
+  while (lines.length > 0) {
+    const last = lines[lines.length - 1];
+    const trimmed = last.trim();
+    if (!trimmed) {
+      lines.pop();
+      continue;
+    }
+    const tokens = trimmed.split(/\s+/);
+    if (tokens.every((t) => HASHTAG_TOKEN_RE.test(t))) {
+      tags.unshift(...tokens);
+      lines.pop();
+      continue;
+    }
+    const m = last.match(TRAILING_HASHTAGS_RE);
+    if (m && m.index !== undefined && m.index > 0) {
+      tags.unshift(...m[0].trim().split(/\s+/));
+      lines[lines.length - 1] = last.slice(0, m.index);
+    }
+    break;
   }
 
-  const matches = text.match(/#\w+/g) ?? [];
+  return { body: lines.join('\n'), tags };
+}
+
+function extractHashtags(text: string, maxCount: number): { cleaned: string; hashtags: string[] } {
+  const { body, tags } = popTrailingHashtags(text);
+
   const unique: string[] = [];
   const seen = new Set<string>();
-  for (const tag of matches) {
+  for (const tag of tags) {
     const lower = tag.toLowerCase();
     if (!seen.has(lower)) {
       seen.add(lower);
@@ -43,30 +66,40 @@ function extractHashtags(text: string, maxCount: number): { cleaned: string; has
     }
   }
 
-  const hashtags = unique.slice(0, maxCount);
-  // Remove all hashtags from body text; they will be reappended separately
-  const cleaned = text.replace(/#\w+/g, '').replace(/\s{2,}/g, ' ').trim();
-  return { cleaned, hashtags };
-}
-
-function applyTypography(text: string, typography: TypographySignal): string {
-  let result = text;
-
-  // Apply line break strategy
-  if (typography.lineBreakStrategy === 'aggressive') {
-    // Break after every sentence
-    result = result.replace(/([.!?])\s+/g, '$1\n\n');
-  } else if (typography.lineBreakStrategy === 'moderate') {
-    // Ensure paragraph breaks after double line breaks are preserved
-    result = result.replace(/([.!?])\s{2,}/g, '$1\n\n');
+  if (maxCount === 0) {
+    // Channel has no hashtags: drop the trailing block and turn leftover in-sentence hashtags back into plain words.
+    return { cleaned: tidyWhitespace(body.replace(HASHTAG_RE, (m) => m.slice(1))), hashtags: [] };
   }
 
-  // Enforce max line length by inserting line breaks at word boundaries
+  return { cleaned: tidyWhitespace(body), hashtags: unique.slice(0, maxCount) };
+}
+
+/** Sentence-ending punctuation that is really an abbreviation ("e.g.", "vs.", "U.S.") must not trigger a paragraph break. */
+const ABBREVIATION_RE = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|mr|mrs|ms|dr|prof|inc|ltd|u\.s|u\.k|a\.m|p\.m|approx)\.$/iu;
+
+function applyTypography(text: string, typography: TypographySignal): string {
+  let result = text.replace(/\r\n?/g, '\n');
+
+  // Apply line break strategy. Existing newlines (paragraph breaks) are always preserved.
+  if (typography.lineBreakStrategy === 'aggressive') {
+    // Break after every sentence, but only when the next sentence starts on the same line.
+    result = result.replace(/([.!?])[ \t]+(?=[\p{Lu}\d"'\u201C(\[])/gu, (match, punct: string, offset: number) => {
+      const before = result.slice(0, offset + 1);
+      if (punct === '.' && ABBREVIATION_RE.test(before)) return match;
+      return `${punct}\n\n`;
+    });
+  } else if (typography.lineBreakStrategy === 'moderate') {
+    // A double space after a sentence marks an intended paragraph break.
+    result = result.replace(/([.!?])[ \t]{2,}(?=\S)/g, '$1\n\n');
+  }
+
+  // Enforce max line length by inserting line breaks at word boundaries (URLs are never split).
   if (typography.maxLineLength > 0) {
     const lines = result.split('\n');
     const wrapped = lines.map((line) => {
-      if (line.length <= typography.maxLineLength) return line;
-      const words = line.split(' ');
+      if (line.length <= typography.maxLineLength || /https?:\/\//.test(line)) return line;
+      const indent = line.match(/^[ \t]*/)?.[0] ?? '';
+      const words = line.trim().split(/[ \t]+/);
       const wrappedLines: string[] = [];
       let current = '';
       for (const word of words) {
@@ -78,21 +111,20 @@ function applyTypography(text: string, typography: TypographySignal): string {
         }
       }
       if (current) wrappedLines.push(current);
-      return wrappedLines.join('\n');
+      return wrappedLines.map((l) => indent + l).join('\n');
     });
     result = wrapped.join('\n');
   }
 
-  // Apply emoji usage: if 'none', strip all emojis
+  // Apply emoji usage: if 'none', strip all emojis (never touches newlines)
   if (typography.emojiUsage === 'none') {
-    // Remove emoji characters via Unicode range
     result = result.replace(
-      /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu,
+      /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{2B55}\u{FE0F}\u{200D}]/gu,
       '',
-    ).replace(/\s{2,}/g, ' ').trim();
+    );
   }
 
-  return result;
+  return tidyWhitespace(result);
 }
 
 function buildPlatformNotes(channel: string, truncated: boolean, hashtagCount: number): string[] {
@@ -100,7 +132,7 @@ function buildPlatformNotes(channel: string, truncated: boolean, hashtagCount: n
   const normalized = channel.toLowerCase();
 
   if (truncated) {
-    notes.push(`Content was truncated to fit ${CHANNEL_LIMITS[normalized] ?? 'channel'} character limit.`);
+    notes.push(`Content was truncated to fit the ${getChannelLimit(normalized).hard} character limit.`);
   }
 
   if (normalized === 'linkedin') {
@@ -128,44 +160,39 @@ function buildPlatformNotes(channel: string, truncated: boolean, hashtagCount: n
 // ---------------------------------------------------------------------------
 
 export function formatForChannel(
-  variant: TextVariant,
+  variant: Pick<TextVariant, 'text'> & Partial<TextVariant>,
   typography: TypographySignal,
   channel: string,
 ): ChannelFormattedOutput {
   const normalized = channel.toLowerCase();
-  const limit = CHANNEL_LIMITS[normalized] ?? 3000;
-  const maxHashtags = CHANNEL_HASHTAG_COUNTS[normalized] ?? 0;
+  const { hard: limit, maxHashtags } = getChannelLimit(normalized);
 
-  // Step 1: Apply typography directives
-  let text = applyTypography(variant.text, typography);
+  // Step 1: Apply typography directives (line breaks, wrapping, emoji policy)
+  const typed = applyTypography(variant.text ?? '', typography);
 
-  // Step 2: Extract and separate hashtags
-  const { cleaned, hashtags } = extractHashtags(text, maxHashtags);
-  text = cleaned;
+  // Step 2: Split off trailing hashtags (mid-sentence hashtags stay as words)
+  const { cleaned, hashtags } = extractHashtags(typed, maxHashtags);
 
-  // Step 3: Reappend hashtags at the end (if any)
-  let formattedText = text;
-  if (hashtags.length > 0) {
-    formattedText = `${text}\n\n${hashtags.join(' ')}`;
-  }
-
-  // Step 4: Truncate if needed
+  // Step 3: Reappend hashtags at the end (if any) and enforce the hard limit, keeping the hashtag block intact
+  const tagBlock = hashtags.length > 0 ? `\n\n${hashtags.join(' ')}` : '';
+  let body = cleaned;
   let truncationApplied = false;
-  if (formattedText.length > limit) {
-    // Truncate at the last word boundary before the limit
-    const truncated = formattedText.slice(0, limit - 1);
-    const lastSpace = truncated.lastIndexOf(' ');
-    formattedText = lastSpace > 0 ? truncated.slice(0, lastSpace) : truncated;
+
+  if (body.length + tagBlock.length > limit) {
     truncationApplied = true;
+    const room = Math.max(limit - tagBlock.length - 1, 0);
+    const slice = body.slice(0, room);
+    const lastBreak = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf('\n'));
+    body = (lastBreak > room * 0.5 ? slice.slice(0, lastBreak) : slice).trimEnd() + '\u2026';
   }
 
-  const characterCount = formattedText.length;
+  const formattedText = `${body}${tagBlock}`;
   const platformNotes = buildPlatformNotes(normalized, truncationApplied, hashtags.length);
 
   return {
     formattedText,
     hashtags,
-    characterCount,
+    characterCount: formattedText.length,
     truncationApplied,
     platformNotes,
   };

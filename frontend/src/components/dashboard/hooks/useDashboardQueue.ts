@@ -1,6 +1,11 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type DraftPreviewSelection, type SheetRow } from '../../../services/sheets';
-import type { NewsResearchSearchPayload, NewsResearchSearchResult, GenWorkerGenerateRequest } from '../../../services/backendApi';
+import type {
+  NewsResearchSearchPayload,
+  NewsResearchSearchResult,
+  GenWorkerGenerateRequest,
+  GenWorkerGenerateResponse,
+} from '../../../services/backendApi';
 import {
   type ContentReviewReport,
   type ContentPattern,
@@ -8,10 +13,23 @@ import {
   type QuickChangePreviewResult,
   type VariantsPreviewResponse,
 } from '../../../services/backendApi';
-import { type AppSession, type BackendApi, isAuthErrorMessage } from '../../../services/backendApi';
+import {
+  type AppSession,
+  type BackendApi,
+  isReauthRequiredError,
+  isUnauthorizedError,
+} from '../../../services/backendApi';
 import type { LlmRef } from '../../../services/configService';
 import { type DeliverySummary } from '../types';
-import { FEATURE_CONTENT_FLOW } from '../../../generated/features';
+import { FEATURE_CONTENT_FLOW, FEATURE_CONTENT_REVIEW } from '../../../generated/features';
+import { toastInfo, toastSuccess } from '../../../lib/toast';
+import {
+  buildGenerationMeta,
+  patchGenerationMeta,
+  readGenerationMeta,
+  usableImageCandidates,
+  writeGenerationMeta,
+} from '../../../lib/generationMeta';
 
 import { type ChannelId, getChannelOption, getChannelLabel } from '../../../integrations/channels';
 import { effectiveChannel, effectiveLlmRef } from '@/lib/topicEffectivePrefs';
@@ -49,6 +67,7 @@ export function useDashboardQueue({
   onAfterApprove,
   /** Called after a draft GitHub dispatch succeeds and the queue refresh finishes — e.g. to hint “refresh again” in the header. */
   onDraftWorkflowStarted,
+  onReauthRequired,
 }: {
   idToken: string;
   api: BackendApi;
@@ -70,6 +89,8 @@ export function useDashboardQueue({
   onLeaveTopicRoute?: () => void;
   onAfterApprove?: () => void;
   onDraftWorkflowStarted?: () => void;
+  /** Called when the user accepts the "Reconnect <provider>" call to action (navigate to /connections). */
+  onReauthRequired?: (provider: string) => void;
 }) {
   const [rows, setRows] = useState<SheetRow[]>([]);
   /** Start true when a sheet is configured so first paint does not run “loaded” logic before loadData runs. */
@@ -108,15 +129,35 @@ export function useDashboardQueue({
     });
   }, [rows]);
 
+  // Keep the (usually inline) navigation callback out of handleFailure's deps: it feeds loadData's effect.
+  const onReauthRequiredRef = useRef(onReauthRequired);
+  useEffect(() => {
+    onReauthRequiredRef.current = onReauthRequired;
+  }, [onReauthRequired]);
+
   const handleFailure = useCallback((error: unknown, fallbackMessage: string) => {
     const message = error instanceof Error ? error.message : fallbackMessage;
     console.error(error);
-    if (isAuthErrorMessage(message)) {
+    // 401: the Google session is gone -> clear the token and send the user back to sign-in.
+    if (isUnauthorizedError(error)) {
       onAuthExpired();
       return;
     }
-    void showAlert({ title: 'Notice', description: message || fallbackMessage });
-  }, [onAuthExpired, showAlert]);
+    // 409 REAUTH_REQUIRED: a provider token expired -> offer a direct "Reconnect <provider>" CTA.
+    if (isReauthRequiredError(error)) {
+      const provider = /reconnect\s+(\w+)/i.exec(message)?.[1] ?? 'your account';
+      void showConfirm({
+        title: 'Reconnection required',
+        description: `${message || `Your ${provider} connection expired.`} Reconnect it on the Connections page, then try again.`,
+        confirmLabel: `Reconnect ${provider}`,
+        cancelLabel: 'Not now',
+      }).then((accepted) => {
+        if (accepted) onReauthRequiredRef.current?.(provider.toLowerCase());
+      });
+      return;
+    }
+    void showAlert({ title: 'Something went wrong', description: message || fallbackMessage });
+  }, [onAuthExpired, showAlert, showConfirm]);
 
   const {
     pendingScheduledPublish,
@@ -129,14 +170,15 @@ export function useDashboardQueue({
     api,
     onError: useCallback(
       (message: string) => {
-        void showAlert({ title: 'Notice', description: message });
+        void showAlert({ title: 'Something went wrong', description: message });
       },
       [showAlert],
     ),
   });
 
+  // Topics live in D1 (a Google Sheet is optional), so rows are always loaded when authenticated.
   const loadData = useCallback(async (quiet = false) => {
-    if (!session.config.spreadsheetId) {
+    if (!idToken) {
       setRows([]);
       setLoading(false);
       return;
@@ -147,18 +189,25 @@ export function useDashboardQueue({
       setRows([...data].reverse());
     } catch (error) {
       if (!quiet) {
-        handleFailure(error, 'Failed to load data. Verify the backend deployment and spreadsheet configuration.');
-      } else if (error instanceof Error && isAuthErrorMessage(error.message)) {
+        handleFailure(error, 'Failed to load topics. Verify the backend deployment and try again.');
+      } else if (isUnauthorizedError(error)) {
         onAuthExpired();
       }
     } finally {
       setLoading(false);
     }
-  }, [api, idToken, session.config.spreadsheetId, handleFailure, onAuthExpired]);
+  }, [api, idToken, handleFailure, onAuthExpired]);
 
   useEffect(() => {
     void loadData(false);
-  }, [idToken, session.config.spreadsheetId, loadData]);
+  }, [idToken, loadData]);
+
+  // Other pages (e.g. Connections -> "Sync from Google Sheets") ask for a quiet queue refresh.
+  useEffect(() => {
+    const onRefresh = () => void loadData(true);
+    window.addEventListener('lip:refresh-topics', onRefresh);
+    return () => window.removeEventListener('lip:refresh-topics', onRefresh);
+  }, [loadData]);
 
   const handleAddTopic = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,10 +254,10 @@ export function useDashboardQueue({
           urlsJson,
         );
         await loadData(true);
-        void showAlert({
-          title: 'Draft saved',
-          description: `A new drafted copy of "${row.topic}" was added. The original published post is unchanged — open it from the queue to edit further or publish.`,
-        });
+        toastSuccess(
+          'Draft saved',
+          `A new drafted copy of "${row.topic}" was added. The original published post is unchanged.`,
+        );
         onAfterApprove?.();
         return;
       }
@@ -244,7 +293,7 @@ export function useDashboardQueue({
 
   const dispatchGithubAction = async (
     rowForModel: SheetRow,
-    action: 'draft' | 'publish' | 'refine',
+    action: 'draft' | 'publish',
     eventType: 'trigger-draft' | 'trigger-publish',
     payload: Record<string, unknown>,
     successMessage: string,
@@ -265,12 +314,13 @@ export function useDashboardQueue({
         google_model: effectiveLlmRef(rowForModel, workspaceLlm).model,
         ...payload,
       });
-      void showAlert({ title: 'Success', description: successMessage });
+      toastSuccess('Request sent', successMessage);
       return true;
     } catch (error) {
       setActionLoading(null);
       handleFailure(error, 'Failed to trigger the GitHub Action.');
-      throw error;
+      // Not rethrown: callers fire this from click handlers, and the failure is already surfaced in a dialog.
+      return false;
     }
   };
 
@@ -315,55 +365,171 @@ export function useDashboardQueue({
     }
   };
 
-  const draftWithGenerationWorker = async (row: SheetRow, request: GenWorkerGenerateRequest): Promise<void> => {
+  /** Human-friendly pattern label: catalog name when known, otherwise the prettified id. */
+  const resolvePatternName = (patternId: string | undefined): string | undefined => {
+    const id = patternId?.trim();
+    if (!id) return undefined;
+    const known = postTemplates.find((p) => p.id === id)?.name;
+    if (known) return known;
+    return id.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+
+  const buildWorkerRequest = (
+    row: SheetRow,
+    request: GenWorkerGenerateRequest,
+    skipImages: boolean,
+  ): GenWorkerGenerateRequest => ({
+    ...request,
+    llm: effectiveLlmRef(row, workspaceLlm),
+    newsResearchConfig: session.config.newsResearch,
+    composableAssets: {
+      brandContext: session.config.brandContext || '',
+      globalRules: session.config.generationRules || '',
+      fewShotExamples: '',
+      reviewChecklist: [],
+      authorProfile: session.config.authorProfile || '',
+    },
+    ...(!request.imageGen && session.config.imageGen
+      ? { imageGen: { provider: session.config.imageGen.provider, model: session.config.imageGen.model } }
+      : {}),
+    skipImages,
+  });
+
+  /**
+   * Text-first generation. Defaults to the fast text-only path (`skipImages: true`); the dedicated
+   * "Generate images" action ({@link generateImagesForRow}) is the only caller that asks for images.
+   *
+   * Documented exception: unlike Quick Change / 4-Variants previews (which are "unsaved previews" until the
+   * user presses Save), a generation-worker draft is auto-saved to the row so the topic opens ready to review.
+   *
+   * Resolves true on success and false on failure (failure is already shown in a dialog; never rethrows).
+   */
+  const draftWithGenerationWorker = async (row: SheetRow, request: GenWorkerGenerateRequest): Promise<boolean> => {
     try {
-      const fullRequest: GenWorkerGenerateRequest = {
-        ...request,
-        llm: effectiveLlmRef(row, workspaceLlm),
-        newsResearchConfig: session.config.newsResearch,
-        composableAssets: {
-          brandContext: session.config.brandContext || '',
-          globalRules: session.config.generationRules || '',
-          fewShotExamples: '',
-          reviewChecklist: [],
-          authorProfile: session.config.authorProfile || '',
-        },
-        skipImages: true,
-      };
-      const result = await api.callGenerationWorker(idToken, session.config.spreadsheetId, fullRequest);
-      
-      if (!result.variants) {
+      const fullRequest = buildWorkerRequest(row, request, request.skipImages ?? true);
+      const result: GenWorkerGenerateResponse = await api.callGenerationWorker(
+        idToken,
+        session.config.spreadsheetId,
+        fullRequest,
+      );
+
+      if (!result || !Array.isArray(result.variants) || result.variants.length === 0) {
         throw new Error('Generation worker returned an invalid response (missing variants).');
       }
 
-      const variantTexts = result.variants.map((v) => v.text);
+      // The sheet/D1 row only has four variant slots.
+      const limited: GenWorkerGenerateResponse = { ...result, variants: result.variants.slice(0, 4) };
+      const variantTexts = limited.variants.map((v) => String(v?.text ?? ''));
       const updated = await api.saveDraftVariants(idToken, row, variantTexts);
       setRows((prev) => prev.map((r) => (isSameTopicId(r, updated) ? updated : r)));
-      void showAlert({
-        title: 'Draft generated',
-        description: `Generated ${variantTexts.length} variant${variantTexts.length !== 1 ? 's' : ''} for "${row.topic}". Open the topic to review and select one.`,
-      });
+
+      // Persist what has no column yet (review verdicts, pattern, image candidates, warnings) so the
+      // variant cards can render it after navigation / reload.
+      writeGenerationMeta(buildGenerationMeta(row.topicId, limited, resolvePatternName(limited.primaryPatternId)));
+
+      const patternName = resolvePatternName(limited.primaryPatternId);
+      toastSuccess(
+        'Draft generated',
+        `${variantTexts.length} variant${variantTexts.length !== 1 ? 's' : ''} for "${row.topic}"${patternName ? ` using the ${patternName} pattern` : ''}. Open the topic to review and select one.`,
+      );
+      const warnings = (limited.warnings ?? []).filter((w) => typeof w === 'string' && w.trim());
+      if (warnings.length > 0) {
+        toastInfo('Generation notice', warnings.join(' '));
+      }
+      return true;
     } catch (error) {
       handleFailure(error, 'Failed to generate draft via generation worker.');
-      throw error;
+      return false;
     }
   };
 
-  const handleGenerateQuickChange = async (request: GenerationRequest): Promise<QuickChangePreviewResult> => {
+  const [imageGenTopicId, setImageGenTopicId] = useState<string | null>(null);
+
+  /**
+   * Dedicated "Generate images" action: runs the generation worker with images enabled and stores the
+   * usable image candidates (those with a url) next to the topic's existing variants. Variant text is not touched.
+   */
+  const generateImagesForRow = async (row: SheetRow): Promise<boolean> => {
+    if (imageGenTopicId) return false;
+    setImageGenTopicId(row.topicId);
+    try {
+      const result = await api.callGenerationWorker(
+        idToken,
+        session.config.spreadsheetId,
+        buildWorkerRequest(
+          row,
+          { topicId: row.topicId, topic: row.topic, channel: effectiveChannel(row, selectedChannel) },
+          false,
+        ),
+      );
+
+      const seen = new Set<string>();
+      const candidates = [
+        ...usableImageCandidates(result?.imageCandidates),
+        ...(Array.isArray(result?.perVariantImageCandidates) ? result.perVariantImageCandidates : []).flatMap((p) =>
+          usableImageCandidates(p?.candidates),
+        ),
+      ].filter((c) => {
+        const k = c.url as string;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+      const images = candidates.map((c) => ({
+        id: c.id,
+        url: c.url as string,
+        visualBrief: c.visualBrief,
+        score: c.score,
+      }));
+
+      const existing = readGenerationMeta(row.topicId);
+      const slots = [row.variant1, row.variant2, row.variant3, row.variant4];
+      const variants = slots.flatMap((text, slot) => {
+        const t = (text ?? '').trim();
+        if (!t) return [];
+        const prev = existing?.variants.find((v) => v.slot === slot && v.text === t);
+        return [{ slot, text: t, review: prev?.review, images }];
+      });
+      const warnings = Array.from(new Set([...(existing?.warnings ?? []), ...(result?.warnings ?? [])]));
+      patchGenerationMeta(row.topicId, { variants, warnings, savedAt: Date.now() });
+
+      if (images.length === 0) {
+        toastInfo(
+          'No images generated',
+          (result?.warnings ?? [])[0] ?? 'No image provider returned images. Configure one in Settings.',
+        );
+      } else {
+        toastSuccess('Images ready', `${images.length} image candidate${images.length !== 1 ? 's' : ''} for "${row.topic}".`);
+      }
+      return true;
+    } catch (error) {
+      handleFailure(error, 'Failed to generate images.');
+      return false;
+    } finally {
+      setImageGenTopicId(null);
+    }
+  };
+
+  /**
+   * Quick Change preview. Returns null (never throws) when the request failed: the failure is already shown
+   * in a dialog and review-flow callers treat a null preview as "nothing to show".
+   * The result is an unsaved preview until the user presses Save on it.
+   */
+  const handleGenerateQuickChange = async (request: GenerationRequest): Promise<QuickChangePreviewResult | null> => {
     try {
       return await api.generateQuickChange(idToken, request);
     } catch (error) {
       handleFailure(error, 'Failed to generate the quick-change preview.');
-      throw error;
+      return null;
     }
   };
 
-  const handleGenerateVariantsPreview = async (request: GenerationRequest): Promise<VariantsPreviewResponse> => {
+  const handleGenerateVariantsPreview = async (request: GenerationRequest): Promise<VariantsPreviewResponse | null> => {
     try {
       return await api.generateVariantsPreview(idToken, request);
     } catch (error) {
       handleFailure(error, 'Failed to generate preview variants.');
-      throw error;
+      return null;
     }
   };
 
@@ -372,7 +538,7 @@ export function useDashboardQueue({
     editorText: string,
     selectedImageUrls: string[],
     deliveryChannel: ChannelId,
-  ): Promise<ContentReviewReport> => {
+  ): Promise<ContentReviewReport | null> => {
     try {
       return await api.runContentReview(idToken, {
         row,
@@ -381,9 +547,21 @@ export function useDashboardQueue({
         deliveryChannel,
       });
     } catch (error) {
-      handleFailure(error, 'Content review failed. Check that Gemini is configured and try again.');
-      throw error;
+      handleFailure(error, 'Content review failed. Check that your language model is configured and try again.');
+      return null;
     }
+  };
+
+  /** Optional, non-blocking review of a generated variant; the verdict is stored with the generation metadata. */
+  const runGeneratedContentReview = async (row: SheetRow, text: string): Promise<boolean> => {
+    if (!FEATURE_CONTENT_REVIEW || !text.trim()) return false;
+    const report = await handleRunContentReview(row, text, [], effectiveChannel(row, selectedChannel));
+    if (!report) return false;
+    patchGenerationMeta(row.topicId, { contentReviewJson: JSON.stringify(report) });
+    if (report.overallVerdict !== 'pass') {
+      toastInfo('Content review', report.textResult?.summary || `Verdict: ${report.overallVerdict}. Review before publishing.`);
+    }
+    return true;
   };
 
   const handleSearchNewsResearch = async (row: SheetRow, payload: NewsResearchSearchPayload): Promise<NewsResearchSearchResult> => {
@@ -451,13 +629,13 @@ export function useDashboardQueue({
   // E8: Load patterns once so queue items can display pattern names.
   const [postTemplates, setPostTemplates] = useState<ContentPattern[]>([]);
   useEffect(() => {
-    if (!FEATURE_CONTENT_FLOW || !session.config.spreadsheetId) return;
+    if (!FEATURE_CONTENT_FLOW) return;
     let cancelled = false;
     void api.listPostTemplates(idToken)
       .then((list) => { if (!cancelled) setPostTemplates(list as ContentPattern[]); })
       .catch(() => { /* non-critical */ });
     return () => { cancelled = true; };
-  }, [api, idToken, session.config.spreadsheetId]);
+  }, [api, idToken]);
 
   /** Returns the pattern name for a generationTemplateId, or null when not found. */
   const getPatternName = useCallback(
@@ -628,13 +806,18 @@ export function useDashboardQueue({
                 : 'LinkedIn audience',
         });
         await loadData(true);
-        void showAlert({ title: 'Success', description: rowChannelOption.requiresRecipient ? `Sent "${row.topic}" to ${selectedRecipientLabel || resolvedRecipientId} on ${getChannelLabel(rowChannel)} as a ${result.mediaMode} post.` : `Published "${row.topic}" to ${getChannelLabel(rowChannel)} as a ${result.mediaMode} post.` });
+        toastSuccess(
+          'Published',
+          rowChannelOption.requiresRecipient
+            ? `Sent "${row.topic}" to ${selectedRecipientLabel || resolvedRecipientId} on ${getChannelLabel(rowChannel)} as a ${result.mediaMode} post.`
+            : `Published "${row.topic}" to ${getChannelLabel(rowChannel)} as a ${result.mediaMode} post.`,
+        );
       } else {
         applyQueuedPublishResult(result, row);
-        void showAlert({
-          title: 'Scheduled',
-          description: `Publishing for "${row.topic}" is queued for ${getChannelLabel(rowChannel)} at ${result.scheduledTime || row.postTime}. You can cancel from the delivery panel until then.`,
-        });
+        toastSuccess(
+          'Scheduled',
+          `Publishing for "${row.topic}" is queued for ${getChannelLabel(rowChannel)} at ${result.scheduledTime || row.postTime}. You can cancel from the delivery panel until then.`,
+        );
       }
     } catch (error) {
       handleFailure(error, `Failed to send the approved message to ${getChannelLabel(rowChannel)}.`);
@@ -772,18 +955,18 @@ export function useDashboardQueue({
                 : 'LinkedIn audience',
         });
         await loadData(true);
-        void showAlert({
-          title: 'Success',
-          description: mergedChannelOption.requiresRecipient
+        toastSuccess(
+          'Published',
+          mergedChannelOption.requiresRecipient
             ? `Sent "${mergedRow.topic}" to ${selectedRecipientLabel || resolvedRecipientId} on ${getChannelLabel(mergedChannel)} as a ${result.mediaMode} post.`
             : `Published "${mergedRow.topic}" to ${getChannelLabel(mergedChannel)} as a ${result.mediaMode} post.`,
-        });
+        );
       } else {
         applyQueuedPublishResult(result, mergedRow);
-        void showAlert({
-          title: 'Scheduled',
-          description: `Publishing for "${mergedRow.topic}" is queued for ${getChannelLabel(mergedChannel)} at ${result.scheduledTime || mergedRow.postTime}. You can cancel from the editor or delivery panel until then.`,
-        });
+        toastSuccess(
+          'Scheduled',
+          `Publishing for "${mergedRow.topic}" is queued for ${getChannelLabel(mergedChannel)} at ${result.scheduledTime || mergedRow.postTime}. You can cancel from the editor or delivery panel until then.`,
+        );
       }
       onAfterApprove?.();
     } catch (error) {
@@ -867,6 +1050,9 @@ export function useDashboardQueue({
     handleSaveEmailFields,
     triggerRowGithubAction,
     draftWithGenerationWorker,
+    generateImagesForRow,
+    imageGenTopicId,
+    runGeneratedContentReview,
     handleGenerateQuickChange,
     handleGenerateVariantsPreview,
     handleRunContentReview,

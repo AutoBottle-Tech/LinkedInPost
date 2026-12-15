@@ -40,6 +40,7 @@ export function GmailChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
+  const urlsKey = urls.join('|');
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
   const shouldClamp =
     !forceExpanded &&
@@ -57,7 +58,7 @@ export function GmailChannelPreview({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls.join('|')]);
+  }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect

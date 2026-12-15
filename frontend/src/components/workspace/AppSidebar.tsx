@@ -12,8 +12,6 @@ import { FEATURE_CAMPAIGN } from '@/generated/features';
 
 export type WorkspaceNavPage = 'topics' | 'settings' | 'rules' | 'campaign' | 'usage' | 'connections';
 
-const SIDEBAR_COLLAPSED_KEY = 'channelbot_sidebar_collapsed';
-
 /** One module for square rail controls (collapsed + expanded icon cells). */
 const RAIL_TILE = 'h-10 w-10 min-h-10 min-w-10 shrink-0';
 const RAIL_RADIUS = 'rounded-xl';
@@ -30,22 +28,6 @@ const navInactive =
 
 const navActive =
   'border border-primary/25 bg-white/65 text-ink shadow-sm before:pointer-events-none before:absolute before:left-0 before:top-1/2 before:h-7 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary';
-
-export function readSidebarCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function writeSidebarCollapsed(collapsed: boolean) {
-  try {
-    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? '1' : '0');
-  } catch {
-    /* ignore */
-  }
-}
 
 function navEmailInitials(email: string): string {
   const part = email.split('@')[0] || email;

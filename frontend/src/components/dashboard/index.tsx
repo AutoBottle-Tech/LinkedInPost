@@ -41,6 +41,9 @@ import {
   FEATURE_NEWS_RESEARCH,
 } from '../../generated/features';
 import { CampaignPage } from '../../features/campaign';
+import { PageErrorBoundary } from '../PageErrorBoundary';
+import { FirstRunChecklist } from '../../features/onboarding/FirstRunChecklist';
+import { GenerationActionsContext, type GenerationActions } from '../../features/generation/GenerationActionsContext';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../lib/topicDisplay';
 import type { TopicRescheduleCommitPayload } from '@/features/content-schedule-calendar';
 
@@ -227,6 +230,7 @@ export function Dashboard({
     onLeaveTopicRoute: () => navigate(WORKSPACE_PATHS.topics),
     onAfterApprove: () => navigate(WORKSPACE_PATHS.topics),
     onDraftWorkflowStarted,
+    onReauthRequired: () => navigate(WORKSPACE_PATHS.connections),
   });
 
   const queueCounts = queueHook.rows.reduce<Record<QueueFilter, number>>((acc, row) => {
@@ -290,12 +294,12 @@ export function Dashboard({
     setQueueScrollTargetId(null);
   }, []);
 
+  // Topics live in D1 (Sheets is optional), so refreshing is always available.
   const refreshQueue = useCallback(() => {
-    if (!session.config.spreadsheetId) return;
     setHighlightRefreshQueue(false);
     clearRefreshGlowTimers();
     void queueHook.loadData();
-  }, [session.config.spreadsheetId, queueHook.loadData, clearRefreshGlowTimers]);
+  }, [queueHook.loadData, clearRefreshGlowTimers]);
 
   const publishingHealth = useMemo(
     () => ({
@@ -406,7 +410,7 @@ export function Dashboard({
   );
 
   useRegisterWorkspaceChrome({
-    onRefreshQueue: session.config.spreadsheetId ? refreshQueue : null,
+    onRefreshQueue: refreshQueue,
     queueLoading: queueHook.loading,
     highlightRefreshQueue,
     health: publishingHealth,
@@ -424,6 +428,14 @@ export function Dashboard({
   }, [channelsHook.telegramRecipientsInput]);
 
   const savedScrollY = useRef(0);
+
+  // Deep links such as /settings#settings-news (used by in-app hints) scroll to the matching settings card.
+  useEffect(() => {
+    if (pathNorm !== WORKSPACE_PATHS.settings || !location.hash) return;
+    const id = decodeURIComponent(location.hash.slice(1));
+    const t = setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+    return () => clearTimeout(t);
+  }, [pathNorm, location.hash]);
 
   useEffect(() => {
     if (!isTopicsMain) return;
@@ -527,22 +539,6 @@ export function Dashboard({
     [api, idToken, queueHook.rows, queueHook.loadData, queueHook.applyOptimisticPostSchedule],
   );
 
-  if (!session.config.spreadsheetId && !session.isAdmin) {
-    return (
-      <div className="glass-panel mx-auto mt-8 max-w-xl rounded-2xl p-8 text-left shadow-card">
-        <h2 className="font-heading text-xl font-semibold text-ink">Workspace setup pending</h2>
-        <p className="mt-3 text-sm leading-6 text-muted">
-          You are signed in as <strong className="text-ink">{session.email}</strong>. An admin still needs to finish setup before you can use the queue:
-        </p>
-        <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-6 text-muted">
-          <li>Connect the shared Google Sheet and draft workflow</li>
-          <li>Configure publishing for LinkedIn and Instagram</li>
-          <li>Configure Telegram and WhatsApp delivery in the Worker</li>
-        </ul>
-      </div>
-    );
-  }
-
   const queueContent = (
     <DashboardQueue
       setStatusFilter={setStatusFilter}
@@ -552,7 +548,10 @@ export function Dashboard({
       rows={queueHook.rows}
       getQueueStatusVariant={queueStatusToBadgeVariant}
       triggerRowGithubAction={queueHook.triggerRowGithubAction}
-      onGenerationWorkerDraft={queueHook.draftWithGenerationWorker}
+      onGenerationWorkerDraft={async (row, request) => {
+        // Failures are already surfaced by the queue hook (dialog); the boolean result is not needed here.
+        await queueHook.draftWithGenerationWorker(row, request);
+      }}
       actionLoading={queueHook.actionLoading}
       draftDispatchPendingTopicIds={queueHook.draftDispatchPendingTopicIds}
       session={session}
@@ -710,7 +709,37 @@ export function Dashboard({
     />
   );
 
-  const topicsHome = <TopicsHomePanels queue={queueContent} rail={topicsRail} />;
+  const linkedinConnectedForChecklist =
+    linkedinConfigured || integrations.some((i) => i.provider === 'linkedin' && !i.needsReauth);
+  const modelChosenForChecklist =
+    !session.isAdmin || Object.keys(session.config.llmSettings ?? {}).length > 0;
+
+  const topicsHome = (
+    <>
+      <FirstRunChecklist
+        hasTopics={queueHook.rows.length > 0}
+        linkedinConnected={linkedinConnectedForChecklist}
+        modelChosen={modelChosenForChecklist}
+        canOpenSettings={session.isAdmin}
+        sheetConnected={Boolean(session.config.spreadsheetId)}
+        loading={queueHook.loading && queueHook.rows.length === 0}
+        newTopic={queueHook.newTopic}
+        setNewTopic={queueHook.setNewTopic}
+        onAddTopic={queueHook.handleAddTopic}
+        addingTopic={queueHook.addingTopic}
+        onConnectLinkedIn={() => navigate(WORKSPACE_PATHS.connections)}
+        onPickModel={() => navigate(`${WORKSPACE_PATHS.settings}#settings-llm`)}
+      />
+      <TopicsHomePanels queue={queueContent} rail={topicsRail} />
+    </>
+  );
+
+  const generationActions: GenerationActions = {
+    onGenerateImages: queueHook.generateImagesForRow,
+    imageGenTopicId: queueHook.imageGenTopicId,
+    onRunContentReview: FEATURE_CONTENT_REVIEW ? queueHook.runGeneratedContentReview : undefined,
+    generationWorkerAvailable: Boolean(session.config.hasGenerationWorker),
+  };
 
   const settingsHome = (
     <div className="mx-auto grid max-w-6xl gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:items-start">
@@ -738,6 +767,8 @@ export function Dashboard({
     <div
       className={`flex w-full flex-1 flex-col ${isReviewRoute ? 'min-h-0' : ''} ${isReviewRoute ? '' : 'pb-12'}`}
     >
+      <GenerationActionsContext.Provider value={generationActions}>
+      <PageErrorBoundary resetKey={location.pathname}>
       <Routes>
         <Route
           path={WORKSPACE_ROUTE_PATHS.topicEditor}
@@ -800,6 +831,8 @@ export function Dashboard({
         />
         <Route path="*" element={<Navigate to={WORKSPACE_PATHS.topics} replace />} />
       </Routes>
+      </PageErrorBoundary>
+      </GenerationActionsContext.Provider>
 
     </div>
   );

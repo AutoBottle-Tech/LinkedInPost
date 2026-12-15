@@ -10,6 +10,7 @@ import {
   type QuickChangePreviewResult,
   type VariantsPreviewResponse,
 } from '../../services/backendApi';
+import type { ReviewWorkspaceProps } from '../review/ReviewWorkspace';
 import { type ChannelId } from '../../integrations/channels';
 import { type PendingScheduledPublish } from '@/features/scheduled-publish';
 import type { LlmRef, NewsResearchStored, NewsProviderKeys } from '../../services/configService';
@@ -29,8 +30,9 @@ export type TopicReviewPagesBaseProps = {
   onPublishNow: (row: SheetRow, selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
   onSaveEmailFields: (row: SheetRow, emailTo: string, emailCc: string, emailBcc: string, emailSubject: string) => Promise<void>;
   globalEmailDefaults: { emailTo: string; emailCc: string; emailBcc: string; emailSubject: string };
-  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult>;
-  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse>;
+  /** Resolves null (never rejects) when generation failed; the failure is already shown to the user. */
+  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult | null>;
+  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse | null>;
   onSaveVariants: (row: SheetRow, variants: string[], previewSelection?: DraftPreviewSelection) => Promise<SheetRow>;
   onFetchMoreImages: (row: SheetRow, searchQuery?: string) => Promise<string[]>;
   onPromoteRemoteImage: (row: SheetRow, sourceUrl: string) => Promise<string>;
@@ -57,7 +59,7 @@ export type TopicReviewPagesBaseProps = {
     editorText: string,
     selectedImageUrls: string[],
     deliveryChannel: ChannelId,
-  ) => Promise<ContentReviewReport>;
+  ) => Promise<ContentReviewReport | null>;
   /** Refresh queue row after a content review so D1 fields sync in the UI. */
   onAfterContentReview?: () => Promise<void>;
 };
@@ -65,3 +67,14 @@ export type TopicReviewPagesBaseProps = {
 /** Fills workspace main via flex; use with {@link WorkspaceShell} `lockMainScroll` so height is not double-scrolled. */
 export const reviewShellClass =
   '-mx-4 -my-6 flex min-h-0 min-w-0 flex-1 flex-col sm:-mx-6';
+
+/**
+ * The review workspace types these as non-null, but its state setters accept null ("no preview / no report"),
+ * so a null result from a failed request is handled safely there. Cast here until the review flow is updated.
+ */
+export function asReviewGenerators(p: Pick<TopicReviewPagesBaseProps, 'onGenerateQuickChange' | 'onGenerateVariants'>) {
+  return {
+    onGenerateQuickChange: p.onGenerateQuickChange as ReviewWorkspaceProps['onGenerateQuickChange'],
+    onGenerateVariants: p.onGenerateVariants as ReviewWorkspaceProps['onGenerateVariants'],
+  };
+}

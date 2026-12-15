@@ -1,3 +1,4 @@
+import { ProviderAuthError } from '../../errors';
 import { fetchImageAsset } from '../media';
 
 /** Pinned LinkedIn REST API product version (required for `rest/posts` MultiImage). See Microsoft Learn versioning. */
@@ -80,6 +81,9 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
 
     const postIdHeader = response.headers.get('x-restli-id');
     const payload = (await response.json().catch(() => null)) as LinkedInPublishResponse | null;
+    if (response.status === 401) {
+      throw new ProviderAuthError('linkedin', payload?.message || 'LinkedIn rejected the access token (401).');
+    }
     if (!response.ok) {
       const message =
         payload?.message ||
@@ -136,6 +140,9 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
   });
 
   const payload = (await response.json().catch(() => null)) as LinkedInPublishResponse | null;
+  if (response.status === 401) {
+    throw new ProviderAuthError('linkedin', payload?.message || 'LinkedIn rejected the access token (401).');
+  }
   if (!response.ok) {
     const message = payload?.message || response.statusText || response.status;
     throw new Error(`LinkedIn publish failed: ${message}`);
@@ -169,6 +176,9 @@ async function uploadLinkedInImage(accessToken: string, personUrn: string, image
   });
 
   const registerPayload = (await registerResponse.json().catch(() => null)) as LinkedInRegisterUploadResponse | null;
+  if (registerResponse.status === 401) {
+    throw new ProviderAuthError('linkedin', registerPayload?.message || 'LinkedIn rejected the access token (401).');
+  }
   if (!registerResponse.ok) {
     throw new Error(`LinkedIn image registration failed: ${registerPayload?.message || registerResponse.status}`);
   }

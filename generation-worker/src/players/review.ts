@@ -1,63 +1,138 @@
-import type { RequirementReport, ReviewResult, TextVariant } from '../types';
+import type { RequirementReport, ReviewIssue, ReviewResult, TextVariant, VariantReview } from '../types';
+import { getChannelLimit } from '../modules/_shared/channelLimits';
 
-const MAX_LINKEDIN_CHARS = 3000;
 const MIN_HOOK_WORDS = 3;
+/** recipe.md: "Keep [the hook] under 50 characters." */
+export const MAX_HOOK_CHARS = 50;
+export const MAX_HASHTAGS = 5;
 
-function hasHook(text: string): boolean {
-  const firstLine = text.split('\n')[0]?.trim() ?? '';
-  return firstLine.split(/\s+/).length >= MIN_HOOK_WORDS;
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s)]+/gi;
+const HASHTAG_RE = /(?<!\w)#[\p{L}\d_]+/gu;
+
+function firstLine(text: string): string {
+  return text.split('\n').find((l) => l.trim())?.trim() ?? '';
 }
 
-function checkLength(text: string, channel: string): string | null {
-  if (channel === 'linkedin' && text.length > MAX_LINKEDIN_CHARS) {
-    return `Post exceeds LinkedIn limit (${text.length}/${MAX_LINKEDIN_CHARS} chars)`;
-  }
-  return null;
+function normalizeUrl(u: string): string {
+  return u.trim().replace(/[.,;:!?]+$/, '').replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '').toLowerCase();
 }
 
-function checkMustInclude(text: string, mustInclude: string[]): string[] {
-  return mustInclude.filter((term) => !text.toLowerCase().includes(term.toLowerCase()))
-    .map((term) => `Missing required term: "${term}"`);
-}
+/** Review a single variant. Blocking = cannot be published as-is; warn = should be fixed; info = polish. */
+export function reviewVariant(text: string, report: RequirementReport): VariantReview {
+  const issues: ReviewIssue[] = [];
+  const lower = text.toLowerCase();
 
-function checkMustAvoid(text: string, mustAvoid: string[]): string[] {
-  return mustAvoid.filter((term) => text.toLowerCase().includes(term.toLowerCase()))
-    .map((term) => `Banned term present: "${term}"`);
-}
-
-export function reviewContent(
-  variants: TextVariant[],
-  report: RequirementReport,
-): ReviewResult {
-  const issues: string[] = [];
-
-  for (const v of variants) {
-    const lengthIssue = checkLength(v.text, report.channel);
-    if (lengthIssue) issues.push(`[${v.label}] ${lengthIssue}`);
-
-    if (!hasHook(v.text)) issues.push(`[${v.label}] Hook is missing or too short`);
-
-    issues.push(...checkMustInclude(v.text, report.mustInclude).map((s) => `[${v.label}] ${s}`));
-    issues.push(...checkMustAvoid(v.text, report.mustAvoid).map((s) => `[${v.label}] ${s}`));
+  if (!text.trim()) {
+    issues.push({ code: 'empty_text', severity: 'block', message: 'Variant text is empty' });
+    return { status: 'block', issues };
   }
 
-  // All 3 variants must fail the same check before we block
-  const blockingIssues = issues.filter((i) =>
-    i.includes('Banned term'),
-  );
+  const hard = getChannelLimit(report.channel).hard;
+  if (text.length > hard) {
+    issues.push({
+      code: 'over_length',
+      severity: 'block',
+      message: `Post exceeds the ${report.channel} limit (${text.length}/${hard} chars)`,
+    });
+  }
 
-  const verdict: ReviewResult['verdict'] = blockingIssues.length > 0
+  for (const term of report.mustAvoid ?? []) {
+    if (term.trim() && lower.includes(term.trim().toLowerCase())) {
+      issues.push({ code: 'banned_term', severity: 'block', message: `Banned term present: "${term}"` });
+    }
+  }
+
+  for (const term of report.mustInclude ?? []) {
+    if (term.trim() && !lower.includes(term.trim().toLowerCase())) {
+      issues.push({ code: 'missing_must_include', severity: 'warn', message: `Missing required term: "${term}"` });
+    }
+  }
+
+  const hook = firstLine(text);
+  if (hook.split(/\s+/).length < MIN_HOOK_WORDS) {
+    issues.push({ code: 'hook_missing', severity: 'warn', message: 'Hook is missing or too short' });
+  } else if (hook.length > MAX_HOOK_CHARS) {
+    issues.push({
+      code: 'hook_too_long',
+      severity: 'info',
+      message: `Hook is ${hook.length} chars; under ${MAX_HOOK_CHARS} reads better before "see more"`,
+    });
+  }
+
+  const hashtagCount = new Set((text.match(HASHTAG_RE) ?? []).map((h) => h.toLowerCase())).size;
+  if (hashtagCount > MAX_HASHTAGS) {
+    issues.push({
+      code: 'too_many_hashtags',
+      severity: 'warn',
+      message: `${hashtagCount} hashtags; keep to ${MAX_HASHTAGS} or fewer`,
+    });
+  }
+
+  const allowedUrl = report.optionalUrl ? normalizeUrl(report.optionalUrl) : '';
+  const externalUrls = (text.match(URL_RE) ?? []).filter((u) => normalizeUrl(u) !== allowedUrl);
+  if (externalUrls.length > 0) {
+    issues.push({
+      code: 'external_url',
+      severity: 'warn',
+      message: `External link in the post body (${externalUrls[0].slice(0, 60)}); put links in the first comment to protect reach`,
+    });
+  }
+
+  const status: VariantReview['status'] = issues.some((i) => i.severity === 'block')
     ? 'block'
-    : issues.length > 0
+    : issues.some((i) => i.severity === 'warn')
     ? 'flag'
     : 'pass';
+  return { status, issues };
+}
+
+/** Review all variants. Returns the overall result plus the per-variant reviews (same order as `variants`). */
+export function reviewVariants(
+  variants: TextVariant[],
+  report: RequirementReport,
+): { result: ReviewResult; perVariant: VariantReview[] } {
+  const perVariant = variants.map((v) => reviewVariant(v.text, report));
+  const issues: string[] = [];
+  variants.forEach((v, i) => {
+    for (const issue of perVariant[i].issues) issues.push(`[${v.label}] ${issue.message}`);
+  });
+
+  const counts = { pass: 0, flag: 0, block: 0 };
+  for (const r of perVariant) counts[r.status] += 1;
+
+  // Overall verdict: one blocked variant is not a blocker (the user can pick another);
+  // only when NO variant is publishable do we block. Any blocked/flagged variant makes the batch "flag".
+  const verdict: ReviewResult['verdict'] =
+    variants.length === 0 || counts.block === variants.length
+      ? 'block'
+      : counts.flag + counts.block > 0
+      ? 'flag'
+      : 'pass';
+
+  const actionable = issues.filter((_, idx) => {
+    // exclude pure "info" polish from the headline count
+    const flat = perVariant.flatMap((r) => r.issues);
+    return flat[idx]?.severity !== 'info';
+  });
 
   return {
-    passed: verdict === 'pass',
-    verdict,
-    issues,
-    summary: verdict === 'pass'
-      ? 'All checks passed'
-      : `${issues.length} issue(s) found: ${issues[0]}${issues.length > 1 ? ` (+${issues.length - 1} more)` : ''}`,
+    perVariant,
+    result: {
+      passed: verdict === 'pass',
+      verdict,
+      issues,
+      counts,
+      summary:
+        variants.length === 0
+          ? 'No variants to review'
+          : issues.length === 0
+          ? 'All checks passed'
+          : `${counts.pass} pass, ${counts.flag} flagged, ${counts.block} blocked. ${actionable[0] ?? issues[0]}${issues.length > 1 ? ` (+${issues.length - 1} more)` : ''}`,
+    },
   };
+}
+
+/** Backwards-compatible entry point: overall review result only. */
+export function reviewContent(variants: TextVariant[], report: RequirementReport): ReviewResult {
+  return reviewVariants(variants, report).result;
 }

@@ -124,9 +124,10 @@ export function GlobalRulesPage({
       try {
         const res = await api.getGenerationRulesHistory(idToken);
         if (cancelled) return;
-        setVersions(res.versions);
+        const list = Array.isArray(res?.versions) ? res.versions : [];
+        setVersions(list);
         setHistoryError(null);
-        if (res.versions.length > 0) {
+        if (list.length > 0) {
           setDiffRight(0);
         }
       } catch (e) {
@@ -329,7 +330,7 @@ export function GlobalRulesPage({
       void showAlert({ title: 'Saved', description: 'Global generation rules were updated.' });
       try {
         const res = await api.getGenerationRulesHistory(idToken);
-        setVersions(res.versions);
+        setVersions(Array.isArray(res?.versions) ? res.versions : []);
       } catch {
         /* ignore */
       }

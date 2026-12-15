@@ -4,9 +4,13 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
 import { useReviewFlow } from '../../review/context/useReviewFlow';
 import { VariantCarousel } from './VariantCarousel';
+import { GenerationNotices, ReviewVerdictDot } from './VariantMeta';
+import { useGenerationMeta } from '../../../hooks/useGenerationMeta';
+import { variantMetaForSlot } from '../../../lib/generationMeta';
 
 export function EditorVariantBar() {
   const {
+    row,
     sheetVariants,
     editorVariantIndex,
     pickCarouselIndex,
@@ -14,6 +18,7 @@ export function EditorVariantBar() {
     setPickCarouselIndex,
   } = useReviewFlow();
 
+  const generationMeta = useGenerationMeta(row?.topicId);
   const [expanded, setExpanded] = useState(false);
   const prevVariantIndexRef = useRef(editorVariantIndex);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -65,7 +70,8 @@ export function EditorVariantBar() {
         </span>
 
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto scrollbar-none">
-          {sheetVariants.map((_, index) => {
+          {sheetVariants.map((variant, index) => {
+            const variantMeta = variantMetaForSlot(generationMeta, variant.originalIndex, variant.text);
             const isHighlighted = index === highlightedVariantIndex;
             return (
               <button
@@ -97,6 +103,7 @@ export function EditorVariantBar() {
                 aria-pressed={isHighlighted}
               >
                 Variant {index + 1}
+                <ReviewVerdictDot review={variantMeta?.review} />
               </button>
             );
           })}
@@ -121,6 +128,9 @@ export function EditorVariantBar() {
           )}
         </Button>
       </div>
+
+      {/* Pattern, generation warnings and the "Generate images" action */}
+      <GenerationNotices row={row} meta={generationMeta} firstVariantText={sheetVariants[0]?.text ?? ''} compact />
 
       {/* Expanded carousel */}
       {expanded && (

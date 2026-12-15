@@ -148,7 +148,7 @@ export function WorkspaceHeader({
           onSubmit={addTopicForm.handleAddTopic}
           aria-busy={addTopicForm.addingTopic}
           className={clsx(
-            'absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-2 sm:flex',
+            'flex w-full items-center gap-2 sm:absolute sm:left-1/2 sm:top-1/2 sm:w-auto sm:-translate-x-1/2 sm:-translate-y-1/2',
             addTopicForm.addingTopic && 'pointer-events-none select-none',
           )}
         >
@@ -159,14 +159,14 @@ export function WorkspaceHeader({
             placeholder="Add a topic…"
             aria-label="New topic title"
             disabled={addTopicForm.loading && !addTopicForm.addingTopic}
-            className="h-9 w-56 rounded-lg border-violet-200/50 bg-white/90 px-3 text-sm text-ink shadow-sm transition-[border-color,box-shadow] duration-200 placeholder:text-muted/70 hover:border-violet-300 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:shadow-md lg:w-72"
+            className="h-10 min-w-0 flex-1 rounded-lg sm:h-9 sm:w-56 sm:flex-none border-violet-200/50 bg-white/90 px-3 text-sm text-ink shadow-sm transition-[border-color,box-shadow] duration-200 placeholder:text-muted hover:border-violet-300 focus:border-primary focus:ring-2 focus:ring-primary/20 focus:shadow-md lg:w-72"
           />
           <Button
             type="submit"
             variant="primary"
             size="sm"
             disabled={(addTopicForm.loading && !addTopicForm.addingTopic) || !addTopicForm.newTopic.trim()}
-            className="h-9 min-h-9 gap-1.5 rounded-lg px-3 text-xs font-semibold cursor-pointer"
+            className="h-10 min-h-10 shrink-0 gap-1.5 rounded-lg px-3 text-xs font-semibold cursor-pointer sm:h-9 sm:min-h-9"
           >
             {addTopicForm.addingTopic ? (
               <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />

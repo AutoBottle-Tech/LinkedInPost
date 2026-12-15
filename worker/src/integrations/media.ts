@@ -1,3 +1,5 @@
+import { ValidationError } from '../errors';
+
 function extractGoogleDriveFileId(url?: string): string | null {
   const value = url?.trim();
 
@@ -184,13 +186,130 @@ export function rasterBytesQualifyForTelegramPhoto(bytes: ArrayBuffer): boolean 
   return isTelegramCompatiblePhotoDimensions(dim.width, dim.height);
 }
 
-export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
-  const response = await fetch(normalizeDeliveryImageUrl(url), {
-    redirect: 'follow',
-  });
+/** Hard cap for any image we download on behalf of a user (delivery, promote, download). */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGE_REDIRECTS = 3;
 
-  if (!response.ok) {
-    throw new Error(`Failed to fetch selected image for delivery: ${response.status}`);
+function parseIpv4(host: string): number[] | null {
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const parts = m.slice(1, 5).map(Number);
+  return parts.every((n) => n >= 0 && n <= 255) ? parts : null;
+}
+
+/** True for loopback / private / link-local / metadata addresses and obviously internal hostnames. */
+export function isPrivateOrLoopbackHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan')) {
+    return true;
+  }
+  const v4 = parseIpv4(host);
+  if (v4) {
+    const [a, b] = v4 as [number, number, number, number];
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    );
+  }
+  if (host.includes(':')) {
+    // IPv6 literal.
+    if (host === '::' || host === '::1') return true;
+    if (/^f[cd][0-9a-f]{2}:/.test(host)) return true; // fc00::/7 unique local
+    if (/^fe[89ab][0-9a-f]:/.test(host)) return true; // fe80::/10 link-local
+    const mapped = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    if (mapped) return isPrivateOrLoopbackHost(mapped[1]!);
+    return false;
+  }
+  // Bare single-label names ("intranet", "metadata") cannot be public internet hosts.
+  return !host.includes('.');
+}
+
+/** Throws unless `url` is an https URL pointing at a public host. Returns the parsed URL. */
+export function assertSafeImageUrl(url: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ValidationError('Image URL is not a valid URL.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new ValidationError('Only https image URLs are allowed.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new ValidationError('Image URLs must not contain credentials.');
+  }
+  if (isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new ValidationError('Image URL points to a private or loopback address.');
+  }
+  return parsed;
+}
+
+async function readCapped(response: Response, maxBytes: number): Promise<ArrayBuffer> {
+  const declared = Number(response.headers.get('content-length') || '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+  }
+  if (!response.body) {
+    const buf = await response.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+    }
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out.buffer as ArrayBuffer;
+}
+
+/**
+ * Download an image for delivery. SSRF-hardened: https only, public hosts only (each redirect hop is
+ * re-validated), image/* content only, capped at {@link MAX_IMAGE_BYTES}.
+ */
+export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  let current = assertSafeImageUrl(normalizeDeliveryImageUrl(url));
+  let response: Response | null = null;
+  for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop += 1) {
+    response = await fetch(current.toString(), { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) {
+        throw new Error(`Failed to fetch selected image for delivery: redirect ${response.status} without Location.`);
+      }
+      if (hop === MAX_IMAGE_REDIRECTS) {
+        throw new Error('Failed to fetch selected image for delivery: too many redirects.');
+      }
+      current = assertSafeImageUrl(new URL(location, current).toString());
+      continue;
+    }
+    break;
+  }
+
+  if (!response || !response.ok) {
+    throw new Error(`Failed to fetch selected image for delivery: ${response?.status ?? 'no response'}`);
   }
 
   const contentType = response.headers.get('content-type') || 'image/jpeg';
@@ -199,7 +318,7 @@ export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer
   }
 
   return {
-    bytes: await response.arrayBuffer(),
+    bytes: await readCapped(response, MAX_IMAGE_BYTES),
     contentType,
   };
 }

@@ -81,33 +81,38 @@ export const ComposableAssetsSchema = z.object({
 export type ComposableAssets = z.infer<typeof ComposableAssetsSchema>;
 
 // -- Generation request/response --------------------------------------------
+const LlmOverrideSchema = z.object({
+  provider: z.enum(['gemini', 'grok', 'openrouter']),
+  model: z.string().min(1).max(200),
+});
+
 export const GenerateRequestSchema = z.object({
-  spreadsheetId: z.string().default(''),
-  topic: z.string().min(1),
-  channel: z.string().default('linkedin'),
-  audience: z.string().default(''),
-  tone: z.string().default(''),
-  jtbd: z.string().default(''),
+  spreadsheetId: z.string().max(200).default(''),
+  topic: z.string().min(1).max(500),
+  channel: z.string().max(40).default('linkedin'),
+  audience: z.string().max(300).default(''),
+  tone: z.string().max(200).default(''),
+  jtbd: z.string().max(300).default(''),
   factual: z.boolean().default(false),
-  mustInclude: z.array(z.string()).default([]),
-  mustAvoid: z.array(z.string()).default([]),
-  cta: z.string().default(''),
-  optionalUrl: z.string().optional(),
-  constraints: z.string().default(''),
-  newsWindowStart: z.string().optional(),
-  newsWindowEnd: z.string().optional(),
+  mustInclude: z.array(z.string().max(200)).max(20).default([]),
+  mustAvoid: z.array(z.string().max(200)).max(20).default([]),
+  cta: z.string().max(500).default(''),
+  optionalUrl: z.string().max(2000).optional(),
+  constraints: z.string().max(2000).default(''),
+  newsWindowStart: z.string().max(40).optional(),
+  newsWindowEnd: z.string().max(40).optional(),
   newsResearchConfig: z.any().optional(),
   composableAssets: ComposableAssetsSchema.optional(),
-  preferPatternId: z.string().optional(),
+  preferPatternId: z.string().max(100).optional(),
   /** Optional override; otherwise first model from provider catalog (same as dashboard listLlmModels). */
-  llm: z
-    .object({
-      provider: z.enum(['gemini', 'grok', 'openrouter']),
-      model: z.string().min(1),
-    })
-    .optional(),
+  llm: LlmOverrideSchema.optional(),
+  /**
+   * Optional per-module model overrides, keyed by module name (e.g. 'persona', 'emotion', 'copywriting',
+   * 'creator', 'selector'). Modules without an entry use `llm` / the catalog default.
+   */
+  llmByModule: z.record(z.string().max(60), LlmOverrideSchema).optional(),
   skipImages: z.boolean().optional(),
-  personaId: z.string().optional(),
+  personaId: z.string().max(100).optional(),
   imageGen: z.object({
     provider: z.enum(['pixazo', 'gemini', 'seedance']).default('pixazo'),
     model: z.string().optional(),
@@ -122,10 +127,34 @@ export interface TextVariant {
   index: number;
   label: string;
   text: string;
+  /** Per-variant review, attached by the pipeline after formatting. */
+  review?: VariantReview;
+}
+
+export type ReviewSeverity = 'info' | 'warn' | 'block';
+
+export interface ReviewIssue {
+  code:
+    | 'empty_text'
+    | 'over_length'
+    | 'missing_must_include'
+    | 'banned_term'
+    | 'hook_missing'
+    | 'hook_too_long'
+    | 'too_many_hashtags'
+    | 'external_url';
+  severity: ReviewSeverity;
+  message: string;
+}
+
+export interface VariantReview {
+  status: 'pass' | 'flag' | 'block';
+  issues: ReviewIssue[];
 }
 
 export interface ImageCandidate {
   id: string;
+  /** Always set: candidates without a usable URL are dropped (no placeholder/stub candidates). */
   url?: string;
   searchQuery?: string;
   generationPrompt?: string;
@@ -141,9 +170,16 @@ export interface PerVariantImageCandidates {
 
 export interface ReviewResult {
   passed: boolean;
+  /**
+   * pass: every variant is clean. flag: at least one variant has warnings or is blocked but another is usable.
+   * block: no variant is publishable (all variants blocked).
+   */
   verdict: 'pass' | 'flag' | 'block';
+  /** Flattened "[label] message" strings across all variants (kept for existing consumers). */
   issues: string[];
   summary: string;
+  /** Count of variants per status. */
+  counts: { pass: number; flag: number; block: number };
 }
 
 export interface GenerateResponse {
@@ -156,29 +192,31 @@ export interface GenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: ReviewResult;
+  /** Non-fatal problems the user should know about (fewer than 4 variants, image providers missing/failing, ...). */
+  warnings: string[];
   trace: Record<string, unknown>;
 }
 
 // -- Feedback ---------------------------------------------------------------
 export const FeedbackRequestSchema = z.object({
-  runId: z.string().min(1),
+  runId: z.string().min(1).max(100),
   selectedVariantIndex: z.number().int().min(0).optional(),
-  finalText: z.string().default(''),
-  selectedImageId: z.string().default(''),
-  notes: z.string().default(''),
+  finalText: z.string().max(20000).default(''),
+  selectedImageId: z.string().max(200).default(''),
+  notes: z.string().max(5000).default(''),
 });
 
 export type FeedbackRequest = z.infer<typeof FeedbackRequestSchema>;
 
 // -- SuggestPattern ---------------------------------------------------------
 export const SuggestPatternRequestSchema = z.object({
-  topic: z.string().min(1),
-  channel: z.string().default('linkedin'),
-  audience: z.string().default(''),
-  tone: z.string().default(''),
-  jtbd: z.string().default(''),
+  topic: z.string().min(1).max(500),
+  channel: z.string().max(40).default('linkedin'),
+  audience: z.string().max(300).default(''),
+  tone: z.string().max(200).default(''),
+  jtbd: z.string().max(300).default(''),
   factual: z.boolean().default(false),
-  contentSummary: z.string().default(''),
+  contentSummary: z.string().max(2000).default(''),
 });
 
 export type SuggestPatternRequest = z.infer<typeof SuggestPatternRequestSchema>;

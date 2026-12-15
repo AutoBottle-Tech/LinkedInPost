@@ -13,5 +13,7 @@ export function getWorkspaceDocumentTitle(pathname: string): string {
   if (p.startsWith(WORKSPACE_PATHS.campaign)) return `Campaign${SUFFIX}`;
   if (p.startsWith(WORKSPACE_PATHS.settings)) return `Settings${SUFFIX}`;
   if (p.startsWith(WORKSPACE_PATHS.rules)) return `Rules${SUFFIX}`;
+  if (p.startsWith(WORKSPACE_PATHS.usage)) return `Usage${SUFFIX}`;
+  if (p.startsWith(WORKSPACE_PATHS.connections)) return `Connections${SUFFIX}`;
   return `Channel Bot`;
 }

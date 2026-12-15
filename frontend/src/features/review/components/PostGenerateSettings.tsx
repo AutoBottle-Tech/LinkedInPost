@@ -61,10 +61,10 @@ export function PostGenerateSettings({
         });
       }
     }
-  }, [providers]);
+  }, [providers, internalSettings.provider, internalSettings.model]);
 
   const currentProvider = providers.find((p) => p.id === settings.provider);
-  const catalogModels = currentProvider?.models || [];
+  const catalogModels = useMemo(() => currentProvider?.models ?? [], [currentProvider]);
   const modelOptions = useMemo(() => {
     if (settings.model && !catalogModels.some((m) => m.value === settings.model)) {
       return [{ value: settings.model, label: settings.model }, ...catalogModels];

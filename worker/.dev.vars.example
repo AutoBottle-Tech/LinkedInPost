@@ -48,3 +48,12 @@ WHATSAPP_PHONE_NUMBER_ID=your_whatsapp_phone_number_id_here
 WHATSAPP_ACCESS_TOKEN=your_whatsapp_access_token_here
 
 PIXAZO_API_KEY=your_pixazo_api_key_here
+# --- Access control notes ---
+# wrangler.jsonc ships PLACEHOLDER ALLOWED_EMAILS/ADMIN_EMAILS (replace-me-admin@example.invalid) so no personal
+# emails are committed. Set the real values per environment:
+#   local:      put ADMIN_EMAILS / ALLOWED_EMAILS in worker/.dev.vars (overrides wrangler vars)
+#   production: npx wrangler secret put ADMIN_EMAILS ; npx wrangler secret put ALLOWED_EMAILS
+# Empty ADMIN_EMAILS means no admins (fails closed). Empty ALLOWED_EMAILS means any verified Google account may sign up.
+# Set ENVIRONMENT=production in production to hard-disable the dev auth bypass.
+# DEV_GOOGLE_AUTH_BYPASS_SECRET only works on localhost/127.0.0.1 requests when ENVIRONMENT is not "production".
+# GOOGLE_CLIENT_ID is required; when unset all authenticated actions return 500 AUTH_NOT_CONFIGURED.

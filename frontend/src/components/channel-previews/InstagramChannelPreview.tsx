@@ -393,15 +393,9 @@ export function InstagramChannelPreview({
             </div>
             <Bookmark className={cn(isSidebar ? 'h-6 w-6' : 'h-6 w-6')} strokeWidth={2} />
           </div>
-          <p
-            className={cn('mt-2 font-semibold', isSidebar ? 'text-[0.7rem]' : 'text-sm')}
-            style={{ color: IG.text }}
-          >
-            1,240 likes
-          </p>
           <div
             className={cn(
-              'mt-1',
+              'mt-2',
               isSidebar ? 'text-[0.68rem] leading-snug' : 'text-sm leading-snug',
             )}
             style={{ color: IG.text }}

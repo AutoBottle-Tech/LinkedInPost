@@ -58,7 +58,7 @@ export function EditorSidebar() {
 
   return (
     <aside
-      aria-label="Refine, media, and publishing rules"
+      aria-label="AI assist, media, and topic rules"
       className="order-2 min-h-0 min-w-0 border-b border-violet-200/30 px-4 py-3 xl:order-none xl:max-h-full xl:border-b-0 xl:overflow-y-auto"
     >
       <div
@@ -75,7 +75,7 @@ export function EditorSidebar() {
           onClick={() => setActiveWorkspacePanel('refine')}
           className={`rounded-lg px-2 py-2 text-xs font-semibold transition-all duration-200 focus-visible:ring-2 focus-visible:ring-primary/35 ${activeWorkspacePanel === 'refine' ? 'bg-white text-ink shadow-md ring-1 ring-violet-200/70' : 'text-muted hover:bg-white/60 hover:text-ink/70'}`}
         >
-          Refine
+          AI assist
         </Button>
         <Button
           type="button"

@@ -4,10 +4,58 @@ import { generateGrokJson } from './providers/grok';
 import { generateOpenrouterJson } from './providers/openrouter';
 import type { LlmGenerationOptions, LlmRef, WorkerEnvForLlm } from './types';
 
-function isRetryableLlmError(err: unknown): boolean {
+/** Per-attempt cap for a single provider call (Workers have no default fetch timeout). */
+export const LLM_REQUEST_TIMEOUT_MS = 45_000;
+
+export function isRetryableLlmError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
   const m = err.message;
-  return /\bstatus 429\b|\bstatus 5\d\d\b|rate limit|overloaded|timeout|unavailable|empty generation response/i.test(m);
+  return /\bstatus 429\b|\bstatus 5\d\d\b|rate limit|overloaded|timeout|timed out|unavailable|empty generation response/i.test(m);
+}
+
+/** True only for the transient statuses worth retrying against the SAME model (429 / 5xx). */
+export function isTransientStatusError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /\bstatus 429\b|\bstatus 5\d\d\b/i.test(err.message);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withDefaultTimeout(opts?: LlmGenerationOptions): LlmGenerationOptions {
+  if (opts?.signal) return opts;
+  return { ...opts, signal: AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS) };
+}
+
+/**
+ * generateForRef with a per-attempt timeout and up to `attempts` tries on 429/5xx (linear backoff).
+ * Auth errors, bad requests and timeouts are rethrown immediately so the caller can fall back.
+ */
+export async function generateForRefWithRetry(
+  env: WorkerEnvForLlm,
+  ref: LlmRef,
+  prompt: string,
+  opts?: LlmGenerationOptions,
+  retry: { attempts?: number; baseDelayMs?: number } = {},
+): Promise<string> {
+  const attempts = Math.max(1, retry.attempts ?? 2);
+  const baseDelayMs = retry.baseDelayMs ?? 600;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      // Fresh timeout per attempt unless the caller supplied its own signal.
+      return await generateForRef(env, ref, prompt, withDefaultTimeout(opts));
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= attempts || !isTransientStatusError(err)) {
+        throw err;
+      }
+      await sleep(baseDelayMs * attempt);
+    }
+  }
+  throw lastErr;
 }
 
 /** Returns true for 401/403 auth errors that should never trigger a fallback. */
@@ -37,16 +85,18 @@ export async function generateTextJsonWithFallback(
   primary: LlmRef,
   fallback: LlmRef | undefined,
   prompt: string,
+  opts?: LlmGenerationOptions,
 ): Promise<{ text: string; used: LlmRef }> {
   try {
-    const text = await generateForRef(env, primary, prompt);
+    const text = await generateForRefWithRetry(env, primary, prompt, opts);
     return { text, used: primary };
   } catch (firstErr) {
     if (!fallback || !isRetryableLlmError(firstErr)) {
       throw firstErr;
     }
     try {
-      const text = await generateForRef(env, fallback, prompt);
+      // Pass opts through so temperature/maxOutputTokens survive the fallback hop.
+      const text = await generateForRefWithRetry(env, fallback, prompt, opts?.signal ? { ...opts, signal: undefined } : opts);
       return { text, used: fallback };
     } catch {
       throw firstErr;

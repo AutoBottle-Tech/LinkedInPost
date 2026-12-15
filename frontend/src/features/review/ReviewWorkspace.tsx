@@ -13,6 +13,7 @@ import {
   type VariantsPreviewResponse,
 } from '../../services/backendApi';
 import { type ChannelId } from '../../integrations/channels';
+import type { ReviewFlag } from './context/types';
 import { ReviewFlowProvider } from './context/ReviewFlowContext';
 import { useReviewFlow } from './context/useReviewFlow';
 import { ReviewHeader } from './components/ReviewHeader';
@@ -40,8 +41,9 @@ export interface ReviewWorkspaceProps {
   onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
   onSaveEmailFields: (emailTo: string, emailCc: string, emailBcc: string, emailSubject: string) => Promise<void>;
   globalEmailDefaults?: { emailTo: string; emailCc: string; emailBcc: string; emailSubject: string };
-  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult>;
-  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse>;
+  /** Resolves null (never rejects) when generation failed and the failure was already shown. */
+  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult | null>;
+  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse | null>;
   onSaveVariants: (row: SheetRow, variants: string[], previewSelection?: DraftPreviewSelection) => Promise<SheetRow>;
   onFetchMoreImages: (searchQuery?: string) => Promise<string[]>;
   onPromoteRemoteImage: (sourceUrl: string) => Promise<string>;
@@ -68,8 +70,10 @@ export interface ReviewWorkspaceProps {
     editorText: string,
     selectedImageUrls: string[],
     deliveryChannel: ChannelId,
-  ) => Promise<ContentReviewReport>;
+  ) => Promise<ContentReviewReport | null>;
   onAfterContentReview?: () => Promise<void>;
+  /** Optional content-review state for this draft; shown next to the Approve action when present. */
+  reviewFlag?: ReviewFlag | null;
 }
 
 function ReviewWorkspaceLayout() {
@@ -84,7 +88,7 @@ function ReviewWorkspaceLayout() {
       >
         <div className="flex min-h-0 h-full min-w-0 w-full flex-1 flex-col overflow-hidden">
           <p id="review-workspace-desc" className="sr-only">
-            Pick a variant, refine, then approve.
+            Pick a variant, edit it, approve it, then publish.
           </p>
 
           <ReviewHeader />

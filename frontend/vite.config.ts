@@ -14,7 +14,8 @@ import tailwindcss from '@tailwindcss/vite'
  */
 function spaGithubPages404(): Plugin {
   let outDir = 'dist'
-  const workspaceSpaDirs = ['topics', 'settings', 'rules', 'campaign'] as const
+  // Keep in sync with WORKSPACE_PATHS in src/features/topic-navigation/utils/workspaceRoutes.ts
+  const workspaceSpaDirs = ['topics', 'settings', 'rules', 'campaign', 'usage', 'connections'] as const
   return {
     name: 'spa-github-pages-404',
     apply: 'build',

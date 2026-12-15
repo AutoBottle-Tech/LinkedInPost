@@ -1,11 +1,8 @@
 import {
   Globe2,
-  Heart,
   ImageOff,
-  Lightbulb,
   MessageCircle,
   MoreHorizontal,
-  PartyPopper,
   Repeat2,
   Send,
   ThumbsUp,
@@ -18,13 +15,6 @@ import { cn } from '../../lib/cn';
 import type { ChannelPreviewProps } from './types';
 import { LI } from './platformTokens';
 import { linkedInFeedCardWidthClass, previewAuthorInitials, renderTaggedText, resolvePreviewImageUrls } from './shared';
-
-const SOCIAL_PROOF = [
-  { reactions: 42, comments: 8, reposts: 2 },
-  { reactions: 31, comments: 5, reposts: 1 },
-  { reactions: 27, comments: 6, reposts: 3 },
-  { reactions: 19, comments: 4, reposts: 1 },
-];
 
 /** Matches LinkedIn feed: Like, Comment, Repost, Send. */
 const ACTIONS = [
@@ -50,10 +40,11 @@ export function LinkedInChannelPreview({
   forceExpanded = false,
   pickMode = false,
   previewAuthorName,
+  previewAuthorHeadline,
   onOpenMedia,
 }: ChannelPreviewProps) {
-  const proof = SOCIAL_PROOF[(optionNumber - 1) % SOCIAL_PROOF.length];
-  const authorLabel = previewAuthorName?.trim() || 'Your channel';
+  const authorLabel = previewAuthorName?.trim() || 'Your name';
+  const headline = previewAuthorHeadline?.trim() || '';
   const authorInitials = previewAuthorInitials(authorLabel);
   const isCarousel = mode === 'carousel';
   const isPickCarousel = pickMode && isCarousel;
@@ -61,6 +52,7 @@ export function LinkedInChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
+  const urlsKey = urls.join('|');
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
   const shouldClamp =
     !forceExpanded &&
@@ -74,7 +66,7 @@ export function LinkedInChannelPreview({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on prop-derived URL
     setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls.join('|')]);
+  }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -190,13 +182,8 @@ export function LinkedInChannelPreview({
                     >
                       {authorLabel}
                     </span>
-                    <span className="text-black/60 text-xs font-normal" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="text-black/60 text-xs font-normal">
-                      2nd
-                    </span>
                   </div>
+                  {headline ? (
                   <p
                     className={cn(
                       'truncate text-[color:var(--li-muted)] -mt-0.5',
@@ -204,8 +191,9 @@ export function LinkedInChannelPreview({
                     )}
                     style={{ '--li-muted': LI.textMuted } as CSSProperties}
                   >
-                    Your headline
+                    {headline}
                   </p>
+                  ) : null}
                   <div
                     className={cn(
                       'flex items-center gap-1 text-[color:var(--li-muted)]',
@@ -213,7 +201,7 @@ export function LinkedInChannelPreview({
                     )}
                     style={{ '--li-muted': LI.textMuted } as CSSProperties}
                   >
-                    <span>1d</span>
+                    <span>Now</span>
                     <span aria-hidden="true">
                       ·
                     </span>
@@ -414,69 +402,17 @@ export function LinkedInChannelPreview({
             <>
               <div
                 className={cn(
-                  'font-sans text-[color:var(--li-muted)]',
-                  isSidebar ? 'px-2 py-1.5 text-[0.62rem]' : isCarousel ? 'px-3 py-2 text-xs sm:px-4' : 'px-4 py-2.5 text-xs sm:text-sm',
-                )}
-                style={{ '--li-muted': LI.textMuted } as CSSProperties}
-              >
-                <div
-                  className={cn(
-                    'flex items-center justify-between gap-2 border-b border-[color:var(--li-line)]',
-                    isSidebar ? 'pb-1.5' : 'pb-2.5',
-                  )}
-                  style={{ '--li-line': LI.border } as CSSProperties}
-                >
-                  <div className="flex items-center gap-2">
-                    <div className="flex -space-x-1">
-                      <span
-                        className="z-30 flex h-[22px] w-[22px] items-center justify-center rounded-full text-white ring-2 ring-white"
-                        style={{ backgroundColor: LI.reactionLike }}
-                        title="Like"
-                      >
-                        <ThumbsUp className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
-                      </span>
-                      <span
-                        className="z-20 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#6DAE4F] text-white ring-2 ring-white"
-                        title="Celebrate"
-                      >
-                        <PartyPopper className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
-                      </span>
-                      <span
-                        className="z-10 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#DF704D] text-white ring-2 ring-white"
-                        title="Love"
-                      >
-                        <Heart className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
-                      </span>
-                      <span
-                        className="z-0 flex h-[22px] w-[22px] items-center justify-center rounded-full bg-[#C37D16] text-white ring-2 ring-white"
-                        title="Insightful"
-                      >
-                        <Lightbulb className="h-2.5 w-2.5" strokeWidth={2.5} aria-hidden />
-                      </span>
-                    </div>
-                    <span className="font-semibold text-black/70">{proof.reactions}</span>
-                  </div>
-                  <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
-                    <span>{proof.comments} comments</span>
-                    <span aria-hidden="true" className="text-black/25">
-                      ·
-                    </span>
-                    <span>{proof.reposts} reposts</span>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                className={cn(
-                  'grid grid-cols-4 font-sans px-1 sm:px-2 pt-1',
+                  'grid grid-cols-4 border-t border-[color:var(--li-line)] font-sans px-1 pt-1 sm:px-2',
                   isSidebar ? 'pb-1' : isCarousel ? 'pb-1' : 'pb-1.5',
                 )}
+                style={{ '--li-line': LI.border } as CSSProperties}
+                aria-hidden="true"
               >
                 {ACTIONS.map(({ label, icon: Icon }) => (
                   <div
                     key={label}
                     className={cn(
-                      'flex cursor-pointer items-center justify-center font-semibold text-[color:var(--li-soft)] transition-colors hover:bg-black/5 rounded-md',
+                      'flex cursor-default items-center justify-center rounded-md font-semibold text-[color:var(--li-soft)]',
                       isSidebar ? 'flex-col gap-0.5 py-1.5 text-[0.55rem]' : 'flex-col sm:flex-row gap-1 sm:gap-1.5 py-2 sm:py-2.5 text-[0.62rem] sm:text-[0.8rem]',
                     )}
                     style={{ '--li-soft': LI.textSoft } as CSSProperties}

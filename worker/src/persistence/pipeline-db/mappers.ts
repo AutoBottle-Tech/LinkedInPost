@@ -120,6 +120,7 @@ export function pipelineDbRowToFields(row: PipelineStateDbRow): Omit<SheetRow, '
     patternId: row.pattern_id ?? '',
     patternName: row.pattern_name ?? '',
     patternRationale: row.pattern_rationale ?? '',
+    publishError: row.publish_error ?? '',
   };
 }
 
@@ -238,5 +239,6 @@ export function mergeTopicWithPipeline(topic: TopicSheetEntry, pipeline: Pipelin
     patternId: baseFields.patternId,
     patternName: baseFields.patternName,
     patternRationale: baseFields.patternRationale,
+    publishError: baseFields.publishError,
   };
 }

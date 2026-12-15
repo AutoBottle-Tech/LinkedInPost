@@ -119,6 +119,7 @@ export interface GeminiTextGenerationOptions {
   temperature?: number;
   maxOutputTokens?: number;
   systemInstruction?: string;
+  signal?: AbortSignal;
 }
 
 export async function generateGeminiJson(
@@ -150,6 +151,7 @@ export async function generateGeminiJson(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
     },
   );
   if (!response.ok) {

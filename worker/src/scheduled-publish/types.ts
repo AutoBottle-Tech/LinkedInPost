@@ -16,4 +16,6 @@ export interface CancelScheduledPublishPayload {
   topicId: string;
   scheduledTime: string;
   channel?: string;
+  /** Owner of the armed task; the DO refuses to cancel it for anyone else. */
+  userId?: string;
 }

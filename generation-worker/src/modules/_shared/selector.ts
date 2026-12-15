@@ -5,58 +5,82 @@ import type { EnrichmentBundle, EnrichedTextVariant, ScoredVariant, VariantScore
 import { successFramework } from '../stickiness/index';
 import { viralStructures, engagementTriggers } from '../viral-patterns/index';
 import { buildKnowledgeContext } from './knowledgeLoader';
+import { getChannelLimit } from './channelLimits';
 
 // ---------------------------------------------------------------------------
 // Stage 1: Rule-based pre-filter
 // ---------------------------------------------------------------------------
 
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 800,
-  instagram: 150,
-  email: 1000,
-  gmail: 1000,
-  whatsapp: 160,
-  telegram: 300,
-};
-
 function hasHook(text: string): boolean {
-  const firstLine = text.split('\n')[0]?.trim() ?? '';
+  const firstLine = text.split('\n').find((l) => l.trim())?.trim() ?? '';
   return firstLine.split(/\s+/).length >= 3;
 }
 
-function ruleFilter(
+function hookKey(text: string): string {
+  return text.trim().slice(0, 50).toLowerCase();
+}
+
+/**
+ * Violations that make a variant unusable no matter what: empty, over the channel's hard limit,
+ * or containing a term the author explicitly banned. These are NEVER returned, not even as fallback.
+ */
+export function hardViolations(text: string, report: RequirementReport): string[] {
+  const out: string[] = [];
+  if (!text.trim()) out.push('empty');
+  if (text.length > getChannelLimit(report.channel).hard) out.push('over-length');
+  if (report.mustAvoid?.length) {
+    const lower = text.toLowerCase();
+    if (report.mustAvoid.some((term) => term.trim() && lower.includes(term.trim().toLowerCase()))) out.push('must-avoid');
+  }
+  return out;
+}
+
+/** Violations that lower quality but can be surfaced to the user (per-variant review flags them). */
+function softViolations(text: string, report: RequirementReport): string[] {
+  const out: string[] = [];
+  if (!hasHook(text)) out.push('no-hook');
+  if (report.mustInclude?.length) {
+    const lower = text.toLowerCase();
+    if (report.mustInclude.some((term) => term.trim() && !lower.includes(term.trim().toLowerCase()))) out.push('must-include');
+  }
+  return out;
+}
+
+/** Strict filter: keeps only variants that satisfy every rule (hard limit, hook, unique hook, mustInclude, mustAvoid). */
+export function ruleFilter(
   variants: EnrichedTextVariant[],
   report: RequirementReport,
 ): EnrichedTextVariant[] {
-  const maxChars = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? 3000;
   const seenHookStarts = new Set<string>();
 
   return variants.filter((v) => {
-    // Character limit
-    if (v.text.length > maxChars) return false;
-
-    // Hook present
-    if (!hasHook(v.text)) return false;
+    if (hardViolations(v.text, report).length > 0) return false;
+    if (softViolations(v.text, report).length > 0) return false;
 
     // No duplicate hook openings (first 50 chars)
-    const hookStart = v.text.slice(0, 50).toLowerCase();
-    if (seenHookStarts.has(hookStart)) return false;
-    seenHookStarts.add(hookStart);
-
-    // Must include
-    if (report.mustInclude?.length) {
-      const textLower = v.text.toLowerCase();
-      if (report.mustInclude.some((term) => !textLower.includes(term.toLowerCase()))) return false;
-    }
-
-    // Must avoid
-    if (report.mustAvoid?.length) {
-      const textLower = v.text.toLowerCase();
-      if (report.mustAvoid.some((term) => textLower.includes(term.toLowerCase()))) return false;
-    }
+    const key = hookKey(v.text);
+    if (seenHookStarts.has(key)) return false;
+    seenHookStarts.add(key);
 
     return true;
   });
+}
+
+/**
+ * Candidates rejected by the strict filter that are still safe to show (no hard violation).
+ * Ordered by fewest soft violations so the best "almost passing" variants top up first.
+ */
+function topUpCandidates(
+  all: EnrichedTextVariant[],
+  strict: EnrichedTextVariant[],
+  report: RequirementReport,
+): EnrichedTextVariant[] {
+  const strictSet = new Set(strict);
+  return all
+    .filter((v) => !strictSet.has(v) && hardViolations(v.text, report).length === 0)
+    .map((v, order) => ({ v, order, soft: softViolations(v.text, report).length }))
+    .sort((a, b) => a.soft - b.soft || a.order - b.order)
+    .map((x) => x.v);
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +183,20 @@ Return JSON:
 // Public API
 // ---------------------------------------------------------------------------
 
+export interface SelectionResult {
+  variants: ScoredVariant[];
+  warnings: string[];
+}
+
+function withDefaults(vs: EnrichedTextVariant[], rationale: string): ScoredVariant[] {
+  return vs.map((v) => ({ ...v, scores: defaultScores(rationale) }));
+}
+
+/**
+ * Pick up to `topN` variants. Strict rule-filtered variants rank first (LLM-judged when a provider exists); when fewer
+ * than `topN` survive, the gap is topped up from rejected candidates that have no hard violation. Result `index`
+ * values are renumbered 0..n-1 so the UI index equals the array position.
+ */
 export async function selectTopVariants(
   variants: EnrichedTextVariant[],
   bundle: EnrichmentBundle,
@@ -166,32 +204,46 @@ export async function selectTopVariants(
   env: Env,
   llmRef: LlmRef,
   topN = 4,
-): Promise<ScoredVariant[]> {
-  // Stage 1: Rule filter
-  const filtered = ruleFilter(variants, report);
+): Promise<SelectionResult> {
+  const warnings: string[] = [];
 
-  if (filtered.length === 0) {
-    return variants.slice(0, topN).map((v) => ({
-      ...v,
-      scores: defaultScores('No variants passed rule filter; using fallback'),
-    }));
-  }
+  // Stage 1: Rule filter (+ safe top-up candidates)
+  const strict = ruleFilter(variants, report);
+  const extras = topUpCandidates(variants, strict, report);
 
   // Stage 2: LLM judge (if available)
-  if (!hasAnyLlmProvider(env)) {
-    return filtered.slice(0, topN).map((v) => ({
-      ...v,
-      scores: defaultScores('No LLM available; using rule-filtered order'),
-    }));
+  let ranked: ScoredVariant[];
+  if (strict.length === 0) {
+    ranked = withDefaults(extras, 'No variant passed every rule; using closest candidates');
+  } else if (!hasAnyLlmProvider(env)) {
+    ranked = withDefaults(strict, 'No LLM available; using rule-filtered order');
+  } else {
+    try {
+      ranked = await llmJudge(strict, bundle, env, llmRef);
+    } catch {
+      ranked = withDefaults(strict, 'LLM judge failed; using rule-filtered order');
+      warnings.push('Variant scoring failed; variants are shown in generation order.');
+    }
   }
 
-  try {
-    const scored = await llmJudge(filtered, bundle, env, llmRef);
-    return scored.slice(0, topN);
-  } catch {
-    return filtered.slice(0, topN).map((v) => ({
-      ...v,
-      scores: defaultScores('LLM judge failed; using rule-filtered order'),
-    }));
+  let picked = ranked.slice(0, topN);
+  let toppedUp = 0;
+  if (strict.length > 0 && picked.length < topN) {
+    const fill = withDefaults(extras.slice(0, topN - picked.length), 'Topped up: did not meet every rule');
+    toppedUp = fill.length;
+    picked = [...picked, ...fill];
   }
+  if (strict.length === 0) toppedUp = picked.length;
+
+  if (toppedUp > 0) {
+    warnings.push(`${toppedUp} variant(s) did not satisfy every rule (hook / must-include) and were included to reach ${topN}; see per-variant review.`);
+  }
+  if (picked.length < topN) {
+    warnings.push(`Only ${picked.length} of ${topN} variants are available: the rest were empty, over the channel limit, or used banned terms.`);
+  }
+
+  return {
+    variants: picked.map((v, i) => ({ ...v, index: i })),
+    warnings,
+  };
 }

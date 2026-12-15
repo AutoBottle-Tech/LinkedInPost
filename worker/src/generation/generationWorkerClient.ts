@@ -24,6 +24,12 @@ export interface GenWorkerGenerateRequest {
   };
   /** Matches generation worker catalog (`GET /v1/llm/catalog`); omit to use default model for first configured provider. */
   llm?: { provider: 'gemini' | 'grok' | 'openrouter'; model: string };
+  /**
+   * Optional per-module model choices from the D1 `enrichment_*` settings, keyed by the module name
+   * without the prefix (persona, emotion, psychology, persuasion, copywriting, storytelling,
+   * image_strategy, vocabulary, trending). Modules not listed use the generation worker's default `llm`.
+   */
+  llmByModule?: Record<string, { provider: 'gemini' | 'grok' | 'openrouter'; model: string }>;
   newsResearchConfig?: unknown;
   skipImages?: boolean;
   imageGen?: { provider: string; model?: string };
@@ -35,6 +41,9 @@ export interface TextVariant {
   index: number;
   label: string;
   text: string;
+  /** Per-variant review emitted by the generation worker (passed through untouched). */
+  review?: unknown;
+  [extra: string]: unknown;
 }
 
 export interface ImageCandidate {
@@ -61,7 +70,10 @@ export interface GenWorkerGenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: { passed: boolean; verdict: string; summary: string };
+  /** Non-fatal problems reported by the generation worker (passed through untouched). */
+  warnings?: string[];
   trace: Record<string, unknown>;
+  [extra: string]: unknown;
 }
 
 export async function callGenerationWorker(

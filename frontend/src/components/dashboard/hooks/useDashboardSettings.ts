@@ -258,13 +258,15 @@ export function useDashboardSettings({
   }, [session.isAdmin, openrouterCatalogModels, allowedOpenrouterModels.length]);
 
   const effectiveAllowedGemini = session.isAdmin ? allowedGoogleModels : session.config.allowedGoogleModels;
-  const effectiveAllowedGrok = session.isAdmin
-    ? allowedGrokModels
-    : session.config.llm?.allowedGrokModels || [];
+  const effectiveAllowedGrok = useMemo(
+    () => (session.isAdmin ? allowedGrokModels : session.config.llm?.allowedGrokModels || []),
+    [session.isAdmin, allowedGrokModels, session.config.llm?.allowedGrokModels],
+  );
 
-  const effectiveAllowedOpenrouter = session.isAdmin
-    ? allowedOpenrouterModels
-    : session.config.llm?.allowedOpenrouterModels || [];
+  const effectiveAllowedOpenrouter = useMemo(
+    () => (session.isAdmin ? allowedOpenrouterModels : session.config.llm?.allowedOpenrouterModels || []),
+    [session.isAdmin, allowedOpenrouterModels, session.config.llm?.allowedOpenrouterModels],
+  );
 
   const availableModels = useMemo(() => {
     if (FEATURE_MULTI_PROVIDER_LLM && llmPrimaryProvider === 'grok') {
@@ -434,7 +436,6 @@ export function useDashboardSettings({
     gmailDefaultSubject,
     newsResearch,
     contentReview,
-    llmFallback,
     imageGenProvider,
     imageGenModel,
   ]);

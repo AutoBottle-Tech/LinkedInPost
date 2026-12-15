@@ -134,6 +134,7 @@ export function GenerationPanel({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <p className={`font-bold uppercase tracking-[0.2em] text-violet-700/90 ${compact ? 'text-[0.65rem]' : 'text-xs'}`}>Quick Change preview</p>
+              <p className="mt-1"><span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.65rem] font-semibold normal-case tracking-normal text-amber-700" data-testid="unsaved-preview-badge">Unsaved preview</span></p>
               <p className={`mt-2.5 text-ink font-medium ${compact ? 'line-clamp-4 text-xs leading-5' : 'line-clamp-6 text-sm leading-6'}`}>{quickChangePreview.replacementText}</p>
             </div>
             <Button
@@ -156,6 +157,11 @@ export function GenerationPanel({
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <p className={`font-bold uppercase tracking-[0.2em] text-violet-700/80 ${compact ? 'text-[0.65rem]' : 'text-xs'}`}>Preview {index + 1}</p>
+                  {(previewVariantSaveByIndex[index] ?? 'idle') === 'saved' ? (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[0.65rem] font-semibold text-emerald-700">Saved</span>
+                  ) : (
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[0.65rem] font-semibold normal-case tracking-normal text-amber-700" data-testid="unsaved-preview-badge">Unsaved preview</span>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     {onSavePreviewVariant ? (
                       <Button

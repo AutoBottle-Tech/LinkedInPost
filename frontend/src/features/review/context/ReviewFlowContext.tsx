@@ -1,11 +1,9 @@
-import { createContext } from 'react';
 import { DEFAULT_NEWS_RESEARCH_CONFIG } from '../../../services/configService';
 import { type ReviewFlowContextValue, type ReviewFlowEditorContextValue, type ReviewFlowProviderProps } from './types';
 import { useReviewFlowState } from './useReviewFlowState';
 import { useReviewFlowActions } from './useReviewFlowActions';
+import { ReviewFlowContext } from './reviewFlowContextObject';
 import { ReviewFlowEditorContext } from './ReviewFlowEditorContext';
-
-export const ReviewFlowContext = createContext<ReviewFlowContextValue | null>(null);
 
 export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
   const state = useReviewFlowState(props);
@@ -92,6 +90,7 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     onGetNewsResearchSnapshot: props.onGetNewsResearchSnapshot,
     onRunContentReview: props.onRunContentReview,
     onAfterContentReview: props.onAfterContentReview,
+    reviewFlag: props.reviewFlag ?? null,
     // State
     sheetRow: restState.sheetRow,
     setSheetRow: restState.setSheetRow,

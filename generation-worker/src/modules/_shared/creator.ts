@@ -3,6 +3,8 @@ import { generateLlmParsedJson } from '../../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport } from '../../types';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
 import type { EnrichmentBundle, EnrichedTextVariant } from './types';
+import { getChannelLimit, resolveTargetChars } from './channelLimits';
+import { hookFormulasForPattern } from '../copywriting/index';
 
 interface LlmGroupResponse {
   variants: Array<{
@@ -11,15 +13,6 @@ interface LlmGroupResponse {
     hookType: string;
   }>;
 }
-
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 800,
-  instagram: 150,
-  email: 1000,
-  gmail: 1000,
-  whatsapp: 160,
-  telegram: 300,
-};
 
 function buildResearchBlock(articles: ResearchArticleRef[]): string {
   if (articles.length === 0) return 'No research — write from general knowledge.';
@@ -79,7 +72,8 @@ function buildGroupPrompt(
   report: RequirementReport,
   research: ResearchArticleRef[],
   assets: ComposableAssets,
-  maxChars: number,
+  targetChars: number,
+  hardChars: number,
 ): string {
   return `You are an expert content writer. Write ${group.variantCount} post variants using the enrichment signals below.
 
@@ -155,8 +149,11 @@ RESEARCH: ${buildResearchBlock(research)}
 
 ${buildAssetsBlock(assets)}
 
+HOOK FORMULAS (pick one, fill with specifics; keep the first line short):
+${hookFormulasForPattern(pattern.id)}
+
 Write exactly ${group.variantCount} variants. Each MUST:
-1. Stay under ${maxChars} characters
+1. Aim for about ${targetChars} characters and NEVER exceed ${hardChars}. Use real paragraph breaks (blank lines between short paragraphs)
 2. Follow the ${group.emphasis.split('.')[0].toLowerCase()} emphasis
 3. Be complete and publication-ready
 4. Use the designated hook type and emotional arc
@@ -178,34 +175,50 @@ export async function createEnrichedVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<EnrichedTextVariant[]> {
-  const maxChars = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? 3000;
+  const targetChars = resolveTargetChars(report.channel, pattern.maxPostChars);
+  const hardChars = getChannelLimit(report.channel).hard;
+  const errors: string[] = [];
 
-  // Run 4 groups in parallel
+  async function runGroup(group: GroupConfig): Promise<LlmGroupResponse['variants']> {
+    const prompt = buildGroupPrompt(group, bundle, pattern, report, research, assets, targetChars, hardChars);
+    const result = await generateLlmParsedJson<LlmGroupResponse>(env, llmRef, prompt, {
+      temperature: 0.8,
+      // 3 variants x up to 3000 chars each ~ 6750 tokens of content + JSON overhead.
+      maxOutputTokens: 16384,
+    });
+    const list = Array.isArray(result.variants) ? result.variants : [];
+    return list.filter((v) => typeof v?.text === 'string' && v.text.trim().length > 0);
+  }
+
+  // Run 4 groups in parallel; each group gets one retry because a single malformed/empty LLM response is common.
   const groupResults = await Promise.all(
     GROUPS.map(async (group, groupIdx) => {
-      const prompt = buildGroupPrompt(group, bundle, pattern, report, research, assets, maxChars);
-      try {
-        const result = await generateLlmParsedJson<LlmGroupResponse>(env, llmRef, prompt, {
-          temperature: 0.8,
-          // 3 variants × up to 3000 chars each ≈ 6750 tokens of content + JSON overhead.
-          maxOutputTokens: 16384,
-        });
-        if (!Array.isArray(result.variants)) return [];
-        return result.variants.map((v, i) => ({
-          index: groupIdx * 3 + i,
-          label: v.label ?? `${group.name} ${String.fromCharCode(65 + i)}`,
-          text: v.text ?? '',
-          emphasisGroup: group.name,
-          signalWeights: group.signalWeights,
-          hookType: v.hookType ?? bundle.copy.hookType,
-          persuasionFramework: bundle.persuasion.framework,
-          emotionalArc: bundle.emotion.arc,
-        }));
-      } catch {
-        return [];
+      let list: LlmGroupResponse['variants'] = [];
+      for (let attempt = 0; attempt < 2 && list.length === 0; attempt++) {
+        try {
+          list = await runGroup(group);
+        } catch (e) {
+          errors.push(`${group.name}: ${e instanceof Error ? e.message : String(e)}`);
+        }
       }
+      return list.map((v, i) => ({
+        index: groupIdx * 3 + i,
+        label: v.label ?? `${group.name} ${String.fromCharCode(65 + i)}`,
+        text: v.text,
+        emphasisGroup: group.name,
+        signalWeights: group.signalWeights,
+        hookType: v.hookType ?? bundle.copy.hookType,
+        persuasionFramework: bundle.persuasion.framework,
+        emotionalArc: bundle.emotion.arc,
+      }));
     }),
   );
 
-  return groupResults.flat().filter((v) => v.text.length > 0);
+  const all = groupResults.flat();
+  if (all.length === 0) {
+    throw new Error(
+      `Creator: the model returned no usable variants${errors.length ? ` (${errors[0].slice(0, 200)})` : ''}. Try again or pick a different model.`,
+    );
+  }
+  return all;
 }

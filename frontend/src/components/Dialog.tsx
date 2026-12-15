@@ -3,7 +3,6 @@ import {
   Dialog as ShadcnDialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
@@ -21,6 +20,12 @@ interface DialogProps {
   children?: ReactNode;
 }
 
+/**
+ * Modal alert / confirm. Built on Base UI's dialog, which traps focus, restores it on close and
+ * closes on Escape (routed to `onCancel`; for a plain alert that resolves the same as OK).
+ * There is no separate close (X) button: the explicit action buttons are the only controls, so
+ * nothing is redundant.
+ */
 export function Dialog({
   open,
   title,
@@ -33,42 +38,28 @@ export function Dialog({
 }: DialogProps) {
   return (
     <ShadcnDialog open={open} onOpenChange={(isOpen) => !isOpen && onCancel()}>
-      <DialogContent showCloseButton={true} className="glass-panel-strong sm:max-w-md bg-white/90 border-white/60 p-6 shadow-lift backdrop-blur-2xl">
+      <DialogContent
+        showCloseButton={false}
+        role={cancelLabel ? 'alertdialog' : 'dialog'}
+        className="glass-panel-strong bg-white/95 border-white/60 p-6 shadow-lift backdrop-blur-2xl sm:max-w-md"
+      >
         <DialogHeader className="gap-0 text-left">
-          <DialogTitle className="font-heading text-lg font-semibold text-ink">{title}</DialogTitle>
-          <DialogDescription className="mt-2 text-sm leading-6 text-muted">
-            {description}
-          </DialogDescription>
+          <DialogTitle className="font-heading text-lg font-semibold leading-snug text-ink">{title}</DialogTitle>
+          <DialogDescription className="mt-2 text-sm leading-6 text-muted">{description}</DialogDescription>
         </DialogHeader>
 
-        {children ? <div className="mt-4">{children}</div> : null}
+        {children ? <div className="mt-1">{children}</div> : null}
 
-        <DialogFooter
-          className={
-            cancelLabel
-              ? 'mx-0 mb-0 mt-6 flex flex-col-reverse gap-3 rounded-xl border border-slate-200/80 bg-slate-50/95 p-4 shadow-inner sm:flex-row sm:justify-end'
-              : 'mx-0 mb-0 mt-6 flex flex-row justify-end rounded-xl border border-slate-200/80 bg-slate-50/95 p-4 shadow-inner'
-          }
-        >
+        <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           {cancelLabel ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onCancel}
-              className="h-auto rounded-xl border-slate-200 bg-white px-4 py-3 font-semibold text-ink shadow-sm transition-colors hover:bg-slate-50"
-            >
+            <Button type="button" variant="secondary" onClick={onCancel} autoFocus>
               {cancelLabel}
             </Button>
           ) : null}
-          <Button
-            type="button"
-            variant="primary"
-            onClick={onConfirm}
-            className="h-auto rounded-xl px-4 py-3 font-semibold shadow-sm"
-          >
+          <Button type="button" variant="primary" onClick={onConfirm} autoFocus={!cancelLabel}>
             {confirmLabel}
           </Button>
-        </DialogFooter>
+        </div>
       </DialogContent>
     </ShadcnDialog>
   );

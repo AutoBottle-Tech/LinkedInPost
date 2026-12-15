@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { WORKSPACE_PATHS } from '../topic-navigation/utils/workspaceRoutes';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { SheetRow } from '../../services/sheets';
@@ -92,7 +94,13 @@ export function ResearcherPanel({
   if (!newsResearch.enabled) {
     return (
       <section className="rounded-xl border border-dashed border-violet-200/60 bg-white/50 p-3 text-xs text-muted">
-        Turn on <strong className="text-ink">News research</strong> in Settings → News to fetch articles here.
+        <Link
+          to={`${WORKSPACE_PATHS.settings}#settings-news`}
+          className="font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          Turn on News research in Settings → News
+        </Link>{' '}
+        to fetch articles here.
       </section>
     );
   }

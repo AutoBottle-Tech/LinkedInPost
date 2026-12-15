@@ -1,3 +1,4 @@
+import { resolveScope } from '../db/scope';
 import type { LlmRef } from './types';
 
 export type LlmSettingKey =
@@ -48,13 +49,18 @@ function toRef(row: LlmSettingRow): LlmRef | null {
   return null;
 }
 
+/**
+ * `userId` only matters when `spreadsheetId` is '' (D1-only tenant): settings are then stored per user.
+ */
 export async function getLlmSettingsFromD1(
   db: D1Database,
   spreadsheetId: string,
+  userId = '',
 ): Promise<Partial<LlmSettingsMap>> {
+  const scope = resolveScope(spreadsheetId, userId);
   const result = await db
-    .prepare('SELECT setting_key, provider, model FROM workspace_llm_settings WHERE spreadsheet_id = ?')
-    .bind(spreadsheetId)
+    .prepare('SELECT setting_key, provider, model FROM workspace_llm_settings WHERE spreadsheet_id = ?1 AND user_id = ?2')
+    .bind(scope.spreadsheetId, scope.userId)
     .all<LlmSettingRow>();
 
   const out: Partial<LlmSettingsMap> = {};
@@ -72,17 +78,19 @@ export async function setLlmSettingInD1(
   spreadsheetId: string,
   key: LlmSettingKey,
   ref: LlmRef,
+  userId = '',
 ): Promise<void> {
+  const scope = resolveScope(spreadsheetId, userId);
   await db
     .prepare(
-      `INSERT INTO workspace_llm_settings (spreadsheet_id, setting_key, provider, model, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(spreadsheet_id, setting_key) DO UPDATE SET
+      `INSERT INTO workspace_llm_settings (spreadsheet_id, user_id, setting_key, provider, model, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))
+       ON CONFLICT(spreadsheet_id, user_id, setting_key) DO UPDATE SET
          provider = excluded.provider,
          model = excluded.model,
          updated_at = excluded.updated_at`,
     )
-    .bind(spreadsheetId, key, ref.provider, ref.model)
+    .bind(scope.spreadsheetId, scope.userId, key, ref.provider, ref.model)
     .run();
 }
 
@@ -99,8 +107,9 @@ export async function seedLlmSettingsIfEmpty(
     contentReview?: { textRef?: LlmRef; visionRef?: LlmRef };
   },
   defaultModel: string,
+  userId = '',
 ): Promise<LlmSettingsMap> {
-  const existing = await getLlmSettingsFromD1(db, spreadsheetId);
+  const existing = await getLlmSettingsFromD1(db, spreadsheetId, userId);
 
   const allPresent = LLM_SETTING_KEYS.every((k) => existing[k] !== undefined);
   if (allPresent) {
@@ -137,7 +146,7 @@ export async function seedLlmSettingsIfEmpty(
   const writes: Promise<void>[] = [];
   for (const key of LLM_SETTING_KEYS) {
     if (!existing[key]) {
-      writes.push(setLlmSettingInD1(db, spreadsheetId, key, seeds[key]));
+      writes.push(setLlmSettingInD1(db, spreadsheetId, key, seeds[key], userId));
     }
   }
   if (writes.length > 0) {

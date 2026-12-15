@@ -221,7 +221,13 @@ export function useReviewFlowActions(
     setGenerationLoading('quick-change');
     try {
       const preview = await onGenerateQuickChange(buildGenerationRequest());
-      setQuickChangePreview(preview);
+      // null = the request failed and the caller already told the user; keep the previous preview.
+      if (preview) setQuickChangePreview(preview);
+    } catch (error) {
+      void showAlert({
+        title: 'Quick change failed',
+        description: error instanceof Error ? error.message : 'Could not generate a quick change. Please try again.',
+      });
     } finally {
       setGenerationLoading(null);
     }
@@ -241,9 +247,17 @@ export function useReviewFlowActions(
     setGenerationLoading('variants');
     try {
       const preview = await onGenerateVariants(buildGenerationRequest());
-      setVariantsPreview(preview);
-      setPreviewVariantSaveByIndex({});
-      setPreviewVariantSaveErrors({});
+      // null = the request failed and the caller already told the user; keep the previous previews.
+      if (preview) {
+        setVariantsPreview(preview);
+        setPreviewVariantSaveByIndex({});
+        setPreviewVariantSaveErrors({});
+      }
+    } catch (error) {
+      void showAlert({
+        title: 'Could not generate variants',
+        description: error instanceof Error ? error.message : 'Variant generation failed. Please try again.',
+      });
     } finally {
       setGenerationLoading(null);
     }
@@ -435,7 +449,8 @@ export function useReviewFlowActions(
   };
 
   const handleApprove = async () => {
-    if (!(editorText || '').trim()) {
+    const text = (editorText || '').trim();
+    if (!text) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
@@ -456,7 +471,7 @@ export function useReviewFlowActions(
       const urlsForSheet = await ensureSelectedImagesStored();
       const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForSheet);
       await onApprove(
-        editorText.trim(),
+        text,
         selectedImageId,
         formattedTime,
         emailTo,
@@ -477,7 +492,8 @@ export function useReviewFlowActions(
   };
 
   const handlePublishNow = async () => {
-    if (!(editorText || '').trim()) {
+    const text = (editorText || '').trim();
+    if (!text) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
@@ -513,7 +529,7 @@ export function useReviewFlowActions(
       const urlsForPublish = await ensureSelectedImagesStored();
       const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForPublish);
       await onPublishNow(
-        editorText.trim(),
+        text,
         selectedImageId,
         formattedTime,
         emailTo,
@@ -534,7 +550,8 @@ export function useReviewFlowActions(
   };
 
   const handleSaveDraft = async () => {
-    if (!(editorText || '').trim()) {
+    const text = (editorText || '').trim();
+    if (!text) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
@@ -544,18 +561,18 @@ export function useReviewFlowActions(
       const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForSheet);
       const slot = editorVariantIndex ?? 0;
       const merged = [
-        slot === 0 ? editorText.trim() : (sheetRow.variant1 ?? ''),
-        slot === 1 ? editorText.trim() : (sheetRow.variant2 ?? ''),
-        slot === 2 ? editorText.trim() : (sheetRow.variant3 ?? ''),
-        slot === 3 ? editorText.trim() : (sheetRow.variant4 ?? ''),
+        slot === 0 ? text : (sheetRow.variant1 ?? ''),
+        slot === 1 ? text : (sheetRow.variant2 ?? ''),
+        slot === 2 ? text : (sheetRow.variant3 ?? ''),
+        slot === 3 ? text : (sheetRow.variant4 ?? ''),
       ];
       const updatedRow = await onSaveVariants(sheetRow, merged, {
-        selectedText: editorText.trim(),
+        selectedText: text,
         selectedImageId,
         selectedImageUrlsJson,
       });
       setSheetRow(updatedRow);
-      setEditorBaselineText(editorText.trim());
+      setEditorBaselineText(text);
       void showAlert({ title: 'Saved', description: 'Draft saved.' });
     } catch (error) {
       void showAlert({
@@ -620,7 +637,7 @@ export function useReviewFlowActions(
       return;
     }
 
-    const t = sheetRow.topic.trim();
+    const t = (sheetRow.topic || '').trim();
     const topicLabel = t ? truncateTopicForUi(t) : 'Topic';
 
     setChrome({
@@ -635,11 +652,11 @@ export function useReviewFlowActions(
           {
             key: 'topic',
             label: topicLabel,
-            labelTitle: topicNeedsFullTooltip(sheetRow.topic) ? t : undefined,
+            labelTitle: topicNeedsFullTooltip(sheetRow.topic || '') ? t : undefined,
           },
           {
             key: 'phase',
-            label: showPickPhase ? 'Choose variant' : 'Refine',
+            label: showPickPhase ? 'Choose variant' : 'Edit & approve',
             current: true,
           },
         ],

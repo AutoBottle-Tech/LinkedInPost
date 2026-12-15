@@ -7,9 +7,14 @@ import { Button } from '@/components/ui/button'
 import { Dashboard } from './components/dashboard'
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
+import { toastError, toastInfo, toastSuccess } from './lib/toast'
+import { ToastHost } from './lib/ToastHost'
+import { oauthProviderLabel, oauthReturnUrl } from './lib/oauthReturn'
+import { OAuthCallbackPage } from './pages/OAuthCallbackPage'
 import { WorkspaceShell } from './components/workspace/WorkspaceShell'
 import { type WorkspaceNavPage } from './components/workspace/AppSidebar'
-import { BackendApi, isAuthErrorMessage, type AppSession, type SocialIntegration } from './services/backendApi'
+import { BackendApi, isUnauthorizedError, type AppSession, type SocialIntegration } from './services/backendApi'
 import type { LlmProviderId, LlmModelOption as GoogleModelOption } from '@repo/llm-core'
 import {
   workspaceRouterBasename,
@@ -94,7 +99,9 @@ function WorkspaceSession({
         ? 'campaign'
         : path.startsWith(WORKSPACE_PATHS.usage)
           ? 'usage'
-          : 'topics'
+          : path.startsWith(WORKSPACE_PATHS.connections)
+            ? 'connections'
+            : 'topics'
   const lockMainScroll = isWorkspaceTopicReviewPath(location.pathname)
   const autoCollapseMainSidebar = isTopicEditorWorkspacePath(location.pathname)
 
@@ -115,6 +122,7 @@ function WorkspaceSession({
         setErrorMessage('')
       }}
     >
+      <PageErrorBoundary resetKey={location.pathname}>
       <Dashboard
         idToken={idToken}
         session={session}
@@ -131,6 +139,7 @@ function WorkspaceSession({
         }}
         onAuthExpired={onAuthExpired}
       />
+      </PageErrorBoundary>
     </WorkspaceShell>
   )
 }
@@ -218,6 +227,53 @@ function PostLoginDeepLinkRestore({
   return null
 }
 
+/**
+ * Handles the return from the full-page OAuth fallback (popup blocked): the worker redirects back with
+ * `?connected=<provider>` or `?connect_error=<provider>`. Shows a toast, refreshes the connection list and
+ * strips the params so a reload does not repeat the toast.
+ */
+function OAuthReturnHandler({
+  idToken,
+  api,
+  setIntegrations,
+}: {
+  idToken: string | null
+  api: BackendApi
+  setIntegrations: Dispatch<SetStateAction<SocialIntegration[]>>
+}) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const handledRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const connected = params.get('connected')
+    const failed = params.get('connect_error')
+    if (!connected && !failed) {
+      handledRef.current = null
+      return
+    }
+    const signature = `${connected ?? ''}|${failed ?? ''}`
+    if (handledRef.current === signature) return
+    if (!idToken) return // wait for sign-in; the params survive via the post-login redirect
+    handledRef.current = signature
+
+    if (connected) {
+      toastSuccess(`${oauthProviderLabel(connected)} connected`, 'You can now publish to this channel.')
+      void api.getIntegrations(idToken).then(setIntegrations).catch((err) => console.error('Refresh integrations failed:', err))
+    } else if (failed) {
+      toastError(`Could not connect ${oauthProviderLabel(failed)}`, params.get('connect_error_message') || 'Please try again.')
+    }
+    params.delete('connected')
+    params.delete('connect_error')
+    params.delete('connect_error_message')
+    const rest = params.toString()
+    navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true })
+  }, [location.pathname, location.search, idToken, api, setIntegrations, navigate])
+
+  return null
+}
+
 function App() {
   const api = useMemo(() => new BackendApi(), [])
   const [idToken, setIdToken] = useState<string | null>(() => readInitialIdToken())
@@ -268,7 +324,7 @@ function App() {
         console.error('Failed to bootstrap backend session:', error)
         setErrorMessage(message)
 
-        if (isAuthErrorMessage(message)) {
+        if (isUnauthorizedError(error)) {
           googleLogout()
           localStorage.removeItem(STORED_ID_TOKEN_KEY)
           setIdToken(null)
@@ -303,23 +359,31 @@ function App() {
         gmail: 'startGmailAuth',
       } as const
       const method = actionMap[provider]
-      const result = await api[method](idToken)
+      const result = await api[method](idToken, oauthReturnUrl())
       const { authorizationUrl } = result
 
       const popup = window.open(authorizationUrl, 'oauth', 'width=500,height=700,left=200,top=100')
+      if (!popup) {
+        // Popup blocked: continue in this window; the worker returns to /oauth/callback?connected=<provider>.
+        window.location.assign(authorizationUrl)
+        return
+      }
 
       await new Promise<void>((resolve, reject) => {
+        function cleanup() {
+          clearInterval(timer)
+          window.removeEventListener('message', onMessage)
+        }
         const timer = setInterval(() => {
-          if (popup?.closed) {
-            clearInterval(timer)
+          if (popup.closed) {
+            cleanup()
             resolve()
           }
         }, 500)
 
         function onMessage(event: MessageEvent) {
           if (event.data?.source !== 'channel-bot-oauth') return
-          window.removeEventListener('message', onMessage)
-          clearInterval(timer)
+          cleanup()
           if (event.data.ok) {
             resolve()
           } else {
@@ -331,12 +395,25 @@ function App() {
 
       const updated = await api.getIntegrations(idToken)
       setIntegrations(updated)
+      if (updated.some((i) => i.provider === provider && !i.needsReauth)) {
+        toastSuccess(`${oauthProviderLabel(provider)} connected`, 'You can now publish to this channel.')
+      } else {
+        toastInfo(`${oauthProviderLabel(provider)} was not connected`, 'The window was closed before the connection finished.')
+      }
     } catch (err) {
       console.error('OAuth connect failed:', err)
+      if (isUnauthorizedError(err)) {
+        handleAuthExpired()
+      } else {
+        toastError(
+          `Could not connect ${oauthProviderLabel(provider)}`,
+          err instanceof Error ? err.message : 'Please try again.',
+        )
+      }
     } finally {
       setConnecting(null)
     }
-  }, [idToken, api])
+  }, [idToken, api, handleAuthExpired])
 
   const handleDisconnect = useCallback(async (provider: string) => {
     if (!idToken) return
@@ -345,8 +422,16 @@ function App() {
       setIntegrations((prev) => prev.filter((i) => i.provider !== provider))
     } catch (err) {
       console.error('Disconnect failed:', err)
+      if (isUnauthorizedError(err)) {
+        handleAuthExpired()
+      } else {
+        toastError(
+          `Could not disconnect ${oauthProviderLabel(provider)}`,
+          err instanceof Error ? err.message : 'Please try again.',
+        )
+      }
     }
-  }, [idToken, api])
+  }, [idToken, api, handleAuthExpired])
 
   const handleCompleteOnboarding = useCallback(async (spreadsheetId?: string, driveAccessToken?: string) => {
     if (!idToken) return
@@ -373,7 +458,9 @@ function App() {
     <AlertProvider>
       <BrowserRouter {...(routerBasename ? { basename: routerBasename } : {})}>
         <PostLoginDeepLinkRestore idToken={idToken} session={session} />
+        <OAuthReturnHandler idToken={idToken && session ? idToken : null} api={api} setIntegrations={setIntegrations} />
         <Routes>
+          <Route path="/oauth/callback" element={<OAuthCallbackPage />} />
           <Route path="/terms" element={<TermsOfServicePage />} />
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
           <Route
@@ -562,6 +649,7 @@ function App() {
           />
         </Routes>
       </BrowserRouter>
+      <ToastHost />
     </AlertProvider>
     </ErrorBoundary>
   )

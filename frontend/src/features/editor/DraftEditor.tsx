@@ -65,7 +65,7 @@ export function DraftEditor({
   const [, bumpHistoryUi] = useReducer((n: number) => n + 1, 0);
 
   if (historyRef.current === null) {
-    historyRef.current = [{ value, start: value.length, end: value.length }]; // eslint-disable-line react-hooks/refs
+    historyRef.current = [{ value, start: value.length, end: value.length }];
     historyIndexRef.current = 0; // eslint-disable-line react-hooks/refs
   }
 

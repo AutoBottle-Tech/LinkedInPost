@@ -3,9 +3,13 @@ import { Button } from '@/components/ui/button';
 import { cn } from '../../../lib/cn';
 import { ChannelPostPreview } from '../../../components/channel-previews/ChannelPostPreview';
 import { useReviewFlow } from '../../review/context/useReviewFlow';
+import { useGenerationMeta } from '../../../hooks/useGenerationMeta';
+import { variantMetaForSlot } from '../../../lib/generationMeta';
+import { VariantMetaRow } from './VariantMeta';
 
 export function VariantCarousel() {
   const {
+    row,
     sheetVariants,
     pickCarouselIndex,
     setPickCarouselIndex,
@@ -18,6 +22,7 @@ export function VariantCarousel() {
     handleLoadSheetVariant,
     handleOpenMediaFromPickTile,
   } = useReviewFlow();
+  const generationMeta = useGenerationMeta(row?.topicId);
 
   return (
     <>
@@ -90,6 +95,7 @@ export function VariantCarousel() {
                   onToggleExpanded={() => undefined}
                   onOpenMedia={() => handleOpenMediaFromPickTile(index)}
                 />
+                <VariantMetaRow meta={variantMetaForSlot(generationMeta, variant.originalIndex, variant.text)} />
               </div>
             ))}
           </div>

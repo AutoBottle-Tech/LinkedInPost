@@ -194,6 +194,150 @@
         "mood": "reflective, journey, growth",
         "searchKeywords": ["retrospective", "lessons", "growth", "experience", "timeline"]
       }
+    },
+    {
+      "id": "week-in-review",
+      "version": "1.0.0",
+      "name": "Week in Review Recap",
+      "maxPostChars": 1200,
+      "tags": {
+        "channels": ["linkedin", "email", "instagram"],
+        "audience": ["professionals", "followers", "team"],
+        "tone": ["honest", "reflective", "casual", "personal"],
+        "jtbd": ["build-consistency", "share-progress", "build-connection", "recap"],
+        "factual": false
+      },
+      "whenToUse": "Use for a weekly recap of what you shipped, learned or saw in your industry. Works best as a recurring format with one honest lowlight and one clear theme. Not for single-topic announcements.",
+      "outline": "1. Hook: one highlight, lowlight or surprise from the week\n2. Recap: 3-5 specific items (numbers, names), at least one that did not go well\n3. Theme: one sentence on what the week reveals\n4. Next week: what you are watching or doing\n5. CTA: ask readers for their highlight or lowlight",
+      "writerSnippet": "Be specific (raised $X, got 47 rejections). Include one honest lowlight. Short lines, one item per line. Close with an easy-to-answer question about the reader's own week.",
+      "fewShotLines": [
+        "Week 14 update: I got this wrong.",
+        "3 things happened this week that I didn't expect."
+      ],
+      "imageHints": {
+        "mood": "calm, reflective, calendar or notebook feel",
+        "searchKeywords": ["weekly review", "notebook", "planning", "reflection"]
+      }
+    },
+    {
+      "id": "event-insight",
+      "version": "1.0.0",
+      "name": "Event Insight Extract",
+      "maxPostChars": 1100,
+      "tags": {
+        "channels": ["linkedin", "instagram", "email"],
+        "audience": ["professionals", "industry peers"],
+        "tone": ["insightful", "curious", "credible"],
+        "jtbd": ["share-insight", "build-authority", "network"],
+        "factual": false
+      },
+      "whenToUse": "Use after attending a conference, panel, meetup or dinner when one real insight from the room is worth sharing with people who were not there. Not for generic 'great event, thanks for having me' posts.",
+      "outline": "1. Hook: the single most interesting thing you heard or saw\n2. Context: event name, who spoke, what the moment was\n3. The insight: the quote or observation, specific not vague\n4. Your read: what it means beyond the obvious\n5. Implication for the industry\n6. CTA: is this directionally right?",
+      "writerSnippet": "Lead with the insight, not the event. Name the speaker and event once. Add your own take, including the uncomfortable implication. Ask whether the reader agrees.",
+      "fewShotLines": [
+        "The best thing I heard at SaaStr wasn't from the stage.",
+        "Everyone at the summit was talking about AI agents. I was thinking about onboarding."
+      ],
+      "imageHints": {
+        "mood": "candid, conference stage or hallway, natural light",
+        "searchKeywords": ["conference", "panel discussion", "networking event", "keynote"]
+      }
+    },
+    {
+      "id": "satirical",
+      "version": "1.0.0",
+      "name": "Satirical Observation",
+      "maxPostChars": 800,
+      "tags": {
+        "channels": ["linkedin", "instagram", "whatsapp"],
+        "audience": ["professionals", "industry peers"],
+        "tone": ["humorous", "witty", "playful", "sarcastic", "deadpan"],
+        "jtbd": ["entertain", "build-personality", "go-viral", "build-connection"],
+        "factual": false
+      },
+      "whenToUse": "Use to poke gentle fun at an industry cliche, meeting habit or corporate jargon with humor. Punch at behaviours and ideas, never at people. Skip when the topic is sensitive or the brand voice is strictly formal.",
+      "outline": "1. Setup: state the absurd norm completely seriously\n2. Build: stack 2-3 escalating examples\n3. Punchline: the twist that lands the joke\n4. Truth: one line of real critique (optional)\n5. CTA: invite readers to add their own examples",
+      "writerSnippet": "Deadpan beats loud. Specific, recognisable details make the joke land. Save the strongest example for last and keep it kind.",
+      "fewShotLines": [
+        "Signs you work in tech: you scheduled a meeting to plan the agenda of another meeting.",
+        "'Let's circle back' = I have no intention of ever discussing this again."
+      ],
+      "imageHints": {
+        "mood": "light, ironic, office-life humor",
+        "searchKeywords": ["office humor", "meeting", "corporate jargon", "coffee"]
+      }
+    },
+    {
+      "id": "appreciation",
+      "version": "1.0.0",
+      "name": "Appreciation and Recognition",
+      "maxPostChars": 1000,
+      "tags": {
+        "channels": ["linkedin", "instagram", "whatsapp", "email"],
+        "audience": ["colleagues", "team", "community", "mentors"],
+        "tone": ["warm", "grateful", "sincere", "personal"],
+        "jtbd": ["recognise-others", "build-connection", "build-culture", "thank"],
+        "factual": false
+      },
+      "whenToUse": "Use to publicly thank a specific person, team, mentor or community for something specific they did. Vague 'so grateful for my amazing team' posts do not qualify; name the person and the moment.",
+      "outline": "1. Hook: the specific action or quality you are recognising\n2. Who: who they are and what they do\n3. The moment: exactly what happened\n4. Why it matters: what it cost them and what it meant\n5. Broader point: what this teaches about the value\n6. CTA: invite others to recognise someone",
+      "writerSnippet": "Specific beats effusive: name the person, the moment and the effect. Say what it revealed about their character. Finish by thanking them directly.",
+      "fewShotLines": [
+        "Priya did something I want to say out loud.",
+        "Five years ago someone gave me an hour I didn't deserve. I've never thanked them publicly. Until now."
+      ],
+      "imageHints": {
+        "mood": "warm, human, candid team moment",
+        "searchKeywords": ["team celebration", "thank you", "mentor", "handshake"]
+      }
+    },
+    {
+      "id": "announcement",
+      "version": "1.0.0",
+      "name": "Announcement / Launch",
+      "maxPostChars": 900,
+      "tags": {
+        "channels": ["linkedin", "email", "instagram", "telegram", "whatsapp"],
+        "audience": ["customers", "followers", "professionals"],
+        "tone": ["excited", "clear", "confident", "professional"],
+        "jtbd": ["announce", "drive-signups", "launch", "promote"],
+        "factual": false
+      },
+      "whenToUse": "Use for a launch, new role, release, event or milestone the audience should act on. Needs a concrete what, who it is for and one next step. Not for opinion or storytelling posts.",
+      "outline": "1. Hook: what is new, in plain words\n2. Why it exists: the problem it solves\n3. What you get: 3 concrete benefits or features\n4. Proof or backstory: one specific detail\n5. CTA: one clear next step (link goes in the first comment on LinkedIn)",
+      "writerSnippet": "Lead with the news in the first line. Benefits over features, numbers over adjectives. One call to action, no hype words.",
+      "fewShotLines": [
+        "We just shipped [feature]. It cuts [task] from 2 hours to 10 minutes.",
+        "Today I'm starting a new chapter at [company]."
+      ],
+      "imageHints": {
+        "mood": "clean, bold, product or milestone focus",
+        "searchKeywords": ["product launch", "announcement", "milestone", "new beginning"]
+      }
+    },
+    {
+      "id": "poll-question",
+      "version": "1.0.0",
+      "name": "Poll / Discussion Question",
+      "maxPostChars": 600,
+      "tags": {
+        "channels": ["linkedin", "instagram", "telegram", "whatsapp"],
+        "audience": ["professionals", "community", "followers"],
+        "tone": ["curious", "conversational", "friendly"],
+        "jtbd": ["spark-discussion", "research-audience", "engage", "build-connection"],
+        "factual": false
+      },
+      "whenToUse": "Use to start a conversation or quickly learn what your audience thinks. Works when you can offer 2-4 clear options or one easy-to-answer question. Not for explaining a long argument.",
+      "outline": "1. Hook: the question or dilemma in one line\n2. Context: 2 lines on why you are asking\n3. Options: 2-4 clearly labeled choices (A/B/C) or one concrete prompt\n4. CTA: ask people to vote or comment their pick and why",
+      "writerSnippet": "Make the question easy to answer in a few words. Offer concrete options, share your own lean last, and promise to report back with results.",
+      "fewShotLines": [
+        "Remote, hybrid or office: which actually made your team better?",
+        "What's one tool you'd never give up? I'll go first."
+      ],
+      "imageHints": {
+        "mood": "simple, graphic, question mark or two-option visual",
+        "searchKeywords": ["poll", "question", "vote", "decision"]
+      }
     }
   ]
 }

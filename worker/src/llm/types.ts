@@ -23,4 +23,6 @@ export interface LlmWorkspaceConfig {
 export interface LlmGenerationOptions {
   temperature?: number;
   maxOutputTokens?: number;
+  /** Aborts the provider HTTP call (e.g. `AbortSignal.timeout(45_000)`). */
+  signal?: AbortSignal;
 }

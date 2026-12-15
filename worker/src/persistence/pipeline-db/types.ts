@@ -35,6 +35,7 @@ export interface PipelineStateDbRow {
   pattern_id: string;
   pattern_name: string;
   pattern_rationale: string;
+  publish_error?: string;
   created_at: string;
   updated_at: string;
 }
@@ -42,6 +43,7 @@ export interface PipelineStateDbRow {
 export interface NewsSnapshotDbRow {
   id: string;
   spreadsheet_id: string;
+  user_id?: string;
   topic_id: string;
   fetched_at: string;
   window_start: string;

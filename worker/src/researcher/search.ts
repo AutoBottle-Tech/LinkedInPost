@@ -65,6 +65,7 @@ export async function searchNewsResearch(
   stored: NewsResearchStored,
   payload: Record<string, unknown>,
   spreadsheetId: string,
+  userId = '',
 ): Promise<NewsResearchSearchResult> {
   const p = parsePayload(payload);
   const cfg = normalizeNewsResearchStored(stored);
@@ -154,10 +155,13 @@ export async function searchNewsResearch(
   }
 
   try {
-    const { pipeline } = buildServices(env);
-    await pipeline.ensureWorkspace(spreadsheetId);
+    const { pipeline } = buildServices(env, userId);
+    if (spreadsheetId) {
+      await pipeline.ensureWorkspace(spreadsheetId);
+    }
     await insertNewsSnapshotAndPrune(env.PIPELINE_DB, {
       spreadsheetId,
+      userId,
       topicId: p.topicId,
       fetchedAt: new Date().toISOString(),
       windowStart: p.windowStart,

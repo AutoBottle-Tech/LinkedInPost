@@ -56,7 +56,7 @@ export async function generateOpenrouterJson(
   env: WorkerEnvForLlm,
   model: string,
   prompt: string,
-  opts?: { temperature?: number; maxOutputTokens?: number },
+  opts?: { temperature?: number; maxOutputTokens?: number; signal?: AbortSignal },
 ): Promise<string> {
   const key = String(env.OPENROUTER_API_KEY || '').trim();
   if (!key) {
@@ -76,6 +76,7 @@ export async function generateOpenrouterJson(
       ...(opts?.temperature !== undefined && { temperature: opts.temperature }),
       ...(opts?.maxOutputTokens !== undefined && { max_tokens: opts.maxOutputTokens }),
     }),
+    ...(opts?.signal ? { signal: opts.signal } : {}),
   });
   if (!response.ok) {
     const message = await response.text();

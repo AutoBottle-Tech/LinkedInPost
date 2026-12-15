@@ -2,6 +2,8 @@ import type { LlmRef } from '../llmFromWorker';
 import { generateLlmParsedJson } from '../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport, TextVariant } from '../types';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
+import { getChannelLimit, resolveTargetChars } from '../modules/_shared/channelLimits';
+import { hookFormulasForPattern } from '../modules/copywriting/index';
 
 interface LlmVariantsResponse {
   variants: Array<{
@@ -9,16 +11,6 @@ interface LlmVariantsResponse {
     text: string;
   }>;
 }
-
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 100,
-  instagram: 100,
-  email: 100,
-  gmail: 100,
-  whatsapp: 150,
-  telegram: 100,
-};
-const DEFAULT_MAX_CHARS = 200;
 
 function buildResearchBlock(articles: ResearchArticleRef[]): string {
   if (articles.length === 0) return 'No research — write from general knowledge.';
@@ -46,8 +38,8 @@ export async function createVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<TextVariant[]> {
-  const channelMax = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? DEFAULT_MAX_CHARS;
-  const maxPostChars = pattern.maxPostChars ? Math.min(pattern.maxPostChars, channelMax) : channelMax;
+  const targetChars = resolveTargetChars(report.channel, pattern.maxPostChars);
+  const hardChars = getChannelLimit(report.channel).hard;
 
   const prompt = `You are an expert content writer. Write 4 comparable post variants using the pattern below.
 
@@ -97,7 +89,10 @@ Write exactly 4 variants. Each variant MUST:
 2. Be platform-native for ${report.channel} (appropriate length, formatting, tone)
 3. Be complete and publication-ready
 4. Ground any factual claims in the research material if provided
-5. Stay under ${maxPostChars} characters (hard limit — cut content before exceeding this)
+5. Aim for about ${targetChars} characters and NEVER exceed ${hardChars} (hard channel limit — cut content before exceeding it)
+6. Use real paragraph breaks: short paragraphs separated by blank lines
+7. Open with a strong hook (one of the formulas below; fill brackets with specifics):
+${hookFormulasForPattern(pattern.id)}
 
 Return JSON with this exact shape:
 {
@@ -115,13 +110,16 @@ Return JSON with this exact shape:
     maxOutputTokens: 8192,
   });
 
-  if (!Array.isArray(result.variants) || result.variants.length === 0) {
-    throw new Error('Creator: LLM returned no variants');
+  const usable = (Array.isArray(result.variants) ? result.variants : []).filter(
+    (v) => typeof v?.text === 'string' && v.text.trim().length > 0,
+  );
+  if (usable.length === 0) {
+    throw new Error('Creator: the model returned no usable variants. Try again or pick a different model.');
   }
 
-  return result.variants.map((v, i) => ({
+  return usable.map((v, i) => ({
     index: i,
     label: v.label ?? `Variant ${String.fromCharCode(65 + i)}`,
-    text: v.text ?? '',
+    text: v.text,
   }));
 }

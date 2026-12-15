@@ -230,18 +230,38 @@ export interface GenWorkerGenerateRequest {
     authorProfile?: string;
   };
   skipImages?: boolean;
+  /** Optional pattern to prefer over the automatic selection. */
+  preferPatternId?: string;
+  /** Optional image generation provider override (used by the dedicated "Generate images" action). */
+  imageGen?: { provider: 'pixazo' | 'gemini' | 'seedance'; model?: string };
   selectedImageId?: string;
   selectedImageUrlsJson?: string;
+}
+
+export type ReviewVerdict = 'pass' | 'flag' | 'block';
+
+export interface ReviewIssue {
+  code?: string;
+  severity?: 'info' | 'warn' | 'block';
+  message: string;
+}
+
+/** Per-variant review attached by the generation worker (optional: older workers omit it). */
+export interface VariantReview {
+  status: ReviewVerdict;
+  issues: ReviewIssue[];
 }
 
 export interface TextVariant {
   index: number;
   label: string;
   text: string;
+  review?: VariantReview;
 }
 
 export interface ImageCandidate {
   id: string;
+  /** Only candidates with a url are usable; the UI ignores candidates without one. */
   url?: string;
   searchQuery?: string;
   generationPrompt?: string;
@@ -261,10 +281,21 @@ export interface GenWorkerGenerateResponse {
   runnerUpPatternId: string;
   patternRationale: string;
   variants: TextVariant[];
-  imageCandidates: ImageCandidate[];
-  perVariantImageCandidates: PerVariantImageCandidates[];
-  review: { passed: boolean; verdict: string; summary: string };
+  imageCandidates?: ImageCandidate[];
+  perVariantImageCandidates?: PerVariantImageCandidates[];
+  review: {
+    passed: boolean;
+    verdict: string;
+    summary: string;
+    issues?: string[];
+    counts?: { pass: number; flag: number; block: number };
+  };
+  /** Non-fatal notices (e.g. "No image provider configured"). Optional: older workers omit it. */
+  warnings?: string[];
 }
+
+/** Stable `GenerateResponse` alias (review, warnings, imageCandidates are typed above). */
+export type GenerateResponse = GenWorkerGenerateResponse;
 
 export interface QuickChangePreviewResult {
   scope: GenerationScope;
@@ -347,6 +378,21 @@ interface ApiEnvelope<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  /** Stable machine-readable code from the worker (e.g. UNAUTHORIZED, REAUTH_REQUIRED). */
+  code?: string;
+}
+
+/** Error thrown for non-2xx / `ok:false` worker responses. Carries HTTP status and worker error code. */
+export class ApiError extends Error {
+  readonly status?: number;
+  readonly code?: string;
+
+  constructor(message: string, options: { status?: number; code?: string } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.code = options.code;
+  }
 }
 
 const AUTH_ERROR_PATTERN = /unauthorized|invalid token|expired|sign in again|not allowed/i;
@@ -409,6 +455,86 @@ export function isAuthErrorMessage(message: string): boolean {
 }
 
 /**
+ * True when the error means the Google session is no longer valid (re-login required).
+ * Prefers the HTTP status / worker code; falls back to the legacy message pattern only
+ * for errors that carry no status (e.g. thrown outside `BackendApi.post`).
+ */
+export function isUnauthorizedError(error: unknown): boolean {
+  if (error instanceof ApiError && (error.status !== undefined || error.code !== undefined)) {
+    return error.status === 401 || error.code === 'UNAUTHORIZED';
+  }
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return Boolean(message) && isAuthErrorMessage(message);
+}
+
+/** True when a provider token (LinkedIn, Instagram, Gmail, ...) expired and the channel must be reconnected. */
+export function isReauthRequiredError(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'REAUTH_REQUIRED';
+}
+
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : [];
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function asFiniteNumber(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Defensive shape normalizers: partial/legacy API responses must never crash pages. */
+export function normalizeUsageSummaryRows(raw: unknown): UsageSummaryRow[] {
+  return asArray<Record<string, unknown>>(raw)
+    .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object')
+    .map((r) => ({
+      date: asString(r.date),
+      provider: asString(r.provider),
+      model: asString(r.model),
+      user_id: asString(r.user_id),
+      calls: asFiniteNumber(r.calls),
+      prompt_tokens: asFiniteNumber(r.prompt_tokens),
+      completion_tokens: asFiniteNumber(r.completion_tokens),
+      estimated_cost_usd: asFiniteNumber(r.estimated_cost_usd),
+    }));
+}
+
+export function normalizeGenerationRulesHistory(raw: unknown): GenerationRulesHistoryResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const versions = asArray<Record<string, unknown>>(obj.versions)
+    .filter((v) => Boolean(v) && typeof v === 'object')
+    .map((v) => ({ savedAt: asString(v.savedAt), savedBy: asString(v.savedBy), text: asString(v.text) }));
+  return { versions, current: asString(obj.current) };
+}
+
+export function normalizeModelOptions(raw: unknown): GoogleModelOption[] {
+  return asArray<GoogleModelOption>(raw).filter(
+    (m) => Boolean(m) && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string',
+  );
+}
+
+const SHEET_ROW_STRING_KEYS = [
+  'topic', 'date', 'status', 'variant1', 'variant2', 'variant3', 'variant4',
+  'imageLink1', 'imageLink2', 'imageLink3', 'imageLink4', 'selectedText', 'selectedImageId', 'postTime',
+] as const;
+
+export function normalizeSheetRows(raw: unknown): SheetRow[] {
+  return asArray<Record<string, unknown>>(raw)
+    .filter((r) => Boolean(r) && typeof r === 'object')
+    .map((r) => {
+      const row = { ...r } as Record<string, unknown>;
+      for (const key of SHEET_ROW_STRING_KEYS) {
+        if (typeof row[key] !== 'string') row[key] = row[key] == null ? '' : String(row[key]);
+      }
+      row.topicId = row.topicId == null ? '' : String(row.topicId);
+      if (typeof row.rowIndex !== 'number') row.rowIndex = Number(row.rowIndex) || 0;
+      return row as unknown as SheetRow;
+    });
+}
+
+/**
  * API is always POST JSON at the worker origin; strip accidental paths (e.g. `/topics`) from env.
  * Relative values (e.g. `/topics`) are rejected — they would POST to the frontend host and 404.
  */
@@ -463,13 +589,17 @@ export class BackendApi {
     try {
       parsed = (await response.json()) as ApiEnvelope<T>;
     } catch {
-      throw new Error(
+      throw new ApiError(
         'The backend returned HTML or another non-JSON response. The configured URL is likely serving a static site instead of the Cloudflare Worker API.',
+        { status: response.status },
       );
     }
 
     if (!response.ok || !parsed.ok || parsed.data === undefined) {
-      throw new Error(parsed.error || `Request failed with status ${response.status}.`);
+      throw new ApiError(parsed.error || `Request failed with status ${response.status}.`, {
+        status: response.status,
+        code: parsed.code,
+      });
     }
 
     return parsed.data;
@@ -501,10 +631,15 @@ export class BackendApi {
       const contentType = response.headers.get('content-type') || '';
       if (contentType.includes('application/json')) {
         const parsed = (await response.json()) as ApiEnvelope<never>;
-        throw new Error(parsed.error || `Request failed with status ${response.status}.`);
+        throw new ApiError(parsed.error || `Request failed with status ${response.status}.`, {
+          status: response.status,
+          code: parsed.code,
+        });
       }
 
-      throw new Error((await response.text()) || `Request failed with status ${response.status}.`);
+      throw new ApiError((await response.text()) || `Request failed with status ${response.status}.`, {
+        status: response.status,
+      });
     }
 
     return response.blob();
@@ -519,7 +654,7 @@ export class BackendApi {
   }
 
   async getRows(idToken: string): Promise<SheetRow[]> {
-    return this.post<SheetRow[]>('getRows', idToken);
+    return normalizeSheetRows(await this.post<unknown>('getRows', idToken));
   }
 
   async generateQuickChange(idToken: string, request: GenerationRequest): Promise<QuickChangePreviewResult> {
@@ -619,7 +754,7 @@ export class BackendApi {
   }
 
   async getGenerationRulesHistory(idToken: string): Promise<GenerationRulesHistoryResult> {
-    return this.post<GenerationRulesHistoryResult>('getGenerationRulesHistory', idToken);
+    return normalizeGenerationRulesHistory(await this.post<unknown>('getGenerationRulesHistory', idToken));
   }
 
   async saveUserSettings(idToken: string, settings: { userRules?: string; userWhoAmI?: string }): Promise<{ ok: true }> {
@@ -631,11 +766,11 @@ export class BackendApi {
   }
 
   async getGoogleModels(idToken: string): Promise<GoogleModelOption[]> {
-    return this.post<GoogleModelOption[]>('getGoogleModels', idToken);
+    return normalizeModelOptions(await this.post<unknown>('getGoogleModels', idToken));
   }
 
   async listLlmModels(idToken: string, provider: LlmProviderId): Promise<GoogleModelOption[]> {
-    return this.post<GoogleModelOption[]>('listLlmModels', idToken, { provider });
+    return normalizeModelOptions(await this.post<unknown>('listLlmModels', idToken, { provider }));
   }
 
   /**
@@ -754,20 +889,23 @@ export class BackendApi {
     return normalizeBotConfig(saved);
   }
 
-  async startInstagramAuth(idToken: string): Promise<OAuthStartResult> {
-    return this.post<OAuthStartResult>('startInstagramAuth', idToken);
+  /** `returnUrl` (same origin) is where the worker sends the browser when the popup was blocked. */
+  async startInstagramAuth(idToken: string, returnUrl?: string): Promise<OAuthStartResult> {
+    return this.post<OAuthStartResult>('startInstagramAuth', idToken, returnUrl ? { returnUrl } : {});
   }
 
-  async startLinkedInAuth(idToken: string): Promise<OAuthStartResult> {
-    return this.post<OAuthStartResult>('startLinkedInAuth', idToken);
+  /** `returnUrl` (same origin) is where the worker sends the browser when the popup was blocked. */
+  async startLinkedInAuth(idToken: string, returnUrl?: string): Promise<OAuthStartResult> {
+    return this.post<OAuthStartResult>('startLinkedInAuth', idToken, returnUrl ? { returnUrl } : {});
   }
 
-  async startWhatsAppAuth(idToken: string): Promise<OAuthStartResult> {
-    return this.post<OAuthStartResult>('startWhatsAppAuth', idToken);
+  async startWhatsAppAuth(idToken: string, returnUrl?: string): Promise<OAuthStartResult> {
+    return this.post<OAuthStartResult>('startWhatsAppAuth', idToken, returnUrl ? { returnUrl } : {});
   }
 
-  async startGmailAuth(idToken: string): Promise<OAuthStartResult> {
-    return this.post<OAuthStartResult>('startGmailAuth', idToken);
+  /** `returnUrl` (same origin) is where the worker sends the browser when the popup was blocked. */
+  async startGmailAuth(idToken: string, returnUrl?: string): Promise<OAuthStartResult> {
+    return this.post<OAuthStartResult>('startGmailAuth', idToken, returnUrl ? { returnUrl } : {});
   }
 
   async disconnectChannelAuth(idToken: string, provider: OAuthProvider): Promise<BotConfig> {
@@ -829,7 +967,7 @@ export class BackendApi {
 
   async triggerGithubAction(
     idToken: string,
-    action: 'draft' | 'publish' | 'refine',
+    action: 'draft' | 'publish',
     eventType: 'trigger-draft' | 'trigger-publish',
     payload: Record<string, unknown>,
   ): Promise<void> {
@@ -913,7 +1051,11 @@ export class BackendApi {
   }
 
   async getUsageSummary(idToken: string, days = 30): Promise<UsageSummaryRow[]> {
-    return this.post<UsageSummaryRow[]>('getUsageSummaryByRange', idToken, { days });
+    return this.getUsageSummaryByRange(idToken, days);
+  }
+
+  async getUsageSummaryByRange(idToken: string, days = 30): Promise<UsageSummaryRow[]> {
+    return normalizeUsageSummaryRows(await this.post<unknown>('getUsageSummaryByRange', idToken, { days }));
   }
 }
 

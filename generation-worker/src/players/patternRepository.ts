@@ -38,10 +38,9 @@ export class PatternRepository {
         if (!match) return false;
       }
       if (typeof tags.factual === 'boolean') {
-        // factual patterns are always valid for factual requests; non-factual patterns ok for any
-        if (tags.factual && !p.tags.factual) {
-          // allow — non-factual pattern can still handle factual request
-        }
+        // Factual requests need patterns built around sources/data; non-factual requests must not get a pattern
+        // that expects research material.
+        if (p.tags.factual !== tags.factual) return false;
       }
       return true;
     });

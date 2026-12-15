@@ -1,5 +1,5 @@
 import { useContext } from 'react';
-import { AlertContext, type AlertOptions, type ConfirmOptions } from './AlertProvider';
+import { AlertContext, type AlertOptions, type ConfirmOptions } from './alertContext';
 
 export { type AlertOptions, type ConfirmOptions };
 

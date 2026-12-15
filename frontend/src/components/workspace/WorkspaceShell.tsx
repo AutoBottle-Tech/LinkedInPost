@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { googleLogout } from '@react-oauth/google';
-import { WorkspaceChromeProvider } from './WorkspaceChromeContext';
-import { AppSidebar, readSidebarCollapsed, writeSidebarCollapsed, type WorkspaceNavPage } from './AppSidebar';
+import { WorkspaceChromeProvider } from './WorkspaceChromeProvider';
+import { AppSidebar, type WorkspaceNavPage } from './AppSidebar';
+import { readSidebarCollapsed, writeSidebarCollapsed } from './sidebarStorage';
 import { WorkspaceHeader } from './WorkspaceHeader';
 import { type AppSession } from '../../services/backendApi';
 import { type GoogleIdTokenProfile } from '../../utils/googleIdTokenProfile';

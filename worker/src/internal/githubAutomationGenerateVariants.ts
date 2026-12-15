@@ -1,6 +1,8 @@
+import { ValidationError } from '../errors';
 import { isLlmProviderConfigured } from '../llm/catalog';
 import { seedLlmSettingsIfEmpty } from '../llm/d1Settings';
-import { generateForRef } from '../llm/gateway';
+import { generateForRefWithRetry } from '../llm/gateway';
+import { parseLlmJson, stripJsonCodeFences } from '../llm/structuredJson';
 import type { LlmRef, WorkerEnvForLlm } from '../llm/types';
 
 export type StoredSliceForLlmSeed = {
@@ -83,24 +85,16 @@ export function buildGithubAutomationDraftPrompt(input: {
     `;
 }
 
-function stripJsonCodeFences(text: string): string {
-  let s = text.trim();
-  if (s.startsWith('```')) {
-    s = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '');
-  }
-  return s.trim();
-}
-
 function parseVariantsObject(raw: string): Record<string, unknown> {
   const text = stripJsonCodeFences(raw);
   if (!text) {
     throw new Error('Empty LLM response when parsing variants JSON.');
   }
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
+  const parsed = parseLlmJson<Record<string, unknown>>(text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid variants JSON from LLM.');
   }
+  return parsed;
 }
 
 const VARIANT_KEYS = [
@@ -142,14 +136,15 @@ export async function runGithubAutomationGenerateVariants(
   stored: StoredSliceForLlmSeed,
   body: unknown,
   googleModelDefault: string,
+  userId = '',
 ): Promise<GithubAutomationVariantsPayload> {
   if (!body || typeof body !== 'object') {
-    throw new Error('Request body must be a JSON object.');
+    throw new ValidationError('Request body must be a JSON object.');
   }
   const b = body as Record<string, unknown>;
   const topic = String(b.topic || '').trim();
   if (!topic) {
-    throw new Error('Missing topic.');
+    throw new ValidationError('Missing topic.');
   }
 
   const webResearch = String(b.webResearch ?? '');
@@ -166,7 +161,7 @@ export async function runGithubAutomationGenerateVariants(
       ? b.imageSearchQueryMaxChars
       : 120;
 
-  const llmSettings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, spreadsheetId, stored, googleModelDefault);
+  const llmSettings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, spreadsheetId, stored, googleModelDefault, userId);
   const ref = llmSettings.github_automation;
   if (!isLlmProviderConfigured(env, ref.provider)) {
     throw new Error(`GitHub automation provider "${ref.provider}" is not configured on this Worker.`);
@@ -182,11 +177,11 @@ export async function runGithubAutomationGenerateVariants(
     imageSearchQueryMaxChars,
   });
 
-  let rawText = await generateForRef(env, ref, prompt);
+  let rawText = await generateForRefWithRetry(env, ref, prompt);
   try {
     return tryParseAndAssert(rawText);
   } catch {
-    rawText = await generateForRef(env, ref, prompt + REPAIR_SUFFIX);
+    rawText = await generateForRefWithRetry(env, ref, prompt + REPAIR_SUFFIX);
     return tryParseAndAssert(rawText);
   }
 }

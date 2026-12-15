@@ -18,6 +18,8 @@ export interface ChannelPreviewProps {
   forceExpanded?: boolean;
   pickMode?: boolean;
   previewAuthorName?: string;
+  /** Optional profile headline shown under the name (LinkedIn). Hidden when not provided. */
+  previewAuthorHeadline?: string;
   onOpenMedia?: () => void;
   /** Gmail compose-style header: To line (may include multiple addresses). */
   gmailTo?: string;

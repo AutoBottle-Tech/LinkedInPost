@@ -63,10 +63,10 @@ export function UsagePage({
 
   useEffect(() => {
     setLoading(true); // eslint-disable-line react-hooks/set-state-in-effect
-    setError(null); // eslint-disable-line react-hooks/set-state-in-effect
+    setError(null);
     api
       .getUsageSummary(idToken, selectedDays)
-      .then((data) => setRows(data ?? []))
+      .then((data) => setRows(Array.isArray(data) ? data : []))
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load usage data.'))
       .finally(() => setLoading(false));
   }, [api, idToken, selectedDays]);

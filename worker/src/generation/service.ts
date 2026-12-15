@@ -1,5 +1,6 @@
 import type { Env, StoredConfig } from '../index';
 import { coerceSheetRow } from '../index';
+import { ValidationError } from '../errors';
 import { formatAuthorProfileForPrompt } from './author-profile/format-for-prompt';
 import { buildQuickChangePrompt, buildVariantsPrompt } from './prompts';
 import { resolveEffectiveGenerationRulesWithTemplate } from './rules';
@@ -21,6 +22,7 @@ import type {
 import { FEATURE_NEWS_RESEARCH, FEATURE_MULTI_PROVIDER_LLM } from '../generated/features';
 import { trimForPrompt } from '../researcher/trim';
 import type { ResearchArticle } from '../researcher/types';
+import { JSON_RETRY_SUFFIX } from '../llm/structuredJson';
 import {
   generateTextJsonWithFallback,
   resolveFallbackForGeneration,
@@ -88,12 +90,12 @@ export async function generateQuickChangePreview(
   const row = coerceSheetRow(request.row);
   const editorText = String(request.editorText || '');
   if (!editorText.trim()) {
-    throw new Error('Draft text is required before running Quick Change.');
+    throw new ValidationError('Draft text is required before running Quick Change.');
   }
 
   const instruction = String(request.instruction || '').trim();
   if (!instruction) {
-    throw new Error('Quick Change needs a per-run instruction.');
+    throw new ValidationError('Quick Change needs a per-run instruction.');
   }
 
   const { scope, selection } = resolveGenerationTarget(editorText, request.scope, coerceSelectionRange(request.selection));
@@ -109,8 +111,13 @@ export async function generateQuickChangePreview(
   const researchRefs = FEATURE_NEWS_RESEARCH ? coerceResearchArticles(request.researchArticles) : undefined;
   const authorBlock = formatAuthorProfileForPrompt(storedConfig.userWhoAmI || storedConfig.authorProfile || '');
   const prompt = buildQuickChangePrompt(row, editorText, scope, selection, instruction, effectiveRules, authorBlock, researchRefs);
-  const { text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt);
-  const replacementText = normalizePlainTextValue(tryParseJson(text));
+  let { text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt);
+  let replacementText = normalizePlainTextValue(tryParseJson(text));
+  if (!replacementText) {
+    // One re-ask when the model returned nothing usable.
+    ({ text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt + JSON_RETRY_SUFFIX));
+    replacementText = normalizePlainTextValue(tryParseJson(text));
+  }
 
   if (!replacementText) {
     throw new Error('Quick Change returned empty preview text.');
@@ -136,7 +143,7 @@ export async function generateVariantsPreview(
   const row = coerceSheetRow(request.row);
   const editorText = String(request.editorText || '');
   if (!editorText.trim()) {
-    throw new Error('Draft text is required before generating preview variants.');
+    throw new ValidationError('Draft text is required before generating preview variants.');
   }
 
   const { scope, selection } = resolveGenerationTarget(editorText, request.scope, coerceSelectionRange(request.selection));
@@ -161,8 +168,13 @@ export async function generateVariantsPreview(
     authorBlock,
     researchRefs,
   );
-  const { text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt);
-  const variants = normalizeVariantList(tryParseJson(text));
+  let { text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt);
+  let variants = normalizeVariantList(tryParseJson(text));
+  if (variants.length !== 4) {
+    // One re-ask when the answer was not a parseable list of four variants.
+    ({ text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt + JSON_RETRY_SUFFIX));
+    variants = normalizeVariantList(tryParseJson(text));
+  }
 
   if (variants.length !== 4) {
     throw new Error('The model did not return four valid preview variants.');

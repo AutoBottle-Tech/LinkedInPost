@@ -35,6 +35,7 @@ export async function runContentReview(
   spreadsheetId: string,
   row: SheetRow,
   config?: Partial<ContentReviewConfig>,
+  userId = '',
 ): Promise<ContentReviewReport> {
   const p = config ?? {};
   const cfg: ContentReviewConfig = {
@@ -65,6 +66,7 @@ export async function runContentReview(
     spreadsheetId,
     String(row.topicId || ''),
     cfg.newsMode,
+    userId,
   );
 
   const verdicts: ContentReviewVerdict[] = [

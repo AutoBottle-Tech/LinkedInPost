@@ -210,7 +210,10 @@ export async function openOAuthPopup(
   const expectedOrigin = callbackOrigin;
   const popup = window.open(authorizationUrl, `${provider}-connect`, 'popup=yes,width=620,height=760');
   if (!popup) {
-    throw new Error('The browser blocked the connection popup. Allow popups for this site and try again.');
+    // Popup blocked: continue in this window. The worker sends the browser back with ?connected=<provider>
+    // (via /oauth/callback), where the app refreshes the connection status. The page unloads, so never settle.
+    window.location.assign(authorizationUrl);
+    return new Promise<OAuthPopupMessage>(() => undefined);
   }
 
   popup.focus();

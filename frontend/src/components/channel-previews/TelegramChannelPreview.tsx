@@ -36,6 +36,7 @@ export function TelegramChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
+  const urlsKey = urls.join('|');
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
   const shouldClamp =
     !forceExpanded &&
@@ -49,7 +50,7 @@ export function TelegramChannelPreview({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls.join('|')]);
+  }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -236,7 +237,7 @@ export function TelegramChannelPreview({
               ) : null}
               <div className="mt-1 flex items-end justify-end gap-1 pb-1">
                 <span className="text-[11px] leading-none tabular-nums" style={{ color: `${TG.text}99` }}>
-                  12:42
+                  Now
                 </span>
                 <CheckCheck className="h-[14px] w-[14px] shrink-0" style={{ color: TG.readCheck }} strokeWidth={2.5} aria-hidden />
               </div>

@@ -3,6 +3,9 @@ import { buildScheduledPublishTaskName, parseScheduledTimeToTimestamp } from './
 import type { CancelScheduledPublishPayload, ScheduledPublishTask } from './types';
 
 const TASK_STORAGE_KEY = 'scheduled-linkedin-task';
+const ATTEMPTS_STORAGE_KEY = 'scheduled-linkedin-attempts';
+/** Max times the alarm may throw (and be retried by the runtime) for transient pre-publish errors. */
+export const MAX_ALARM_ATTEMPTS = 3;
 
 export class ScheduledPublishAlarm {
   private state: DurableObjectState;
@@ -42,7 +45,9 @@ export class ScheduledPublishAlarm {
       intent: task.intent || 'publish',
       channel: task.channel,
       recipientId: task.recipientId,
+      userId: String(task.userId || '').trim().toLowerCase() || undefined,
     } satisfies ScheduledPublishTask);
+    await this.state.storage.delete(ATTEMPTS_STORAGE_KEY);
     await this.state.storage.setAlarm(scheduledAt);
 
     return Response.json({
@@ -77,7 +82,13 @@ export class ScheduledPublishAlarm {
       return Response.json({ success: false, error: 'Row identity does not match the armed task.' }, { status: 409 });
     }
 
+    const requester = String(body.userId || '').trim().toLowerCase();
+    if (requester && stored.userId && stored.userId.trim().toLowerCase() !== requester) {
+      return Response.json({ success: false, error: 'This scheduled post belongs to another account.' }, { status: 403 });
+    }
+
     await this.state.storage.delete(TASK_STORAGE_KEY);
+    await this.state.storage.delete(ATTEMPTS_STORAGE_KEY);
     await this.state.storage.deleteAlarm();
     return Response.json({ success: true, cancelled: true });
   }
@@ -85,17 +96,36 @@ export class ScheduledPublishAlarm {
   async alarm(): Promise<void> {
     const task = await this.state.storage.get<ScheduledPublishTask>(TASK_STORAGE_KEY);
     if (!task) {
+      console.warn('[scheduled-publish] alarm fired but no task is stored (cancelled or already handled)');
       return;
     }
 
-    try {
-      await executeScheduledPublish(this.env, task);
+    const clear = async () => {
       await this.state.storage.delete(TASK_STORAGE_KEY);
+      await this.state.storage.delete(ATTEMPTS_STORAGE_KEY);
+    };
+
+    try {
+      const outcome = await executeScheduledPublish(this.env, task);
+      console.log('[scheduled-publish] alarm finished', { topicId: task.topicId, userId: task.userId, outcome });
+      // Every outcome (published / skipped / failed) is final: failures are recorded on the row and are
+      // NOT retried, because a retry could double-post after an ambiguous provider error.
+      await clear();
     } catch (error) {
-      console.error('Scheduled LinkedIn publish alarm failed', {
-        task,
+      // Only transient infrastructure errors before the publish claim reach this point.
+      const attempts = ((await this.state.storage.get<number>(ATTEMPTS_STORAGE_KEY)) ?? 0) + 1;
+      console.error('Scheduled publish alarm errored', {
+        topicId: task.topicId,
+        userId: task.userId,
+        attempt: attempts,
         error: error instanceof Error ? error.message : String(error),
       });
+      if (attempts >= MAX_ALARM_ATTEMPTS) {
+        console.error('[scheduled-publish] giving up after repeated errors', { topicId: task.topicId, userId: task.userId });
+        await clear();
+        return;
+      }
+      await this.state.storage.put(ATTEMPTS_STORAGE_KEY, attempts);
       throw error;
     }
   }

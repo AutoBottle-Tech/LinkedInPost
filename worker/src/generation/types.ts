@@ -52,6 +52,8 @@ export interface SheetRow {
   patternName?: string;
   /** Rationale for pattern selection. */
   patternRationale?: string;
+  /** Last publish failure message (set with status 'Failed'); empty otherwise. */
+  publishError?: string;
 }
 
 export interface PostTemplate {

@@ -1,3 +1,4 @@
+import { ProviderAuthError } from '../../errors';
 import { normalizeDeliveryImageUrl } from '../media';
 
 const INSTAGRAM_GRAPH_VERSION = 'v25.0';
@@ -13,25 +14,32 @@ export interface InstagramPublishRequest {
   altText?: string;
 }
 
+interface InstagramApiError {
+  message?: string;
+  code?: number;
+  type?: string;
+}
+
 interface InstagramCreateContainerResponse {
   id?: string;
-  error?: {
-    message?: string;
-  };
+  error?: InstagramApiError;
 }
 
 interface InstagramPublishResponse {
   id?: string;
-  error?: {
-    message?: string;
-  };
+  error?: InstagramApiError;
 }
 
 interface InstagramContainerStatusResponse {
   status_code?: 'ERROR' | 'EXPIRED' | 'FINISHED' | 'IN_PROGRESS' | 'PUBLISHED';
-  error?: {
-    message?: string;
-  };
+  error?: InstagramApiError;
+}
+
+/** Graph API reports expired/revoked tokens as HTTP 401 or error code 190. */
+function throwIfInstagramAuthFailure(response: Response, payload: { error?: InstagramApiError } | null): void {
+  if (response.status === 401 || payload?.error?.code === 190) {
+    throw new ProviderAuthError('instagram', payload?.error?.message || 'Instagram rejected the access token.');
+  }
 }
 
 function resolveInstagramImageUrls(request: InstagramPublishRequest): string[] {
@@ -76,6 +84,7 @@ export async function publishInstagramPost(request: InstagramPublishRequest): Pr
   });
 
   const payload = (await response.json().catch(() => null)) as InstagramPublishResponse | null;
+  throwIfInstagramAuthFailure(response, payload);
   if (!response.ok) {
     throw new Error(payload?.error?.message || `Instagram publish failed with status ${response.status}.`);
   }
@@ -100,6 +109,7 @@ async function createInstagramCarouselContainer(request: InstagramPublishRequest
       }),
     });
     const payload = (await response.json().catch(() => null)) as InstagramCreateContainerResponse | null;
+    throwIfInstagramAuthFailure(response, payload);
     const id = String(payload?.id || '').trim();
     if (!response.ok || !id) {
       throw new Error(payload?.error?.message || `Instagram carousel item failed with status ${response.status}.`);
@@ -121,6 +131,7 @@ async function createInstagramCarouselContainer(request: InstagramPublishRequest
   });
 
   const parentPayload = (await parentResponse.json().catch(() => null)) as InstagramCreateContainerResponse | null;
+  throwIfInstagramAuthFailure(parentResponse, parentPayload);
   const containerId = String(parentPayload?.id || '').trim();
   if (!parentResponse.ok || !containerId) {
     throw new Error(parentPayload?.error?.message || `Instagram carousel container failed with status ${parentResponse.status}.`);
@@ -150,6 +161,7 @@ async function createInstagramSingleImageContainer(
   });
 
   const payload = (await response.json().catch(() => null)) as InstagramCreateContainerResponse | null;
+  throwIfInstagramAuthFailure(response, payload);
   const containerId = String(payload?.id || '').trim();
   if (!response.ok || !containerId) {
     throw new Error(payload?.error?.message || `Instagram media container creation failed with status ${response.status}.`);
@@ -164,6 +176,7 @@ async function waitForContainerReady(containerId: string, accessToken: string): 
       `https://graph.instagram.com/${INSTAGRAM_GRAPH_VERSION}/${encodeURIComponent(containerId)}?fields=status_code&access_token=${encodeURIComponent(accessToken)}`,
     );
     const payload = (await response.json().catch(() => null)) as InstagramContainerStatusResponse | null;
+    throwIfInstagramAuthFailure(response, payload);
     if (!response.ok) {
       throw new Error(payload?.error?.message || `Instagram container status check failed with status ${response.status}.`);
     }

@@ -2,8 +2,8 @@ import { useCallback } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { WORKSPACE_PATHS, topicVariantsPathFromSegment } from '../utils/workspaceRoutes';
 import { findRowByTopicRouteId, normalizeTopicRouteParam, encodeTopicIdForPath, getVariantSlotContent } from '../utils/topicRoute';
-import { ReviewWorkspace } from '../../review/ReviewWorkspace';
-import { type TopicReviewPagesBaseProps, reviewShellClass } from '../types';
+import { ReviewWorkspace, type ReviewWorkspaceProps } from '../../review/ReviewWorkspace';
+import { type TopicReviewPagesBaseProps, asReviewGenerators, reviewShellClass } from '../types';
 import { useTopicNavigation } from '../hooks/useTopicNavigation';
 
 export function TopicEditorPage(p: TopicReviewPagesBaseProps) {
@@ -69,8 +69,7 @@ export function TopicEditorPage(p: TopicReviewPagesBaseProps) {
         }
         onSaveEmailFields={(emailTo, emailCc, emailBcc, emailSubject) => p.onSaveEmailFields(row, emailTo, emailCc, emailBcc, emailSubject)}
         globalEmailDefaults={p.globalEmailDefaults}
-        onGenerateQuickChange={p.onGenerateQuickChange}
-        onGenerateVariants={p.onGenerateVariants}
+        {...asReviewGenerators(p)}
         onSaveVariants={p.onSaveVariants}
         onFetchMoreImages={(searchQuery) => p.onFetchMoreImages(row, searchQuery)}
         onPromoteRemoteImage={(sourceUrl) => p.onPromoteRemoteImage(row, sourceUrl)}
@@ -94,7 +93,7 @@ export function TopicEditorPage(p: TopicReviewPagesBaseProps) {
         onRunContentReview={
           p.onRunContentReview
             ? (editorText, selectedImageUrls, deliveryChannel) =>
-                p.onRunContentReview!(row, editorText, selectedImageUrls, deliveryChannel)
+                p.onRunContentReview!(row, editorText, selectedImageUrls, deliveryChannel) as ReturnType<NonNullable<ReviewWorkspaceProps['onRunContentReview']>>
             : undefined
         }
         onAfterContentReview={p.onAfterContentReview}

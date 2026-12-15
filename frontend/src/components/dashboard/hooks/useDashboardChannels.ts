@@ -1,11 +1,12 @@
 import { useState, useCallback } from 'react';
-import { type AppSession, type BackendApi, type OAuthProvider, type TelegramChatVerificationResult, type WhatsAppPhoneOption, isAuthErrorMessage } from '../../../services/backendApi';
+import { type AppSession, type BackendApi, type OAuthProvider, type TelegramChatVerificationResult, type WhatsAppPhoneOption, isUnauthorizedError } from '../../../services/backendApi';
 import { type BotConfig, type BotConfigUpdate } from '../../../services/configService';
 import { type ChannelId } from '../../../integrations/channels';
 import { formatTelegramRecipientsInput, normalizeTelegramChatId, parseTelegramRecipientsInput, type TelegramRecipient } from '../../../integrations/telegram';
 import { formatRecipientsInput } from '../../../integrations/whatsapp';
 import { getDefaultRecipientMode, getDefaultRecipientValue, openOAuthPopup } from '../utils';
 import { useAlert } from '../../useAlert';
+import { oauthReturnUrl } from '../../../lib/oauthReturn';
 
 export function useDashboardChannels({
   idToken,
@@ -44,11 +45,11 @@ export function useDashboardChannels({
   const handleFailure = useCallback((error: unknown, fallbackMessage: string) => {
     const message = error instanceof Error ? error.message : fallbackMessage;
     console.error(error);
-    if (isAuthErrorMessage(message)) {
+    if (isUnauthorizedError(error)) {
       onAuthExpired();
       return;
     }
-    void showAlert({ title: 'Notice', description: message || fallbackMessage });
+    void showAlert({ title: 'Something went wrong', description: message || fallbackMessage });
   }, [onAuthExpired, showAlert]);
 
   const handleAddTelegramRecipient = () => {
@@ -142,7 +143,7 @@ export function useDashboardChannels({
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to verify the Telegram chat.';
-      if (isAuthErrorMessage(message)) {
+      if (isUnauthorizedError(error)) {
         onAuthExpired();
         return;
       }
@@ -156,7 +157,7 @@ export function useDashboardChannels({
     if (!session.isAdmin) return;
     setConnectingChannel('linkedin');
     try {
-      const message = await openOAuthPopup(() => api.startLinkedInAuth(idToken), 'linkedin');
+      const message = await openOAuthPopup(() => api.startLinkedInAuth(idToken, oauthReturnUrl()), 'linkedin');
       if (!message.ok) throw new Error(message.error || 'LinkedIn connection failed.');
       await onSaveConfig({});
       void showAlert({ title: 'Success', description: 'LinkedIn publishing is now connected through the Worker.' });
@@ -171,7 +172,7 @@ export function useDashboardChannels({
     if (!session.isAdmin) return;
     setConnectingChannel('instagram');
     try {
-      const message = await openOAuthPopup(() => api.startInstagramAuth(idToken), 'instagram');
+      const message = await openOAuthPopup(() => api.startInstagramAuth(idToken, oauthReturnUrl()), 'instagram');
       if (!message.ok) throw new Error(message.error || 'Instagram connection failed.');
       await onSaveConfig({});
       void showAlert({ title: 'Success', description: 'Instagram publishing is now connected through the Worker.' });
@@ -186,7 +187,7 @@ export function useDashboardChannels({
     if (!session.isAdmin) return;
     setConnectingChannel('gmail');
     try {
-      const message = await openOAuthPopup(() => api.startGmailAuth(idToken), 'gmail');
+      const message = await openOAuthPopup(() => api.startGmailAuth(idToken, oauthReturnUrl()), 'gmail');
       if (!message.ok) throw new Error(message.error || 'Gmail connection failed.');
       await onSaveConfig({});
       void showAlert({ title: 'Success', description: 'Gmail publishing is now connected through the Worker.' });
@@ -201,7 +202,7 @@ export function useDashboardChannels({
     if (!session.isAdmin) return;
     setConnectingChannel('whatsapp');
     try {
-      const message = await openOAuthPopup(() => api.startWhatsAppAuth(idToken), 'whatsapp');
+      const message = await openOAuthPopup(() => api.startWhatsAppAuth(idToken, oauthReturnUrl()), 'whatsapp');
       if (!message.ok) throw new Error(message.error || 'WhatsApp connection failed.');
       const nextOptions = message.payload?.options ?? [];
       const connectionId = message.payload?.connectionId || '';

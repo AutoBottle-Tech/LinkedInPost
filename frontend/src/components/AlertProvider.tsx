@@ -1,22 +1,8 @@
-import { createContext, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { useState, useCallback, useMemo, type ReactNode } from 'react';
 import { Dialog } from './Dialog';
+import { AlertContext, type AlertOptions, type ConfirmOptions } from './alertContext';
 
-export interface AlertOptions {
-  title: string;
-  description: string;
-}
-
-export interface ConfirmOptions extends AlertOptions {
-  confirmLabel?: string;
-  cancelLabel?: string;
-}
-
-interface AlertContextType {
-  showAlert: (options: AlertOptions) => Promise<void>;
-  showConfirm: (options: ConfirmOptions) => Promise<boolean>;
-}
-
-export const AlertContext = createContext<AlertContextType | null>(null);
+export type { AlertOptions, ConfirmOptions };
 
 export function AlertProvider({ children }: { children: ReactNode }) {
   const [alertState, setAlertState] = useState<{

@@ -188,8 +188,16 @@ export interface ReviewFlowContextValue {
     editorText: string,
     selectedImageUrls: string[],
     deliveryChannel: ChannelId,
-  ) => Promise<ContentReviewReport>;
+  ) => Promise<ContentReviewReport | null>;
   onAfterContentReview?: () => Promise<void>;
+  reviewFlag: ReviewFlag | null;
+}
+
+/** Lightweight review/flag state the editor can show beside the Approve action. */
+export interface ReviewFlag {
+  verdict: 'pass' | 'flag' | 'block';
+  /** Short human-readable reason, shown as a tooltip / helper text. */
+  summary?: string;
 }
 
 export interface ReviewFlowProviderProps {
@@ -205,8 +213,9 @@ export interface ReviewFlowProviderProps {
   onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
   onSaveEmailFields: (emailTo: string, emailCc: string, emailBcc: string, emailSubject: string) => Promise<void>;
   globalEmailDefaults?: { emailTo: string; emailCc: string; emailBcc: string; emailSubject: string };
-  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult>;
-  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse>;
+  /** Resolves null (never rejects) when generation failed and the failure was already shown. */
+  onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult | null>;
+  onGenerateVariants: (request: GenerationRequest) => Promise<VariantsPreviewResponse | null>;
   onSaveVariants: (row: SheetRow, variants: string[], previewSelection?: DraftPreviewSelection) => Promise<SheetRow>;
   onFetchMoreImages: (searchQuery?: string) => Promise<string[]>;
   /** Copy a remote image to workspace storage before approve/publish when the URL is not already hosted for delivery. */
@@ -232,6 +241,8 @@ export interface ReviewFlowProviderProps {
     editorText: string,
     selectedImageUrls: string[],
     deliveryChannel: ChannelId,
-  ) => Promise<ContentReviewReport>;
+  ) => Promise<ContentReviewReport | null>;
   onAfterContentReview?: () => Promise<void>;
+  /** Optional content-review state for this draft (supplied by the workspace page). */
+  reviewFlag?: ReviewFlag | null;
 }
