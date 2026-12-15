@@ -67,6 +67,23 @@ def run(tmp_path, render_fn, bucket=None):
     return calls, status
 
 
+def test_topic_job_drafts_script_before_rendering(tmp_path):
+    from video.schema import VideoScript
+    import json as _json
+    example = _json.loads((Path(__file__).parent.parent / "examples" / "reel_short.example.json").read_text())
+    seen = {}
+
+    def render_fn(spec_path, out, **k):
+        seen["spec"] = Path(spec_path).read_text()
+        return make_result(tmp_path)
+
+    status = run_job("", "job1", "video-renders/job1", tmp_path, "espeak", callback_url="https://w/cb", secret="x",
+                     bucket=FakeBucket(), render_fn=render_fn, post=lambda *a: None,
+                     topic="retries", profile="reel_short", llm=lambda prompt: _json.dumps(example))
+    assert status == "ready"
+    VideoScript.model_validate_json(seen["spec"])
+
+
 def test_ready_flow_sends_rendering_then_ready_with_outputs(tmp_path):
     calls, status = run(tmp_path, lambda *a, **k: make_result(tmp_path))
     assert status == "ready"

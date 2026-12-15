@@ -950,8 +950,12 @@ export class BackendApi {
     return this.post<RenderJob[]>('listRenderJobs', idToken);
   }
 
-  async createRenderJob(idToken: string, script: unknown, force = false): Promise<RenderJob & { reused: boolean }> {
-    return this.post<RenderJob & { reused: boolean }>('createRenderJob', idToken, { script, force });
+  async createRenderJob(
+    idToken: string,
+    input: { script?: unknown; topic?: string; profile?: 'reel_short' | 'linkedin_b2b' },
+    force = false,
+  ): Promise<RenderJob & { reused: boolean }> {
+    return this.post<RenderJob & { reused: boolean }>('createRenderJob', idToken, { ...input, force });
   }
 
   async publishRenderJob(

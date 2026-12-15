@@ -93,6 +93,8 @@ export function VideosPage({ idToken, api }: { idToken: string; api: BackendApi 
   const [scriptText, setScriptText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [topic, setTopic] = useState('');
+  const [profile, setProfile] = useState<'reel_short' | 'linkedin_b2b'>('reel_short');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(async () => {
@@ -124,8 +126,22 @@ export function VideosPage({ idToken, api }: { idToken: string; api: BackendApi 
     setCreating(true);
     setFormError(null);
     try {
-      await api.createRenderJob(idToken, script);
+      await api.createRenderJob(idToken, { script });
       setScriptText('');
+      await refresh();
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : 'Could not start the render.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const createFromTopic = async () => {
+    setCreating(true);
+    setFormError(null);
+    try {
+      await api.createRenderJob(idToken, { topic: topic.trim(), profile });
+      setTopic('');
       await refresh();
     } catch (e) {
       setFormError(e instanceof Error ? e.message : 'Could not start the render.');
@@ -140,6 +156,16 @@ export function VideosPage({ idToken, api }: { idToken: string; api: BackendApi 
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4">
       <section className="glass-panel rounded-2xl p-5 shadow-card">
         <h2 className="font-heading text-lg font-semibold text-ink">New video</h2>
+        <p className="mt-1 text-sm text-muted">Give a topic and the script is drafted, validated and rendered for you.</p>
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+          <input aria-label="Video topic" className="flex-1 rounded-lg border border-border/60 bg-transparent px-3 py-2 text-sm" maxLength={300} value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Why retries need jitter" />
+          <select aria-label="Profile" className="rounded-lg border border-border/60 bg-transparent px-2 py-2 text-sm" value={profile} onChange={(e) => setProfile(e.target.value as 'reel_short' | 'linkedin_b2b')}>
+            <option value="reel_short">Short reel (12–30 s)</option>
+            <option value="linkedin_b2b">LinkedIn B2B (30–75 s)</option>
+          </select>
+          <Button type="button" onClick={createFromTopic} disabled={creating || !topic.trim()}>{creating ? 'Starting…' : 'Draft and render'}</Button>
+        </div>
+        <h3 className="mt-5 text-sm font-semibold text-ink">Or paste a script</h3>
         <p className="mt-1 text-sm text-muted">Paste a VideoScript JSON. It renders in GitHub Actions, then appears below for review.</p>
         <textarea className="mt-3 min-h-40 w-full rounded-lg border border-border/60 bg-transparent px-3 py-2 font-mono text-xs" value={scriptText} onChange={(e) => setScriptText(e.target.value)} placeholder='{"id": "my-video", "profile": "reel_short", ...}' />
         {formError ? <p className="mt-2 text-sm text-red-600">{formError}</p> : null}

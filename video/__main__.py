@@ -65,9 +65,10 @@ def main(argv: list[str] | None = None) -> int:
 
         # Spec and ids arrive via env (from the dispatch payload), never interpolated into a shell command.
         status = run_job(
-            os.environ["RENDER_SPEC"], os.environ["RENDER_JOB_ID"], os.environ["RENDER_OUTPUT_PREFIX"], args.out, args.tts,
+            os.environ.get("RENDER_SPEC", ""), os.environ["RENDER_JOB_ID"], os.environ["RENDER_OUTPUT_PREFIX"], args.out, args.tts,
             callback_url=os.environ["VITE_WORKER_URL"].rstrip("/") + "/internal/render-callback",
             secret=os.environ["RENDER_CALLBACK_SECRET"], gha_run_id=os.environ.get("GITHUB_RUN_ID", ""),
+            topic=os.environ.get("RENDER_TOPIC", ""), profile=os.environ.get("RENDER_PROFILE") or "reel_short",
         )
         print(f"job finished: {status}")
         return 0 if status in ("ready", "qa_failed") else 1

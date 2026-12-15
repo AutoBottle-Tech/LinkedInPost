@@ -87,6 +87,10 @@ jobs:
         env:
           # The spec is untrusted input: it only ever reaches Python through env vars, never a shell command line.
           RENDER_SPEC: ${{ github.event.client_payload.spec }}
+          RENDER_TOPIC: ${{ github.event.client_payload.topic }}
+          RENDER_PROFILE: ${{ github.event.client_payload.profile }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_MODEL: ${{ vars.GOOGLE_MODEL || secrets.GOOGLE_MODEL }}
           RENDER_JOB_ID: ${{ github.event.client_payload.job_id }}
           RENDER_OUTPUT_PREFIX: ${{ github.event.client_payload.output_prefix }}
           RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET || vars.RENDER_CALLBACK_SECRET }}
