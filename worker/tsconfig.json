@@ -23,5 +23,6 @@
   "include": [
     "src/**/*.ts",
     "../packages/llm-core/src/**/*.ts"
-  ]
+  ],
+  "exclude": ["src/**/*.test.ts"]
 }

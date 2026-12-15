@@ -1,7 +1,10 @@
 name: Video Render
 
-# Phase 1 MVP: manual render of a VideoScript JSON to master + variants + QA + manifest.
-# Output is uploaded as a workflow artifact for human review; nothing is published.
+# Two entry points:
+#  * workflow_dispatch  - manual render of a script file in this repo; artifact only.
+#  * repository_dispatch (render_video) - sent by the Worker (/internal/render-jobs) with the spec inline;
+#    outputs go to GCS under video-renders/<job_id>/ and status is reported back to the Worker (HMAC-signed).
+# Nothing is published by this workflow. Approval and publishing are separate steps.
 
 on:
   workflow_dispatch:
@@ -16,15 +19,18 @@ on:
         default: espeak
         type: choice
         options: [espeak, silent, openai]
+  repository_dispatch:
+    types: [render_video]
 
 concurrency:
-  group: video-render-${{ github.ref }}
+  group: video-render-${{ github.event.client_payload.job_id || github.ref }}
   cancel-in-progress: false
 
 jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: ${{ vars.ENVIRONMENT_STAGE || 'production' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,16 +49,37 @@ jobs:
       - name: Unit tests
         run: python -m pytest video -q
 
-      - name: Validate script
-        run: python -m video validate "${{ inputs.script_path }}"
-
-      - name: Render
+      - name: Validate script (manual run)
+        if: github.event_name == 'workflow_dispatch'
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: python -m video render "${{ inputs.script_path }}" --out video/out --tts "${{ inputs.tts }}"
+          SCRIPT_PATH: ${{ inputs.script_path }}
+        run: python -m video validate "$SCRIPT_PATH"
 
-      - name: Upload render
-        if: always()
+      - name: Render (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SCRIPT_PATH: ${{ inputs.script_path }}
+          TTS: ${{ inputs.tts }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python -m video render "$SCRIPT_PATH" --out video/out --tts "$TTS"
+
+      - name: Render job (dispatched by the Worker)
+        if: github.event_name == 'repository_dispatch'
+        env:
+          # The spec is untrusted input: it only ever reaches Python through env vars, never a shell command line.
+          RENDER_SPEC: ${{ github.event.client_payload.spec }}
+          RENDER_JOB_ID: ${{ github.event.client_payload.job_id }}
+          RENDER_OUTPUT_PREFIX: ${{ github.event.client_payload.output_prefix }}
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET || vars.RENDER_CALLBACK_SECRET }}
+          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL || secrets.VITE_WORKER_URL }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON || vars.GOOGLE_CREDENTIALS_JSON }}
+          GOOGLE_CLOUD_STORAGE_BUCKET: ${{ vars.GOOGLE_CLOUD_STORAGE_BUCKET || secrets.GOOGLE_CLOUD_STORAGE_BUCKET }}
+          VIDEO_TTS_PROVIDER: ${{ vars.VIDEO_TTS_PROVIDER || 'espeak' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python -m video job --out video/out
+
+      - name: Upload render (manual run)
+        if: github.event_name == 'workflow_dispatch' && always()
         uses: actions/upload-artifact@v4
         with:
           name: video-render

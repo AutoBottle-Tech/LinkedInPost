@@ -395,6 +395,40 @@ Not done in Phase 1 (by design or not possible here):
 * The 4:5 LinkedIn variant, upload to GCS, D1 job table, dashboard video preview and any publishing are Phase 2.
 * Human approval is manual for now: download the artifact, review, post by hand.
 
+The first run of `video_render.yml` on a real GitHub runner failed: a relative `--out` path broke FFmpeg calls that run from the work directory. Local tests only used absolute paths. Fixed (output dir is resolved) with a regression test, so the "not run on a real runner" caveat above is now resolved for the manual path.
+
+### Phase 2a: built (render jobs, video publishers, approval gate)
+
+Worker (`worker/src/render/`, `worker/src/integrations/*/video.ts`, migration `0011_render_jobs.sql`):
+
+* `POST /internal/render-jobs` (scheduler secret): validates a `VideoScript`, hashes the canonical spec, reuses an identical in-flight job unless `force`, inserts a `render_jobs` row and sends `repository_dispatch` event `render_video` through the existing `triggerGithubAction` (no second GitHub token path). A dispatch failure marks the job `failed`.
+* `POST /internal/render-callback`: HMAC-SHA256 signed (`t=<unix>,v1=<hex>` over `<t>.<body>`, 5 minute window). A state machine allows only valid moves; clients may only report `rendering`, `ready`, `qa_failed`, `failed`, never `approved` or `published`.
+* `POST /internal/render-publish` (scheduler secret): needs `approve: true` on a `ready` job (the human approval gate), publishes each requested channel at most once (`publish_json`, so retries never double-post), records per-channel failures, and sets `published` only when every requested channel succeeded.
+* `POST /internal/render-job-status`.
+* Publishers: Telegram `sendVideo` (50 MB check, long captions sent as a follow-up message), Instagram Reels (`REELS` container, waits for `FINISHED`, refuses to publish on timeout or `ERROR`), WhatsApp video by link, LinkedIn Videos API (initialize, PUT parts with ETags, finalize, wait for `AVAILABLE`, then post).
+
+Actions (`video/remote.py`, `video_render.yml`, `video_ci.yml`):
+
+* `repository_dispatch` `render_video` runs `python -m video job`: callback `rendering`, render, upload to GCS under `video-renders/<job_id>/` (refuses any other prefix), signed 7 day URLs, callback `ready` or `qa_failed` (or `failed` on any exception). The spec reaches Python only through an environment variable.
+* CI on pull requests: video pytest, Worker typecheck and vitest.
+
+Verified here: 33 Worker tests (real SQL on an in-memory SQLite, including the migration) and 22 video tests pass, `tsc` is clean, and a cross-language test proves the Python and TypeScript HMAC signatures match.
+
+Not verified and not done:
+
+* The four publishers are tested only against mocked HTTP. No live Telegram, Instagram, WhatsApp or LinkedIn call was made (no credentials here). The LinkedIn and Instagram video flows follow the official docs but are the likeliest to need adjustment on first live run.
+* Dispatch to a real runner, GCS upload with signed URLs and the signed callback have not run end to end: they need the setup below.
+* Video publishing uses the shared workspace credentials only, not per-user tokens.
+* No dashboard UI for video preview or approval yet (approval is the `approve: true` call).
+* The 4:5 LinkedIn crop, WhisperX alignment and a real TTS voice are still open.
+
+To turn it on (needs an owner):
+
+1. Apply migration `0011_render_jobs.sql` to the D1 database.
+2. Set the same random `RENDER_CALLBACK_SECRET` as a Worker secret and as a GitHub Actions secret.
+3. Confirm `VITE_WORKER_URL`, `GOOGLE_CREDENTIALS_JSON` and `GOOGLE_CLOUD_STORAGE_BUCKET` exist for the `video_render.yml` environment, and that bucket lifecycle rules cannot touch the `video-renders/` prefix or the existing image prefix.
+4. Choose a TTS provider and set `VIDEO_TTS_PROVIDER` (default `espeak` is a robotic test voice).
+
 ## 10. Sources
 
 Repo files (read):
