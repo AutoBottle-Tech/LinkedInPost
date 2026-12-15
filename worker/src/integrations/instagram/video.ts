@@ -20,6 +20,7 @@ export interface InstagramReelOptions {
 
 interface GraphJson {
   id?: string;
+  status?: string;
   status_code?: 'ERROR' | 'EXPIRED' | 'FINISHED' | 'IN_PROGRESS' | 'PUBLISHED';
   error?: { message?: string };
 }
@@ -55,7 +56,7 @@ export async function publishInstagramReel(
   let ready = false;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const statusResponse = await fetchImpl(
-      `${base}/${encodeURIComponent(containerId)}?fields=status_code&access_token=${encodeURIComponent(request.accessToken)}`,
+      `${base}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(request.accessToken)}`,
     );
     const statusJson = (await statusResponse.json().catch(() => null)) as GraphJson | null;
     if (!statusResponse.ok) {
@@ -67,7 +68,8 @@ export async function publishInstagramReel(
       break;
     }
     if (status === 'ERROR' || status === 'EXPIRED') {
-      throw new Error(`Instagram Reel container is not publishable: ${status.toLowerCase()}.`);
+      const detail = statusJson?.status ? ` (${String(statusJson.status).slice(0, 200)})` : '';
+      throw new Error(`Instagram Reel container is not publishable: ${status.toLowerCase()}${detail}.`);
     }
     await sleep(interval);
   }

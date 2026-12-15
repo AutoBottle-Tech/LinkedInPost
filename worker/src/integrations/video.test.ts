@@ -93,6 +93,18 @@ describe('publishInstagramReel', () => {
     const { fn } = scripted([() => json({ id: 'cont1' }), () => json({ status_code: 'ERROR' })]);
     await expect(publishInstagramReel(req, { fetchImpl: fn, sleep: noSleep })).rejects.toThrow(/not publishable: error/);
   });
+
+  it('requests the status field and includes the error detail and EXPIRED state', async () => {
+    const { fn, calls } = scripted([
+      () => json({ id: 'cont1' }),
+      () => json({ status_code: 'ERROR', status: 'Error: Media upload has failed (2207026)' }),
+    ]);
+    await expect(publishInstagramReel(req, { fetchImpl: fn, sleep: noSleep })).rejects.toThrow(/error \(Error: Media upload has failed/);
+    expect(calls[1]!.url).toContain('fields=status_code,status');
+    const exp = scripted([() => json({ id: 'c2' }), () => json({ status_code: 'EXPIRED' })]);
+    await expect(publishInstagramReel(req, { fetchImpl: exp.fn, sleep: noSleep })).rejects.toThrow(/expired/);
+    expect(exp.calls.some((c) => c.url.includes('media_publish'))).toBe(false);
+  });
 });
 
 describe('sendWhatsAppVideo', () => {
