@@ -9,7 +9,8 @@
     "dev:default": "NODE_OPTIONS=--use-system-ca wrangler dev",
     "dev:remote": "NODE_OPTIONS=--use-system-ca wrangler dev --env local --remote --port 8787",
     "deploy": "NODE_OPTIONS=--use-system-ca wrangler deploy --env \"\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "zod": "^3.24.0"

@@ -193,6 +193,8 @@ export interface GenerationRequest {
   googleModel?: string;
   llm?: { provider: LlmProviderId; model: string };
   researchArticles?: ResearchArticleRef[];
+  /** 'carousel' asks the backend to also plan slides (response field `carouselPlans`). */
+  format?: 'single' | 'carousel';
 }
 
 export interface RunContentReviewRequest {
@@ -288,6 +290,18 @@ export interface VariantsPreviewResponse {
   llmProvider?: LlmProviderId;
   selection: TextSelectionRange | null;
   variants: VariantPreviewResult[];
+  /** Present only when the request asked for `format: 'carousel'` and the backend supports it. */
+  carouselPlans?: CarouselPlanResult[];
+}
+
+export interface CarouselPlanResult {
+  variantIndex: number;
+  plan: {
+    channel: string;
+    slides: Array<{ index?: number; role?: string; headline: string; body: string; altText: string }>;
+    caption: string;
+    source?: 'llm' | 'fallback';
+  };
 }
 
 export interface PostTemplate {
@@ -528,6 +542,12 @@ export class BackendApi {
 
   async generateVariantsPreview(idToken: string, request: GenerationRequest): Promise<VariantsPreviewResponse> {
     return this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request });
+  }
+
+  /** Asks for slide plans; resolves to [] when the backend does not return `carouselPlans`. */
+  async generateCarouselPlans(idToken: string, request: GenerationRequest): Promise<CarouselPlanResult[]> {
+    const res = await this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request, format: 'carousel' });
+    return Array.isArray(res.carouselPlans) ? res.carouselPlans : [];
   }
 
   async runContentReview(idToken: string, body: RunContentReviewRequest): Promise<ContentReviewReport> {

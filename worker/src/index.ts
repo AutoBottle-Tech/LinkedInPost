@@ -12,6 +12,7 @@ import {
 } from './scheduled-publish';
 
 import { generateQuickChangePreview, generateVariantsPreview } from './generation/service';
+import { parseGenerationFormat, serializeCarouselPlans, CarouselPlansSchema } from './generation/carousel';
 import { callGenerationWorker, isGenerationWorkerConfigured } from './generation/generationWorkerClient';
 import { coerceVariantList } from './generation/normalize';
 import { SheetsGateway, coerceBulkCampaignPostsFromPayload } from './persistence/drafts';
@@ -1330,9 +1331,15 @@ async function dispatchAction(
       if (!isGenerationWorkerConfigured(env)) {
         throw new Error('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
       }
+      // D1-only workspaces (no Google Sheet) look the row up directly in D1.
+      const findRowForCarousel = (topicId: string) =>
+        findRowForCarouselImpl(pipeline, sheets, storedConfig.spreadsheetId, topicId);
+      const { format: rawFormat, ...genPayload } = payload as Record<string, unknown>;
+      const genFormat = parseGenerationFormat(rawFormat);
       const genResult = await callGenerationWorker(env, {
         spreadsheetId: storedConfig.spreadsheetId,
-        ...(payload as Record<string, unknown>),
+        ...genPayload,
+        ...(genFormat ? { format: genFormat } : {}),
         ...(storedConfig.imageGen ? { imageGen: storedConfig.imageGen } : {}),
       } as Parameters<typeof callGenerationWorker>[1]);
 
@@ -1354,7 +1361,34 @@ async function dispatchAction(
         }
       }
 
+      // Persist (or clear, for single-format runs) carousel plans so they survive reload.
+      if (topicIdForSave) {
+        try {
+          const rowForPlans = await findRowForCarousel(topicIdForSave);
+          if (rowForPlans) {
+            await pipeline.saveCarouselPlans(
+              storedConfig.spreadsheetId,
+              rowForPlans,
+              genFormat === 'carousel' ? serializeCarouselPlans(genResult.carouselPlans) : '',
+            );
+          }
+        } catch (e) {
+          console.error('[auto-save carouselPlans]', e);
+        }
+      }
+
       return genResult;
+    }
+    case 'saveCarouselPlans': {
+      const findRowForCarousel = (id: string) =>
+        findRowForCarouselImpl(pipeline, sheets, storedConfig.spreadsheetId, id);
+      const topicId = String(payload.topicId || '').trim();
+      if (!topicId) throw new Error('topicId is required.');
+      const parsed = CarouselPlansSchema.safeParse(payload.carouselPlans ?? []);
+      if (!parsed.success) throw new Error('Invalid carouselPlans payload.');
+      const row = await findRowForCarousel(topicId);
+      if (!row) throw new Error(`Row not found for topicId: ${topicId}`);
+      return pipeline.saveCarouselPlans(storedConfig.spreadsheetId, row, serializeCarouselPlans(parsed.data));
     }
     case 'getPatternAssignment': {
       return handleGetPatternAssignment(pipeline, storedConfig.spreadsheetId, payload);
@@ -1550,6 +1584,23 @@ function ensureAdmin(session: VerifiedSession): void {
   if (!session.isAdmin) {
     throw new Error('Only admin users can change shared configuration.');
   }
+}
+
+/** Sheet-backed lookup with D1 fallback (mirrors getRows) so D1-only/dev workspaces work. */
+async function findRowForCarouselImpl(
+  pipeline: PipelineStore,
+  sheets: SheetsGateway,
+  spreadsheetId: string,
+  topicId: string,
+): Promise<SheetRow | null> {
+  if (String(spreadsheetId || '').trim()) {
+    try {
+      return await pipeline.getRowByTopicId(sheets, spreadsheetId, topicId);
+    } catch (e) {
+      console.error('[carousel] Sheets lookup failed, falling back to D1:', e);
+    }
+  }
+  return (await pipeline.getRowsByUserId()).find((r) => r.topicId === topicId) ?? null;
 }
 
 export function coerceSheetRow(value: unknown): SheetRow {

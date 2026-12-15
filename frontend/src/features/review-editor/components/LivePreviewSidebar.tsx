@@ -6,6 +6,9 @@ import { useReviewFlow } from '../../review/context/useReviewFlow';
 import { useReviewFlowEditor } from '../../review/context/ReviewFlowEditorContext';
 import { getChannelLabel } from '@/integrations/channels';
 import { PreviewChannelControl } from './PreviewChannelControl';
+import { CarouselPreview } from '../../carousel/CarouselPreview';
+import { useCarousel } from '../../carousel/useCarousel';
+import { isCarouselChannel } from '../../carousel/slideModel';
 
 export function LivePreviewSidebar() {
   const {
@@ -31,6 +34,8 @@ export function LivePreviewSidebar() {
     }
   };
   const { editorText } = useReviewFlowEditor();
+  const carousel = useCarousel();
+  const showCarousel = carousel.format === 'carousel' && carousel.slides.length > 0 && isCarouselChannel(previewChannel);
 
   return (
     <aside className="order-3 min-h-0 min-w-0 shrink-0 px-3 xl:shrink py-3 xl:order-none xl:max-h-full xl:overflow-y-auto">
@@ -82,6 +87,9 @@ export function LivePreviewSidebar() {
         </div>
         {!previewCollapsed ? (
           <div className="flex w-full min-w-0 justify-center px-0.5 pb-1">
+            {showCarousel && isCarouselChannel(previewChannel) ? (
+              <CarouselPreview channel={previewChannel} caption={editorText} authorName={previewAuthorName} />
+            ) : (
             <ChannelPostPreview
               optionNumber={1}
               text={editorText}
@@ -98,6 +106,7 @@ export function LivePreviewSidebar() {
               onToggleExpanded={() => setBodyExpanded((v) => !v)}
               onOpenMedia={() => setActiveWorkspacePanel('media')}
             />
+            )}
           </div>
         ) : (
           <p className="px-1 text-center text-[10px] leading-relaxed text-muted">

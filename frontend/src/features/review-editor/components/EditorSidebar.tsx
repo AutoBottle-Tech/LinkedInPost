@@ -5,6 +5,8 @@ import { ImageAssetManager } from '../../../components/ImageAssetManager';
 import { useReviewFlow } from '../../review/context/useReviewFlow';
 import { useReviewFlowEditor } from '../../review/context/ReviewFlowEditorContext';
 import { ResearcherPanel } from '../../news-research';
+import { CarouselBuilder } from '../../carousel/CarouselBuilder';
+import { useCarousel } from '../../carousel/useCarousel';
 
 export function EditorSidebar() {
   const {
@@ -55,6 +57,7 @@ export function EditorSidebar() {
     aiRefineBlocked,
     aiRefineBlockedReason,
   } = useReviewFlowEditor();
+  const { format } = useCarousel();
 
   return (
     <aside
@@ -149,6 +152,11 @@ export function EditorSidebar() {
 
         {activeWorkspacePanel === 'media' ? (
           <section className="rounded-xl border border-border bg-white p-3 shadow-sm">
+            {format === 'carousel' ? (
+              <div className="mb-4 border-b border-border pb-4">
+                <CarouselBuilder />
+              </div>
+            ) : null}
             <ImageAssetManager
               topic={sheetRow.topic}
               images={imageOptions}

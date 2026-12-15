@@ -22,6 +22,8 @@ import { cn } from '@/lib/cn';
 import { getChannelLabel } from '@/integrations/channels';
 import { ScheduledPublishBanner, rowMatchesPendingScheduledPublish } from '@/features/scheduled-publish';
 import { FEATURE_CONTENT_REVIEW } from '@/generated/features';
+import { CarouselProvider } from '../../carousel/CarouselProvider';
+import { FormatToggle } from '../../carousel/FormatToggle';
 
 function ResizeHandle() {
   return (
@@ -39,7 +41,7 @@ function formatRelativeSaved(savedAt: number, now: number): string {
   return `Saved ${minutes} min ago`;
 }
 
-export function EditorScreen() {
+function EditorScreenInner() {
   const {
     sheetRow,
     handleSaveDraft,
@@ -64,6 +66,7 @@ export function EditorScreen() {
     previewChannel,
     isChannelConnected,
     lastSavedAt,
+    setActiveWorkspacePanel,
   } = useReviewFlow();
   const {
     editorText,
@@ -172,6 +175,7 @@ export function EditorScreen() {
       <h3 id="review-draft-editor-heading" className="sr-only">
         Draft editor
       </h3>
+      <FormatToggle channel={deliveryChannel} onCarouselChosen={() => setActiveWorkspacePanel('media')} />
       <div className="min-h-[220px] flex-1 overflow-y-auto xl:min-h-[320px]">
       <DraftEditor
         value={editorText}
@@ -482,5 +486,15 @@ export function EditorScreen() {
         />
       ) : null}
     </div>
+  );
+}
+
+export function EditorScreen() {
+  const { sheetRow } = useReviewFlow();
+  const topicKey = sheetRow.topicId || sheetRow.topic;
+  return (
+    <CarouselProvider key={topicKey} topicKey={topicKey}>
+      <EditorScreenInner />
+    </CarouselProvider>
   );
 }

@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Routes, Route, Navigate } from 'react-router-dom'
 import { LogOut, Share2, Sparkles, TableProperties } from 'lucide-react'
 import { googleLogout } from '@react-oauth/google'
 import { GoogleLoginButton } from './components/GoogleLoginButton'
 import { Button } from '@/components/ui/button'
-import { Dashboard } from './components/dashboard'
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { useAlert } from './components/useAlert'
@@ -31,10 +30,29 @@ import {
   isActiveDevGoogleAuthBypassToken,
   isDevGoogleAuthBypassEnabled,
 } from './plugins/dev-google-auth-bypass'
-import { OnboardingModal } from './features/onboarding/OnboardingModal'
-import { PrivacyPolicy } from './components/PrivacyPolicy'
 import { LegalFooterLinks } from './components/LegalFooterLinks'
-import { TermsOfServicePage } from './pages/TermsOfServicePage'
+
+const Dashboard = lazy(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
+const OnboardingModal = lazy(() =>
+  import('./features/onboarding/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+)
+const PrivacyPolicy = lazy(() => import('./components/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })))
+const TermsOfServicePage = lazy(() =>
+  import('./pages/TermsOfServicePage').then((m) => ({ default: m.TermsOfServicePage })),
+)
+
+function RouteFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[40vh] w-full flex-1 flex-col items-center justify-center gap-3 text-muted"
+    >
+      <span className="h-7 w-7 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
+      <span className="text-sm">Loading…</span>
+    </div>
+  )
+}
 import {
   POST_LOGIN_REDIRECT_KEY,
   shouldCapturePathForPostLogin,
@@ -141,6 +159,7 @@ function WorkspaceSession({
         setErrorMessage('')
       }}
     >
+      <Suspense fallback={<RouteFallback />}>
       <Dashboard
         idToken={idToken}
         session={session}
@@ -157,6 +176,7 @@ function WorkspaceSession({
         }}
         onAuthExpired={onAuthExpired}
       />
+      </Suspense>
     </WorkspaceShell>
   )
 }
@@ -398,6 +418,7 @@ function App() {
     <AlertProvider>
       <BrowserRouter {...(routerBasename ? { basename: routerBasename } : {})}>
         <PostLoginDeepLinkRestore idToken={idToken} session={session} />
+        <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/terms" element={<TermsOfServicePage />} />
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
@@ -441,6 +462,7 @@ function App() {
                 {idToken && session ? (
                   <>
                   {showOnboarding && (
+                    <Suspense fallback={null}>
                     <OnboardingModal
                       integrations={integrations}
                       onConnect={handleConnect}
@@ -448,6 +470,7 @@ function App() {
                       onComplete={handleCompleteOnboarding}
                       connecting={connecting}
                     />
+                    </Suspense>
                   )}
                   <WorkspaceSession
                     idToken={idToken}
@@ -586,6 +609,7 @@ function App() {
             }
           />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AlertProvider>
     </ErrorBoundary>

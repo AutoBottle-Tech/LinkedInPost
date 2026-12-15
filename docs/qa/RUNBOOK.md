@@ -40,7 +40,9 @@ With the stack running (and at least one Drafted topic seeded):
 ```
 cd frontend && NODE_PATH=$(npm root -g) node scripts/smoke-e2e.mjs     # optional: SHOTS_DIR=/path BASE_URL=http://localhost:5173
 ```
-Clicks through login, all workspace routes, opens a draft, edits text and switches channel previews at 1440 and 390 widths; exits non-zero on failures or uncaught console errors.
+Runs at 1440 and 390 widths (about 50-60 s total; per-action timeout 10 s) and covers: dev login, all workspace routes render, topic creation via the header "Add topic" form (then deleted again, so reruns stay clean), scheduling calendar (month navigation on desktop, day agenda on mobile, opening an event), global rules edit/save/persist-after-reload (original text restored), Connections page states (a status label and action per channel), draft editor variant switching (text changes per variant), typing in the editor, per-channel preview switching, and the carousel flow (Format toggle -> "Start from post text" -> edit headlines, reorder, add/remove slide, shape toggle, back to single post; auto-skipped with a SKIP line if the builder is absent). Each check is a named PASS/FAIL line; exits non-zero on any FAIL or uncaught console error. Needs a Drafted topic seeded (see below) for the editor/carousel part.
+
+Notes: "Plan slides" (needs the generation worker) and "Use these slides as post images" (uploads) are not exercised locally. Console noise from `deleteRow` ("Invalid GOOGLE_SERVICE_ACCOUNT_JSON") is ignored: with the fake `DEV_SPREADSHEET_ID` the worker deletes the D1 row, then fails on the Sheets call, so the UI shows an error although the topic is gone (only an artifact of the fake sheet id).
 
 ## Baseline (2026-12-15)
 - `cd frontend && npx tsc -b`: PASS (0 errors)

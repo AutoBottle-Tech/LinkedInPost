@@ -43,3 +43,19 @@ Ids reference the raw audit. Duplicates merged (e.g. below-fold footer: editor-r
 - Fix generation-worker tsconfig `typeRoots` to also include `../node_modules`.
 - Frontend main chunk 1.3 MB: add route-level code splitting.
 - Items under "Next" and "Later" above.
+
+## Run report 2 (carousel integration verification, 2026-12-15)
+
+**Verified (all PASS):** frontend `tsc -b`, `npm run lint` (0 problems), `npm run build` (main chunk 421 kB, dashboard chunk 837 kB), vitest 19/19; worker `tsc --noEmit` + vitest 28/28; generation-worker typecheck (with `--typeRoots ../node_modules,../node_modules/@types`) + vitest 7/7; pytest 18/18. Migration 0011 already applied locally.
+**Smoke (`frontend/scripts/smoke-e2e.mjs`):** ALL PASS at 1440 and 390 (incl. carousel build/edit/reorder/add/remove, shape toggle, back to single).
+**Manual Playwright carousel click-through (1440 + 390):** Plan slides fails gracefully (no LLM) with Try again / Build from my post text; 6 slides built from text; blanking a slide flips the checklist to "Fix" and disables "Use these slides"; IG preview swipe/next/dots/counter stay in sync once scroll settles; LinkedIn shows 12-slide limit and document-style preview; apply fails with a clear error and keeps previous images (fake GCS creds); no horizontal scroll, no console errors. No integration bugs found, no fixes needed.
+
+**Remaining:**
+- Frontend does not yet read `carouselPlansJson` from getRows nor call `saveCarouselPlans`; plans/edits are sessionStorage-only (worker side is ready).
+- Per-slide alt text cannot reach publish (selectedImageUrls carries URLs only).
+- Channel gating (carousel disabled on Telegram/WhatsApp/Gmail) not testable: preview radios do not change the delivery channel; needs a delivery-channel selector or test id.
+- Successful upload/publish and real AI planning not testable locally (fake creds, blocked hosts). Local seed rows reference picsum.photos (blocked, harmless 403s).
+- Run D1 migration 0011 on remote before deploy.
+- worker `deleteRow` should try/catch the Sheets step after the D1 delete (misleading error).
+- Dashboard chunk still 837 kB; generation-worker tsconfig typeRoots still needs `../node_modules`.
+- IG minimum in builder is 3 slides (worker allows 2); LinkedIn 4. Intentional UX guidance.
