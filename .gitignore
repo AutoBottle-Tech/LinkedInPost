@@ -20,3 +20,6 @@ worker/.dev.vars
 generation-worker/node_modules
 node_modules.worktrees/
 node_modules
+
+# video pipeline outputs
+video/out/

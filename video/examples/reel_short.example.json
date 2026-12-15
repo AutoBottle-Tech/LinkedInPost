@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "id": "example-reel-hook-first",
+  "script_version": 1,
+  "profile": "reel_short",
+  "channels": ["instagram", "telegram", "whatsapp"],
+  "language": "en",
+  "idea": {"topic": "Why the first three seconds decide a short video", "angle": "Lead with the result", "persona_id": "", "goal": "save"},
+  "target": {"duration_s": 18, "aspect": "9:16", "fps": 30},
+  "hook": {"formula": "contrarian", "text": "Your video is judged in three seconds"},
+  "scenes": [
+    {"id": 1, "role": "hook", "start_s": 0, "end_s": 3, "voiceover": "Your video is judged in three seconds.", "on_screen_text": {"text": "JUDGED IN 3 SECONDS", "position": "center"}},
+    {"id": 2, "role": "context", "start_s": 3, "end_s": 6, "voiceover": "Most people open with a greeting.", "on_screen_text": {"text": "Skip the intro"}},
+    {"id": 3, "role": "beat", "start_s": 6, "end_s": 9, "voiceover": "Lead with the result, not the setup.", "on_screen_text": {"text": "Result first"}},
+    {"id": 4, "role": "beat", "start_s": 9, "end_s": 12, "voiceover": "Put your promise on screen, big.", "on_screen_text": {"text": "Promise on screen"}},
+    {"id": 5, "role": "payoff", "start_s": 12, "end_s": 15, "voiceover": "Cut what doesn't earn the next second.", "on_screen_text": {"text": "Earn every second"}},
+    {"id": 6, "role": "cta", "start_s": 15, "end_s": 18, "voiceover": "Save this for your next script.", "on_screen_text": {"text": "Save for later"}}
+  ],
+  "audio": {"voice": {"provider_voice_id": "", "style": "conversational"}, "music": {}},
+  "captions": {"mode": "burned_in", "max_words_per_line": 5, "highlight": "word"},
+  "cta": {"type": "save", "text": "Save this for your next script.", "scene_id": 6},
+  "publish": {"caption": {"instagram": "Hook first. Everything else second.", "telegram": "Hook first. Everything else second.", "whatsapp": "Hook first."}, "hashtags": [], "alt_text": "Text-led short video about opening with the result", "cover_text": "Judged in 3 seconds"},
+  "disclosure": {"ai_generated": false, "realistic_synthetic_media": false, "synthetic_voice": true, "caption_line": ""}
+}

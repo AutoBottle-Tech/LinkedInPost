@@ -338,13 +338,13 @@ Never auto-publish photoreal AI video or anything with a real person's face or v
 * LinkedIn max duration (10 vs 15 min), 9:16 desktop treatment, whether it penalizes or rewards vertical video, LinkedIn caption upload via API.
 * Instagram max Reel length (15 vs 20 min), no sidecar SRT via Graph API, any API duration cap, claimed de-ranking of unlabeled realistic AI media, the 40-60% original-content boost.
 * TikTok file size limits and completion-rate behavior.
-* Telegram 2000 MB limit on a self-hosted Bot API server.
+* ~~Telegram 2000 MB limit on a self-hosted Bot API server.~~ Verified in Phase 0 (section 11).
 * WhatsApp Status and Channels video limits and whether business automation can post to them.
 * Platform loudness targets (-14 LUFS is a convention; Instagram and TikTok figures conflict).
 * Safe-zone percentages, caption timing tolerances, 2.4-2.7 words per second speaking rate (general practice, not from searched sources).
 * AI model rankings, prices, clip-length limits, Sora 2 shutdown dates, and the 60-70% text-only consistency claim (Luma).
 * ElevenLabs, OpenAI, and Cartesia prices and model names; the Cartesia cost claim.
-* GitHub Actions per-minute prices and job limits; Cloudflare Containers instance size and disk; Worker CPU limits.
+* GitHub Actions per-minute prices and job limits; Cloudflare Containers instance size and disk. (Worker CPU, memory and request-body limits verified in Phase 0, section 11.)
 * The "79% watch on mute" and "85% on LinkedIn" figures (secondhand vendor claims); the repo's own "about 50% watch muted" is likewise unsourced.
 * Buffer's 2.7M-Reels analysis and the Mosseri signal claims are secondary; the repo-conflict conclusions in section 1 rest on them.
 * Many URLs in section 10 (including future-dated 2026 posts and changelogs) were seen only as search results and not opened; treat them as leads, not citations.
@@ -353,6 +353,47 @@ Never auto-publish photoreal AI video or anything with a real person's face or v
 * Repo reuse mapping for copywriting, storytelling, and typography modules is by file name; those modules exist under `generation-worker/src/modules/` but their contents were not opened.
 * Higgsfield assessment is based on tool names and server instructions only; no generations or price queries were run.
 * WhisperX runtime on Actions CPU runners (unbenchmarked).
+
+## 11. Phase 0 results and Phase 1 status
+
+### Phase 0: verified against official docs (fetched 2026-12-15)
+
+| Claim | Result | Source |
+|---|---|---|
+| Telegram upload limits | Default Bot API: 50 MB for files; local Bot API server: up to 2000 MB. `sendVideo` exists. | core.telegram.org/bots/api |
+| Instagram publishing | Container with `media_type=REELS` and a **public** `video_url`; resumable upload via `rupload.facebook.com`; poll `status_code` before publish; 100 API-published posts per 24h. Max Reel length not stated on the page: still unverified. | developers.facebook.com content-publishing guide |
+| LinkedIn video upload | Videos API: initialize upload, PUT parts of about 4 MB, finalize with part ETags; captions file and thumbnail supported; scope `w_member_social`. Max duration not found on the page: still unverified. | learn.microsoft.com Videos API |
+| Worker limits | Paid: 5 min CPU, 128 MB memory; request body 100 MB (Free, Pro). Confirms the Worker must not proxy video bodies. | developers.cloudflare.com Workers limits |
+| FFmpeg filters needed | `ass`, `loudnorm`, `silencedetect`, `blackdetect`, `freezedetect`, `gradients`, `zoompan`, `sidechaincompress` all present in FFmpeg 6.1.1. | local check |
+
+Still open (cannot be resolved from this sandbox or needs a human decision):
+
+* Remotion license: the license page is only an index, the pricing pages were not read. Phase 1 does not use Remotion.
+* Higgsfield from CI: only an interactive MCP surface was seen; no evidence of a non-interactive API key path. Not needed until Phase 3.
+* Instagram and LinkedIn app review and API access, TTS vendor and price, voice consent, faceless vs avatar: need the owner's decision.
+* WhisperX on Actions: model downloads are not reachable from the dev sandbox, so it was not benchmarked. MVP uses TTS-duration word timing instead (approximate).
+
+### Phase 1: built
+
+Code is in `video/` (Python, run in GitHub Actions):
+
+* `schema.py` / `validate.py`: `VideoScript` (pydantic) and the validation rules from section 4 (hook by 3s, words per second, one CTA, stat provenance, asset and music licenses, disclosure).
+* `tts.py`: per-line TTS (`espeak` offline for dry runs, `silent`, `openai` untested).
+* `captions.py`: word timing, karaoke ASS (burned in) and SRT sidecar.
+* `render.py`: kinetic-text, still and stock scenes, optional ducked music, two-pass loudness, master plus WhatsApp, Telegram and thumbnail variants, manifest.
+* `qa.py`: codec, resolution, fps, duration, faststart, per-channel size, loudness, true peak, silence, black frames, frozen video.
+* `.github/workflows/video_render.yml`: manual `workflow_dispatch`, uploads the render as an artifact.
+* `generation-worker/src/modules/video-script/knowledge/*.md`: profiles, hook formulas, pacing, for the Phase 2 LLM script stage (not wired into TypeScript yet).
+
+Verified locally: 16 tests pass; the example script renders in about 30s and passes QA. QA caught a real defect during development: peaky speech could not reach -14 LUFS under the true-peak ceiling, so loudnorm fell back to dynamic mode (-16 LUFS). A compressor stage was added before normalization.
+
+Not done in Phase 1 (by design or not possible here):
+
+* The workflow file has not run on a real GitHub runner.
+* The `openai` TTS provider is untested; `espeak` output is robotic and must not be published.
+* Word timing is approximate; forced alignment is not wired in.
+* The 4:5 LinkedIn variant, upload to GCS, D1 job table, dashboard video preview and any publishing are Phase 2.
+* Human approval is manual for now: download the artifact, review, post by hand.
 
 ## 10. Sources
 
