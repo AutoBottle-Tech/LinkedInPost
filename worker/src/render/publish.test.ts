@@ -12,6 +12,7 @@ function fakeD1(): { db: D1Database; sqlite: DatabaseSync } {
       bind: (...p: unknown[]) => ((params = p), stmt),
       run: async () => (sqlite.prepare(sql).run(...(params as never[])), { success: true }),
       first: async () => (sqlite.prepare(sql).get(...(params as never[])) as unknown) ?? null,
+      all: async () => ({ results: sqlite.prepare(sql).all(...(params as never[])) }),
     };
     return stmt;
   };
@@ -130,5 +131,20 @@ describe('render publish', () => {
     const res = await publish({ job_id: 'j1', channels: [{ channel: 'instagram' }] });
     expect(res.status).toBe(200);
     expect(ig).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('dashboard (owner-scoped) core', () => {
+  it("cannot publish another user's job, and listJobsForUser only returns the user's jobs", async () => {
+    const { publishRenderJobCore } = await import('./publish');
+    const { listJobsForUser } = await import('./jobs');
+    sqlite.prepare("INSERT INTO render_jobs (job_id, user_id, spec_hash, status, outputs_json) VALUES ('j1','alice','h','approved',?)").run(JSON.stringify(OUTPUTS));
+    sqlite.prepare("INSERT INTO render_jobs (job_id, user_id, spec_hash, status) VALUES ('j2','bob','h2','ready')").run();
+    const body = { job_id: 'j1', channels: [{ channel: 'telegram', recipientId: '1' }] };
+    expect((await publishRenderJobCore(deps, body, 'bob')).status).toBe(404);
+    expect(tg).not.toHaveBeenCalled();
+    expect((await publishRenderJobCore(deps, body, 'alice')).status).toBe(200);
+    expect((await listJobsForUser(deps.db, 'alice')).map((r) => r.job_id)).toEqual(['j1']);
+    expect((await listJobsForUser(deps.db, 'nobody'))).toEqual([]);
   });
 });

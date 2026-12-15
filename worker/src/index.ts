@@ -4,8 +4,16 @@ import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media
 import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendWhatsAppMessage } from './integrations/whatsapp';
 import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
-import { handleCreateRenderJob, handleRenderCallback, handleRenderJobStatus, type RenderDeps } from './render/handlers';
-import { handleRenderPublish, type PublishDeps } from './render/publish';
+import {
+  createRenderJobCore,
+  handleCreateRenderJob,
+  handleRenderCallback,
+  handleRenderJobStatus,
+  publicJob,
+  type RenderDeps,
+} from './render/handlers';
+import { listJobsForUser } from './render/jobs';
+import { handleRenderPublish, publishRenderJobCore, type PublishDeps, type PublishInput } from './render/publish';
 import { publishInstagramReel } from './integrations/instagram/video';
 import { publishLinkedInVideo } from './integrations/linkedin/video';
 import { sendTelegramVideo } from './integrations/telegram/video';
@@ -927,6 +935,33 @@ async function dispatchAction(
         onboardingCompleted: (userRow?.onboarding_completed ?? 0) === 1,
         integrations,
       } satisfies AppSession;
+    }
+    case 'listRenderJobs': {
+      const rows = await listJobsForUser(env.PIPELINE_DB, session.userId);
+      return rows.map(publicJob);
+    }
+    case 'createRenderJob': {
+      const result = await createRenderJobCore(renderDeps(env), {
+        script: payload.script,
+        userId: session.userId,
+        force: payload.force === true,
+      });
+      if (!result.body.ok) throw new Error(result.body.error || 'Could not create the render job.');
+      return result.body.data;
+    }
+    case 'publishRenderJob': {
+      const result = await publishRenderJobCore(
+        await renderPublishDeps(env),
+        {
+          job_id: payload.jobId,
+          approve: payload.approve === true,
+          channels: Array.isArray(payload.channels) ? (payload.channels as PublishInput['channels']) : [],
+        },
+        session.userId,
+      );
+      // 207 (some channels failed) is returned as data so the UI can show per-channel results.
+      if (result.status >= 400 && result.status !== 207) throw new Error(result.body.error || 'Publish failed.');
+      return result.body.data;
     }
     case 'getGoogleModels': {
       const full = await listGeminiModels(env);

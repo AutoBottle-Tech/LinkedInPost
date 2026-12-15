@@ -96,3 +96,11 @@ export async function updateJob(
   if (patch.incrementAttempts) sets.push('attempts = attempts + 1');
   await db.prepare(`UPDATE render_jobs SET ${sets.join(', ')} WHERE job_id = ?`).bind(...binds, jobId).run();
 }
+
+export async function listJobsForUser(db: D1Database, userId: string, limit = 50): Promise<RenderJobRow[]> {
+  const res = await db
+    .prepare('SELECT * FROM render_jobs WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+    .bind(userId, limit)
+    .all<RenderJobRow>();
+  return res.results ?? [];
+}

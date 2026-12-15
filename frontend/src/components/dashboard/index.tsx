@@ -25,6 +25,7 @@ import { TopicVariantsPage } from '../../features/topic-navigation/screens/Topic
 import { TopicEditorPage } from '../../features/topic-navigation/screens/TopicEditorPage';
 import { GlobalRulesPage } from '../../pages/GlobalRulesPage';
 import { UsagePage } from '../../pages/UsagePage';
+import { VideosPage } from '../../pages/VideosPage';
 import { ConnectionsPage } from '../../pages/connections/ConnectionsPage';
 import { effectiveChannel, effectiveLlmRef } from '@/lib/topicEffectivePrefs';
 import { findRowByTopicRouteId, normalizeTopicRouteParam } from '../../features/topic-navigation/utils/topicRoute';
@@ -780,6 +781,10 @@ export function Dashboard({
               <Navigate to={WORKSPACE_PATHS.topics} replace />
             )
           }
+        />
+        <Route
+          path={WORKSPACE_ROUTE_PATHS.videos}
+          element={<VideosPage idToken={idToken} api={api} />}
         />
         <Route
           path={WORKSPACE_ROUTE_PATHS.usage}
