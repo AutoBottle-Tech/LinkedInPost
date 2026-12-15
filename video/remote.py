@@ -71,7 +71,8 @@ def _bucket_from_env():
 
 
 def run_job(spec_text: str, job_id: str, prefix: str, out_dir: Path, tts: str, *, callback_url: str, secret: str,
-            gha_run_id: str = "", bucket=None, render_fn=None, post=post_callback) -> str:
+            gha_run_id: str = "", bucket=None, render_fn=None, post=post_callback,
+            topic: str = "", profile: str = "reel_short", llm=None) -> str:
     """Execute one dispatched job. Returns the final status sent to the Worker."""
     from .render import render as default_render
 
@@ -84,6 +85,12 @@ def run_job(spec_text: str, job_id: str, prefix: str, out_dir: Path, tts: str, *
         notify("rendering")
         spec_path = out_dir / "spec.json"
         out_dir.mkdir(parents=True, exist_ok=True)
+        if topic.strip() and not spec_text.strip():
+            # Topic-only job: draft a validated script first (failures are reported via the 'failed' callback).
+            from .scriptgen import gemini_llm, generate_script
+
+            script, _ = generate_script(topic.strip(), profile, llm=llm or gemini_llm())
+            spec_text = script.model_dump_json(indent=2)
         spec_path.write_text(spec_text)
         manifest = render_fn(spec_path, out_dir / "result", tts=tts)
         outputs = upload_outputs(out_dir / "result", prefix, bucket or _bucket_from_env())

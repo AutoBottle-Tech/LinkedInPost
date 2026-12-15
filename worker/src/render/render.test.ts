@@ -107,6 +107,21 @@ describe('create render job', () => {
     expect(JSON.parse((dispatch.mock.calls[0]![1] as { spec: string }).spec)).toEqual({ a: 1, id: 'vid1' });
   });
 
+  it('accepts a topic-only job and dispatches it without a spec', async () => {
+    const res = await create({ topic: '  Why retries need jitter  ', profile: 'linkedin_b2b', userId: 'u@x' });
+    expect(res.status).toBe(202);
+    expect(dispatch).toHaveBeenCalledWith(
+      'render_video',
+      expect.objectContaining({ spec: '', topic: 'Why retries need jitter', profile: 'linkedin_b2b' }),
+    );
+    const { data } = await res.json<{ data: { scriptId: string } }>();
+    expect(data.scriptId).toMatch(/^topic-[0-9a-f]{10}$/);
+    // Identical topic is reused while in flight.
+    const again = await (await create({ topic: 'Why retries need jitter', profile: 'linkedin_b2b', userId: 'u@x' })).json<{ data: { reused: boolean } }>();
+    expect(again.data.reused).toBe(true);
+    expect((await create({ topic: 'x'.repeat(301) })).status).toBe(400);
+  });
+
   it('reuses an identical in-flight spec instead of re-rendering, unless forced', async () => {
     await create({ script: { id: 'vid1', a: 1, b: 2 }, userId: 'u' });
     const again = await create({ script: { b: 2, id: 'vid1', a: 1 }, userId: 'u' }); // different key order

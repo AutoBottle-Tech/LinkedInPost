@@ -60,22 +60,36 @@ const asResponse = (r: CoreResult) => json(r.body, r.status);
 /** Shared by the internal HTTP endpoint and the session-authenticated dashboard action. */
 export async function createRenderJobCore(
   deps: RenderDeps,
-  input: { script?: unknown; userId?: unknown; force?: unknown },
+  input: { script?: unknown; topic?: unknown; profile?: unknown; userId?: unknown; force?: unknown },
 ): Promise<CoreResult> {
+  const topic = typeof input.topic === 'string' ? input.topic.trim() : '';
+  const profile = input.profile === 'linkedin_b2b' ? 'linkedin_b2b' : 'reel_short';
   const script = input.script;
-  if (!script || typeof script !== 'object' || Array.isArray(script)) {
-    return { status: 400, body: { ok: false, error: 'script must be a VideoScript JSON object.' } };
+  let scriptId: string;
+  let specText: string;
+  let hashText: string;
+  if (!script && topic) {
+    // Topic-only: the Actions job drafts and validates the script itself.
+    if (topic.length > 300) return { status: 400, body: { ok: false, error: 'topic must be at most 300 characters.' } };
+    specText = '';
+    hashText = canonicalJson({ topic, profile });
+    scriptId = `topic-${(await sha256Hex(hashText)).slice(0, 10)}`;
+  } else {
+    if (!script || typeof script !== 'object' || Array.isArray(script)) {
+      return { status: 400, body: { ok: false, error: 'Provide a VideoScript JSON object or a topic.' } };
+    }
+    scriptId = String((script as Record<string, unknown>).id || '').trim();
+    if (!scriptId) {
+      return { status: 400, body: { ok: false, error: 'script.id is required.' } };
+    }
+    specText = canonicalJson(script);
+    hashText = specText;
   }
-  const scriptId = String((script as Record<string, unknown>).id || '').trim();
-  if (!scriptId) {
-    return { status: 400, body: { ok: false, error: 'script.id is required.' } };
-  }
-  const specText = canonicalJson(script);
   if (new TextEncoder().encode(specText).byteLength > MAX_INLINE_SPEC_BYTES) {
     return { status: 413, body: { ok: false, error: `script is larger than ${MAX_INLINE_SPEC_BYTES} bytes; inline dispatch is limited.` } };
   }
   const userId = String(input.userId || '').trim();
-  const specHash = await sha256Hex(specText);
+  const specHash = await sha256Hex(hashText);
 
   if (!input.force) {
     const existing = await findActiveJobBySpec(deps.db, userId, specHash);
@@ -89,7 +103,7 @@ export async function createRenderJobCore(
   const outputPrefix = `video-renders/${jobId}`;
   await insertJob(deps.db, { jobId, userId, scriptId, specHash, outputPrefix });
   try {
-    await deps.dispatch(RENDER_EVENT_TYPE, { job_id: jobId, output_prefix: outputPrefix, spec: specText });
+    await deps.dispatch(RENDER_EVENT_TYPE, { job_id: jobId, output_prefix: outputPrefix, spec: specText, topic: specText ? '' : topic, profile });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'dispatch failed';
     await updateJob(deps.db, jobId, { status: 'failed', error: `dispatch: ${message}` });
@@ -103,7 +117,7 @@ export async function createRenderJobCore(
 export async function handleCreateRenderJob(request: Request, deps: RenderDeps): Promise<Response> {
   const denied = authorizeScheduler(request, deps);
   if (denied) return denied;
-  let body: { script?: unknown; userId?: unknown; force?: unknown };
+  let body: { script?: unknown; topic?: unknown; profile?: unknown; userId?: unknown; force?: unknown };
   try {
     body = await request.json();
   } catch {

@@ -943,6 +943,8 @@ async function dispatchAction(
     case 'createRenderJob': {
       const result = await createRenderJobCore(renderDeps(env), {
         script: payload.script,
+        topic: payload.topic,
+        profile: payload.profile,
         userId: session.userId,
         force: payload.force === true,
       });
