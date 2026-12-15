@@ -378,7 +378,7 @@ Still open (cannot be resolved from this sandbox or needs a human decision):
 Code is in `video/` (Python, run in GitHub Actions):
 
 * `schema.py` / `validate.py`: `VideoScript` (pydantic) and the validation rules from section 4 (hook by 3s, words per second, one CTA, stat provenance, asset and music licenses, disclosure).
-* `tts.py`: per-line TTS (`espeak` offline for dry runs, `silent`, `openai` untested).
+* `tts.py`: per-line TTS (`espeak` offline for dry runs, `silent`, `openai` untested, `google` unverified live: Cloud Text-to-Speech REST authenticated with the existing `GOOGLE_CREDENTIALS_JSON` service account, voice from `VIDEO_TTS_VOICE`, default `en-US-Neural2-D`; the Text-to-Speech API (texttospeech.googleapis.com) must be enabled on the GCP project).
 * `captions.py`: word timing, karaoke ASS (burned in) and SRT sidecar.
 * `render.py`: kinetic-text, still and stock scenes, optional ducked music, two-pass loudness, master plus WhatsApp, Telegram and thumbnail variants, manifest.
 * `qa.py`: codec, resolution, fps, duration, faststart, per-channel size, loudness, true peak, silence, black frames, frozen video.
@@ -390,7 +390,7 @@ Verified locally: 16 tests pass; the example script renders in about 30s and pas
 Not done in Phase 1 (by design or not possible here):
 
 * The workflow file has not run on a real GitHub runner.
-* The `openai` TTS provider is untested; `espeak` output is robotic and must not be published.
+* The `google` TTS provider is covered by mocked-HTTP unit tests only; it has not been called against the live API, and the Text-to-Speech API must be enabled on the project first. The `openai` TTS provider is untested; `espeak` output is robotic and must not be published.
 * Word timing is approximate; forced alignment is not wired in.
 * The 4:5 LinkedIn variant, upload to GCS, D1 job table, dashboard video preview and any publishing are Phase 2.
 * Human approval is manual for now: download the artifact, review, post by hand.
