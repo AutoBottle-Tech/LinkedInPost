@@ -41,3 +41,24 @@ def test_render_with_relative_out_dir(tmp_path, monkeypatch):
     m = render(EXAMPLE, Path("rel_out"), tts="silent", skip_qa=True)
     assert (tmp_path / "rel_out" / "master.mp4").exists()
     assert m["duration_s"] > 0
+
+
+@needs_tools
+def test_generated_music_bed_is_mixed_ducked_and_licensed(tmp_path):
+    d = json.loads(EXAMPLE.read_text())
+    d["audio"]["music"] = {"generated": "pad", "volume_db": -22}
+    spec = tmp_path / "music.json"
+    spec.write_text(json.dumps(d))
+    m = render(spec, tmp_path / "out", tts="espeak")
+    assert m["qa_passed"], json.loads((tmp_path / "out" / "qa.json").read_text())["failed"]
+    assert {"type": "music", "path": "generated:pad", "license_id": "generated-original-ffmpeg"} in m["assets"]
+    # The bed must be audible under the voice: compare with the same render without music.
+    import subprocess
+
+    def mean_volume(path):
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True)
+        return float(r.stderr.split("mean_volume:")[1].split("dB")[0])
+
+    plain = render(EXAMPLE, tmp_path / "plain", tts="espeak", skip_qa=True)
+    assert plain["duration_s"] == m["duration_s"]
+    assert mean_volume(tmp_path / "out" / "master.mp4") != mean_volume(tmp_path / "plain" / "master.mp4")

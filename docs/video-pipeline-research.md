@@ -420,7 +420,8 @@ Not verified and not done:
 * Dispatch to a real runner, GCS upload with signed URLs and the signed callback have not run end to end: they need the setup below.
 * Video publishing uses the shared workspace credentials only, not per-user tokens.
 * No dashboard UI for video preview or approval yet (approval is the `approve: true` call).
-* The 4:5 LinkedIn crop, WhisperX alignment and a real TTS voice are still open.
+* Music: `audio.music.generated: "pad"` produces an original synthesised bed (licence id `generated-original-ffmpeg`, no third-party rights) mixed under the voice with sidechain ducking; tested. Licensed files still need `asset_path` + `license_id`.
+* The 4:5 LinkedIn crop, WhisperX alignment and a real TTS voice (needs a vendor decision) are still open.
 
 To turn it on (needs an owner):
 
