@@ -112,6 +112,13 @@ def validate_script(s: VideoScript) -> list[Issue]:
             if not st.source and not st.illustrative:
                 err("stat_unsourced", f"stat {st.text!r} needs a source or illustrative=true")
 
+    # Music: licensed file or generated bed, never both; files need a license
+    m = s.audio.music
+    if m.generated and m.asset_path:
+        err("music_both", "audio.music has both generated and asset_path; choose one")
+    if m.asset_path and not m.license_id:
+        err("music_license", "audio.music.asset_path needs license_id")
+
     # Captions
     if s.captions.max_words_per_line > p.caption_max_words:
         warn("caption_words", f"max_words_per_line {s.captions.max_words_per_line} > profile {p.caption_max_words}")

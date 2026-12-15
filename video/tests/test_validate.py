@@ -90,3 +90,13 @@ def test_too_many_scenes():
     d["scenes"] = [dict(d["scenes"][1], id=i, start_s=i * 1.0, end_s=i * 1.0 + 1.0) for i in range(1, 19)]
     d["scenes"][0]["role"] = "hook"
     assert "too_many_scenes" in codes(VideoScript.model_validate(d))
+
+
+def test_music_rules():
+    d = copy.deepcopy(EXAMPLE)
+    d["audio"]["music"] = {"generated": "pad", "asset_path": "x.mp3", "license_id": "l"}
+    assert "music_both" in codes(VideoScript.model_validate(d))
+    d["audio"]["music"] = {"asset_path": "x.mp3"}
+    assert "music_license" in codes(VideoScript.model_validate(d))
+    d["audio"]["music"] = {"generated": "pad"}
+    assert not codes(VideoScript.model_validate(d))

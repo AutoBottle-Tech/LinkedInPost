@@ -72,6 +72,20 @@ def loudnorm(src: Path, dst: Path) -> dict:
     return {"normalized": True, "measured": stats, "linear": stats.get("normalization_type") == "linear"}
 
 
+GENERATED_LICENSE = "generated-original-ffmpeg"
+
+
+def generate_pad(dur: float, out: Path) -> None:
+    """Original ambient bed (A minor triad with slow tremolo). Synthesised here, so no third-party licence."""
+    d = f"{dur + 1:.3f}"
+    _ff(["-f", "lavfi", "-i", f"sine=f=110:d={d}", "-f", "lavfi", "-i", f"sine=f=220:d={d}",
+         "-f", "lavfi", "-i", f"sine=f=261.63:d={d}", "-f", "lavfi", "-i", f"sine=f=329.63:d={d}",
+         "-filter_complex",
+         f"amix=inputs=4:normalize=0,tremolo=f=0.25:d=0.35,lowpass=f=1400,aformat=sample_rates=44100:channel_layouts=mono,"
+         f"afade=t=in:d=1.5,afade=t=out:st={max(0.0, dur - 1.5):.3f}:d=1.5",
+         "-t", f"{dur:.3f}", str(out)])
+
+
 def mix_music(voice: Path, music: Path, volume_db: float, dur: float, out: Path) -> None:
     fc = (f"[0:a]asplit=2[v1][v2];"
           f"[1:a]aloop=loop=-1:size=2000000000,atrim=0:{dur:.3f},asetpts=N/SR/TB,volume={volume_db}dB[m];"
@@ -127,10 +141,18 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
 
     audio_src = work / "voice.wav"
     music = script.audio.music
-    if music.asset_path:
+    music_file: Path | None = None
+    music_license = music.license_id
+    if music.generated == "pad":
+        music_file = work / "pad.wav"
+        generate_pad(total, music_file)
+        music_license = GENERATED_LICENSE
+    elif music.asset_path:
         if not music.license_id:
             raise ValueError("audio.music.asset_path requires audio.music.license_id")
-        mix_music(audio_src, (base / music.asset_path).resolve(), music.volume_db, total, work / "mix.wav")
+        music_file = (base / music.asset_path).resolve()
+    if music_file:
+        mix_music(audio_src, music_file, music.volume_db, total, work / "mix.wav")
         audio_src = work / "mix.wav"
     norm = loudnorm(audio_src, work / "final.wav")
 
@@ -185,7 +207,7 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
         "assets": [
             {"scene": sc.id, "type": sc.visual.type, "path": sc.visual.asset_path, "license_id": sc.visual.license_id}
             for sc in script.scenes if sc.visual.type != "kinetic_text"
-        ] + ([{"type": "music", "path": music.asset_path, "license_id": music.license_id}] if music.asset_path else []),
+        ] + ([{"type": "music", "path": music.asset_path or "generated:pad", "license_id": music_license}] if music_file else []),
         "outputs": {k: {"file": v, "sha256": sha256_file(out_dir / v), "bytes": (out_dir / v).stat().st_size} for k, v in variants.items()},
         "qa_passed": None if qa is None else qa["passed"],
         "ffmpeg": run(["ffmpeg", "-version"]).stdout.splitlines()[0],
