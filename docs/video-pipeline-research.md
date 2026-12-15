@@ -391,7 +391,7 @@ Not done in Phase 1 (by design or not possible here):
 
 * The workflow file has not run on a real GitHub runner.
 * The `openai` TTS provider is untested; `espeak` output is robotic and must not be published.
-* Word timing is approximate; forced alignment is not wired in.
+* Word timing is measured from the real per-line audio (`video/alignment.py`: ffmpeg silencedetect finds leading/trailing silence and internal pauses; words are spread over the voiced segments by syllable weight, with breaks snapped to the pauses; karaoke tags hold across pauses). Falls back to length-proportional timing for silent audio. Inside a voiced segment it is still an estimate, not forced alignment.
 * The 4:5 LinkedIn variant, upload to GCS, D1 job table, dashboard video preview and any publishing are Phase 2.
 * Human approval is manual for now: download the artifact, review, post by hand.
 
@@ -423,7 +423,7 @@ Not verified and not done:
 * Music: `audio.music.generated: "pad"` produces an original synthesised bed (licence id `generated-original-ffmpeg`, no third-party rights) mixed under the voice with sidechain ducking; tested. Licensed files still need `asset_path` + `license_id`.
 * The LinkedIn variant is a 1080x1350 centre crop of the master (`linkedin_4x5.mp4`, used for LinkedIn posts); top text and captions are positioned to survive the crop. Captions are chunked per scene so they never straddle a scene boundary (regression-tested).
 * Idea to script: `video/scriptgen.py` (`python -m video generate --topic ...`, also a `topic` input on the manual workflow) drafts a `VideoScript` with Gemini using the knowledge files, then validates it and feeds exact validation errors back for up to 3 repair attempts; nothing unvalidated reaches the render stage. Tested with a mocked LLM (9 tests); the Gemini REST call itself is untested (no key here), and the default model name is an assumption: set `GOOGLE_MODEL`.
-* WhisperX alignment and a real TTS voice (needs a vendor decision) are still open.
+* WhisperX forced alignment (true per-word times) and a real TTS voice (needs a vendor decision) are still open.
 
 To turn it on (needs an owner):
 
