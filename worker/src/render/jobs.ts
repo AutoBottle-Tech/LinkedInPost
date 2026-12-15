@@ -104,3 +104,17 @@ export async function listJobsForUser(db: D1Database, userId: string, limit = 50
     .all<RenderJobRow>();
   return res.results ?? [];
 }
+
+/** Jobs with no progress for this long are presumed lost (runner crash, dropped callback). */
+export const STALE_JOB_SECONDS = 45 * 60;
+
+/** Marks queued/rendering jobs not updated within `maxAgeSeconds` as failed. Returns how many were swept. */
+export async function sweepStaleJobs(db: D1Database, nowSeconds: number, maxAgeSeconds = STALE_JOB_SECONDS): Promise<number> {
+  const res = await db
+    .prepare(
+      "UPDATE render_jobs SET status = 'failed', error = ?, updated_at = datetime('now') WHERE status IN ('queued','rendering') AND updated_at < datetime(?, 'unixepoch')",
+    )
+    .bind(`Timed out: no progress for ${Math.round(maxAgeSeconds / 60)} minutes; re-render to retry.`, nowSeconds - maxAgeSeconds)
+    .run();
+  return Number((res as { meta?: { changes?: number }; changes?: number }).meta?.changes ?? (res as { changes?: number }).changes ?? 0);
+}
