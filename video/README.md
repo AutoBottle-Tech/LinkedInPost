@@ -24,3 +24,5 @@ Print the script schema with `python -m video schema`.
 ## Bucket lifecycle
 
 Renders are stored under `video-renders/` and linked with 7 day signed URLs. `python -m video bucket-lifecycle --print` (needs `GOOGLE_CREDENTIALS_JSON` and `GOOGLE_CLOUD_STORAGE_BUCKET`) lists the existing lifecycle rules and flags any Delete rule that could match `video-renders/`: a rule without `matchesPrefix` applies to the whole bucket and could delete renders early or the image archive. `--apply` adds a 14 day Delete rule for `video-renders/` only when no such rule exists (existing rules are preserved); `--force` overrides the refusal. The manual workflow `video_bucket_lifecycle.yml` defaults to a dry run.
+
+`--tts google` uses Google Cloud Text-to-Speech with the `GOOGLE_CREDENTIALS_JSON` service account (no extra secret). Enable the Text-to-Speech API on the GCP project; pick the voice with `VIDEO_TTS_VOICE` (default `en-US-Neural2-D`). Unverified against the live API.

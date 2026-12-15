@@ -28,7 +28,7 @@ on:
         required: true
         default: espeak
         type: choice
-        options: [espeak, silent, openai]
+        options: [espeak, silent, openai, google]
   repository_dispatch:
     types: [render_video]
 
@@ -80,6 +80,8 @@ jobs:
           SCRIPT_PATH: ${{ inputs.topic != '' && 'video/out/script.json' || inputs.script_path }}
           TTS: ${{ inputs.tts }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON || vars.GOOGLE_CREDENTIALS_JSON }}
+          VIDEO_TTS_VOICE: ${{ vars.VIDEO_TTS_VOICE }}
         run: python -m video render "$SCRIPT_PATH" --out video/out --tts "$TTS"
 
       - name: Render job (dispatched by the Worker)
@@ -99,6 +101,7 @@ jobs:
           GOOGLE_CLOUD_STORAGE_BUCKET: ${{ vars.GOOGLE_CLOUD_STORAGE_BUCKET || secrets.GOOGLE_CLOUD_STORAGE_BUCKET }}
           VIDEO_TTS_PROVIDER: ${{ vars.VIDEO_TTS_PROVIDER || 'espeak' }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VIDEO_TTS_VOICE: ${{ vars.VIDEO_TTS_VOICE }}
         run: python -m video job --out video/out
 
       - name: Upload render (manual run)
