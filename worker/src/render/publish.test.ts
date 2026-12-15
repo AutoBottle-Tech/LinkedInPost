@@ -148,3 +148,15 @@ describe('dashboard (owner-scoped) core', () => {
     expect((await listJobsForUser(deps.db, 'nobody'))).toEqual([]);
   });
 });
+
+describe('channel variants', () => {
+  it('maps each channel to the right rendered file', async () => {
+    const { CHANNEL_VARIANT } = await import('./publish');
+    expect(CHANNEL_VARIANT).toEqual({
+      instagram: 'master.mp4',
+      linkedin: 'linkedin_4x5.mp4',
+      telegram: 'telegram.mp4',
+      whatsapp: 'whatsapp.mp4',
+    });
+  });
+});

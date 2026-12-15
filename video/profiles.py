@@ -80,6 +80,9 @@ TELEGRAM_MAX_BYTES = 50 * 1024 * 1024  # default Bot API limit for uploads (core
 # clear of platform UI chrome (value is a working default, unverified per platform).
 CAPTION_MARGIN_V = 460
 ONSCREEN_MARGIN_V = 1000
+# The 4:5 LinkedIn variant is a centre crop (1080x1350) of the master; everything must survive it.
+LINKEDIN_CROP_H = 1350
+LINKEDIN_CROP_Y = (MASTER_H - LINKEDIN_CROP_H) // 2  # 285
 
 # Brand palette for kinetic-text backgrounds: (c0, c1) per scene, cycled.
 PALETTE: list[tuple[str, str]] = [

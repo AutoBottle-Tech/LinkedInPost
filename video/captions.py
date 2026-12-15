@@ -10,7 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .profiles import CAPTION_MARGIN_V, MASTER_H, MASTER_W, ONSCREEN_MARGIN_V
+from .profiles import CAPTION_MARGIN_V, LINKEDIN_CROP_Y, MASTER_H, MASTER_W, ONSCREEN_MARGIN_V
+
+# Top text must sit inside the 4:5 centre crop, with a margin.
+ONSCREEN_TOP_MARGIN_V = LINKEDIN_CROP_Y + 60
 
 
 @dataclass(frozen=True)
@@ -78,7 +81,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{font},72,&H0000E5FF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,{CAPTION_MARGIN_V},1
 Style: OnScreen,{font},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,8,90,90,{ONSCREEN_MARGIN_V},1
-Style: OnScreenTop,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,8,90,90,260,1
+Style: OnScreenTop,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,8,90,90,{ONSCREEN_TOP_MARGIN_V},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

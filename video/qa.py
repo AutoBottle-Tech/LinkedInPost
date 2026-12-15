@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .profiles import (
     LOUDNESS_TARGET_LUFS, LOUDNESS_TOLERANCE_LU, MASTER_FPS, MASTER_H, MASTER_W, PROFILES,
-    TELEGRAM_MAX_BYTES, TRUE_PEAK_MAX_DBTP, WHATSAPP_MAX_BYTES,
+    LINKEDIN_CROP_H, TELEGRAM_MAX_BYTES, TRUE_PEAK_MAX_DBTP, WHATSAPP_MAX_BYTES,
 )
 from .schema import VideoScript
 from .util import run
@@ -56,6 +56,10 @@ def run_qa(out_dir: Path, script: VideoScript, variants: dict[str, str], expecte
         if key in variants:
             size = (out_dir / variants[key]).stat().st_size
             check(f"{key}_size", size < limit, f"{size / 1e6:.2f} MB, limit {limit / 1e6:.0f} MB")
+
+    if "linkedin" in variants:
+        lv = next(x for x in _probe(out_dir / variants["linkedin"])["streams"] if x["codec_type"] == "video")
+        check("linkedin_4x5", (lv["width"], lv["height"]) == (MASTER_W, LINKEDIN_CROP_H), f"{lv['width']}x{lv['height']}")
 
     synthetic_silence = tts_provider == "silent"
     # Loudness (EBU R128) on the final mix

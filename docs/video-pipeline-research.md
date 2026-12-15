@@ -421,7 +421,8 @@ Not verified and not done:
 * Video publishing uses the shared workspace credentials only, not per-user tokens.
 * No dashboard UI for video preview or approval yet (approval is the `approve: true` call).
 * Music: `audio.music.generated: "pad"` produces an original synthesised bed (licence id `generated-original-ffmpeg`, no third-party rights) mixed under the voice with sidechain ducking; tested. Licensed files still need `asset_path` + `license_id`.
-* The 4:5 LinkedIn crop, WhisperX alignment and a real TTS voice (needs a vendor decision) are still open.
+* The LinkedIn variant is a 1080x1350 centre crop of the master (`linkedin_4x5.mp4`, used for LinkedIn posts); top text and captions are positioned to survive the crop. Captions are chunked per scene so they never straddle a scene boundary (regression-tested).
+* WhisperX alignment and a real TTS voice (needs a vendor decision) are still open.
 
 To turn it on (needs an owner):
 

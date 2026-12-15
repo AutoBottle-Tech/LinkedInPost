@@ -15,7 +15,7 @@ export const VIDEO_CHANNELS: readonly VideoChannel[] = ['instagram', 'linkedin',
 /** Which rendered file each channel gets (WhatsApp needs the under-16 MB variant). */
 export const CHANNEL_VARIANT: Record<VideoChannel, string> = {
   instagram: 'master.mp4',
-  linkedin: 'master.mp4',
+  linkedin: 'linkedin_4x5.mp4',
   telegram: 'telegram.mp4',
   whatsapp: 'whatsapp.mp4',
 };
