@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 from . import __version__
-from .captions import Word, build_ass, build_srt, chunk_words, word_timings
+from .captions import Word, audio_word_timings, build_ass, build_srt, chunk_words, word_timings
 from .profiles import (
     LINKEDIN_CROP_H, LINKEDIN_CROP_Y, MASTER_FPS, MASTER_H, MASTER_W, PALETTE, PROFILES, LOUDNESS_TARGET_LUFS, WHATSAPP_MAX_BYTES,
 )
@@ -123,7 +123,7 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
         else:
             _ff(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", f"{dur:.3f}", str(padded)])
         wavs.append(padded)
-        scene_words.append(word_timings(sc.voiceover, t, vo_dur) if vo_dur else [])
+        scene_words.append(audio_word_timings(sc.voiceover, wav, t, vo_dur) if vo_dur else [])
         if sc.on_screen_text:
             onscreen.append((t, t + dur, sc.on_screen_text.text, sc.on_screen_text.position))
         clip = work / f"clip_{sc.id}.mp4"

@@ -31,12 +31,20 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--angle", default="")
     g.add_argument("--channels", default="instagram,telegram,whatsapp")
     g.add_argument("--out", type=Path, required=True, help="where to write the script JSON")
+    b = sub.add_parser("bucket-lifecycle", help="check existing GCS lifecycle rules and (optionally) add the video-renders/ 14 day delete rule")
+    b.add_argument("--print", dest="do_print", action="store_true", help="dry run: report only (default)")
+    b.add_argument("--apply", action="store_true", help="write the rule; refuses if whole-bucket or overlapping Delete rules exist")
+    b.add_argument("--force", action="store_true", help="apply despite conflicting rules")
     sub.add_parser("schema", help="print the JSON Schema for VideoScript")
     args = ap.parse_args(argv)
 
     if args.cmd == "schema":
         print(json.dumps(VideoScript.model_json_schema(), indent=2))
         return 0
+    if args.cmd == "bucket-lifecycle":
+        from .bucket_lifecycle import bucket_from_env, run as lifecycle_run
+
+        return lifecycle_run(bucket_from_env(), apply=args.apply, force=args.force)
     if args.cmd == "generate":
         from .scriptgen import ScriptGenerationError, gemini_llm, generate_script
 

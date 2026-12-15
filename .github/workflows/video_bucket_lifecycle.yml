@@ -1,0 +1,40 @@
+name: Video Bucket Lifecycle
+
+# Manual only. Defaults to a dry run that reports existing lifecycle rules and whether the
+# video-renders/ 14 day delete rule can be added safely. Apply refuses if a whole-bucket
+# (or overlapping) Delete rule exists; there is deliberately no force input here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Write the lifecycle rule (default false = dry run)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ vars.ENVIRONMENT_STAGE || 'production' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r video/requirements.txt
+      - name: Check or apply lifecycle
+        env:
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON || vars.GOOGLE_CREDENTIALS_JSON }}
+          GOOGLE_CLOUD_STORAGE_BUCKET: ${{ vars.GOOGLE_CLOUD_STORAGE_BUCKET || secrets.GOOGLE_CLOUD_STORAGE_BUCKET }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          if [ "$APPLY" = "true" ]; then
+            python -m video bucket-lifecycle --apply
+          else
+            python -m video bucket-lifecycle --print
+          fi
