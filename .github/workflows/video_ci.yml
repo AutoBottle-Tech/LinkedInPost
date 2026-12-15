@@ -39,6 +39,8 @@ jobs:
         with:
           node-version: 22 # node:sqlite is used by the render job tests
       - run: npm ci
+      - name: Install PyYAML (worker pretypecheck generates feature flags from features.yaml)
+        run: pip install "PyYAML>=6.0.1,<7.0.0"
       - name: Typecheck
         working-directory: worker
         run: npm run typecheck
