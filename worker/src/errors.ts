@@ -76,6 +76,64 @@ export class ServiceUnavailableError extends HttpError {
   }
 }
 
+/**
+ * 502/504/429 - an upstream dependency (LLM provider, generation worker) failed or returned something unusable.
+ * Never 401: the frontend treats 401 as "Google session expired" and would sign the user out.
+ */
+export class UpstreamError extends HttpError {
+  constructor(message: string, code = 'UPSTREAM_ERROR', status = 502) {
+    super(status, code, message);
+  }
+}
+
+/**
+ * Turn a raw LLM / generation-worker failure into a typed, user-readable error. The raw provider text (which can
+ * embed JSON bodies and model ids) is logged by the caller, never shown. Already-typed errors pass through.
+ */
+export function classifyLlmFailure(error: unknown): HttpError {
+  if (error instanceof HttpError) return error;
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  if (/status 429|\b429\b|quota|rate.?limit|resource.?exhausted|too many requests/i.test(raw)) {
+    return new UpstreamError('The AI model is rate-limited or out of quota right now. Wait a minute and try again.', 'LLM_RATE_LIMITED', 429);
+  }
+  if (/TimeoutError|AbortError|timed? ?out|aborted due to timeout/i.test(raw)) {
+    return new UpstreamError('The AI model took too long to answer. Try again.', 'LLM_TIMEOUT', 504);
+  }
+  if (/status 40[13]\b|api key|unauthenticated|permission.?denied|Missing (GEMINI|XAI|OPENROUTER)_API_KEY/i.test(raw)) {
+    return new UpstreamError('The AI provider rejected this deployment\'s API key. An admin needs to check the key in the Worker settings.', 'LLM_AUTH_FAILED');
+  }
+  if (/status 5\d\d\b|overloaded|service unavailable|temporarily unavailable/i.test(raw)) {
+    return new UpstreamError('The AI provider is having problems right now. Try again in a moment.', 'LLM_UNAVAILABLE', 502);
+  }
+  if (/blocked|safety/i.test(raw)) {
+    return new UpstreamError('The AI provider blocked this request (safety filter). Try rewording the topic or draft.', 'LLM_BLOCKED');
+  }
+  if (/non-json|no usable variants|did not return four|empty (generation |multimodal generation )?response|returned empty|invalid response|unusable/i.test(raw)) {
+    return new UpstreamError('The AI model returned an unusable answer. Try again, or pick a different model.', 'LLM_BAD_OUTPUT');
+  }
+  if (/no llm provider is configured|not configured/i.test(raw)) {
+    return new UpstreamError('No AI provider is configured for this deployment. An admin needs to add an API key.', 'LLM_NOT_CONFIGURED', 503);
+  }
+  // The generation worker words some of its own failures for users ("Every generated variant was empty, ...").
+  const authored = /^(?:Error: )?(?:Generation failed:\s*)(.+)$/is.exec(raw)?.[1]?.trim();
+  if (authored && authored.length <= 240 && !/[{}]|status \d{3}|https?:\/\/|\bat \w+\.\w+/.test(authored)) {
+    return new UpstreamError(authored, 'LLM_FAILED');
+  }
+  return new UpstreamError('The AI request failed. Try again in a moment.', 'LLM_FAILED');
+}
+
+/** Run an LLM-backed action; any non-HttpError failure is logged in full and rethrown as a typed UpstreamError. */
+export async function withLlmErrors<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof HttpError || error instanceof ProviderAuthError) throw error;
+    const typed = classifyLlmFailure(error);
+    console.error(`[llm] ${label} failed`, { code: typed.code, detail: error instanceof Error ? error.message.slice(0, 400) : String(error).slice(0, 400) });
+    throw typed;
+  }
+}
+
 /** Thrown by provider clients when the upstream API rejected the access token (HTTP 401). */
 export class ProviderAuthError extends Error {
   readonly provider: string;

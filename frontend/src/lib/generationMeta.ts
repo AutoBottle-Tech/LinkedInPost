@@ -41,6 +41,17 @@ function key(topicId: string): string {
   return `${STORAGE_PREFIX}${topicId.trim()}`;
 }
 
+/** Keeps only a review whose status is a known verdict; `issues` is always an array of `{ message }` objects. */
+export function normalizeReview(review: unknown): VariantReview | undefined {
+  if (!review || typeof review !== 'object') return undefined;
+  const r = review as { status?: unknown; issues?: unknown };
+  if (r.status !== 'pass' && r.status !== 'flag' && r.status !== 'block') return undefined;
+  const issues = (Array.isArray(r.issues) ? r.issues : []).filter(
+    (i): i is VariantReview['issues'][number] => Boolean(i) && typeof i === 'object' && typeof (i as { message?: unknown }).message === 'string',
+  );
+  return { status: r.status, issues };
+}
+
 export function usableImageCandidates(list: ImageCandidate[] | undefined): ImageCandidate[] {
   return (Array.isArray(list) ? list : []).filter((c) => typeof c?.url === 'string' && c.url.trim().length > 0);
 }
@@ -52,7 +63,9 @@ export function buildGenerationMeta(
   patternName?: string | null,
 ): StoredGenerationMeta {
   const variants = Array.isArray(response.variants) ? response.variants : [];
-  const perVariant = Array.isArray(response.perVariantImageCandidates) ? response.perVariantImageCandidates : [];
+  const perVariant = (Array.isArray(response.perVariantImageCandidates) ? response.perVariantImageCandidates : []).filter(
+    (p) => p && typeof p === 'object',
+  );
   const shared = usableImageCandidates(response.imageCandidates);
 
   return {
@@ -66,15 +79,22 @@ export function buildGenerationMeta(
     reviewVerdict: response.review?.verdict,
     reviewSummary: response.review?.summary,
     savedAt: Date.now(),
-    variants: variants.map((v, slot) => {
+    variants: variants.map((raw, slot) => {
+      // A variant may arrive partial (or even null) when the worker only filled some fields.
+      const v = (raw && typeof raw === 'object' ? raw : {}) as Partial<NonNullable<typeof raw>>;
       const own = usableImageCandidates(perVariant.find((p) => p.variantIndex === (v.index ?? slot))?.candidates);
       const sharedForVariant = shared.filter((c) => c.variantIndex === undefined || c.variantIndex === (v.index ?? slot));
       const merged = [...own, ...sharedForVariant.filter((c) => !own.some((o) => o.id === c.id))];
       return {
         slot,
-        text: (v.text ?? '').trim(),
-        review: v.review,
-        images: merged.map((c) => ({ id: c.id, url: c.url as string, visualBrief: c.visualBrief, score: c.score })),
+        text: String(v.text ?? '').trim(),
+        review: normalizeReview(v.review),
+        images: merged.map((c, i) => ({
+          id: c.id || `${slot}-${i}`,
+          url: c.url as string,
+          visualBrief: c.visualBrief,
+          score: c.score,
+        })),
       };
     }),
   };
@@ -87,7 +107,19 @@ export function readGenerationMeta(topicId: string): StoredGenerationMeta | null
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredGenerationMeta;
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.variants)) return null;
-    return { ...parsed, warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [] };
+    // Older / hand-edited / partial payloads: make every field the UI reads safe to touch.
+    const variants: StoredVariantMeta[] = parsed.variants
+      .filter((v) => v && typeof v === 'object')
+      .map((v, i) => ({
+        slot: typeof v.slot === 'number' ? v.slot : i,
+        text: typeof v.text === 'string' ? v.text : '',
+        review: normalizeReview(v.review),
+        images: (Array.isArray(v.images) ? v.images : []).filter((img) => img && typeof img.url === 'string' && img.url.trim()),
+      }));
+    const warnings = (Array.isArray(parsed.warnings) ? parsed.warnings : []).filter(
+      (w): w is string => typeof w === 'string' && w.trim().length > 0,
+    );
+    return { ...parsed, warnings, variants };
   } catch {
     return null;
   }

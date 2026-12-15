@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'path'
 import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
@@ -57,8 +58,23 @@ function appBuildLabel(): string {
   return parts.join(' · ') || 'local'
 }
 
+/**
+ * Vite pre-bundles dependencies into a shared `node_modules/.vite` cache. Two dev servers running at once (a
+ * developer's `npm run dev` plus `npm run e2e`, or two e2e runs) rewrite each other's cache, and the loser serves
+ * "504 Outdated Optimize Dep" for lazily imported chunks, so pages hang on their loading state and tests time out
+ * intermittently. Servers started on an explicit `--port` (the e2e runners; a developer's default :5174 server is
+ * unaffected) therefore get a private cache; `VITE_CACHE_DIR` overrides it.
+ */
+function devCacheDir(): string | undefined {
+  if (process.env.VITE_CACHE_DIR) return path.resolve(process.env.VITE_CACHE_DIR)
+  const i = process.argv.indexOf('--port')
+  const port = i >= 0 ? process.argv[i + 1] : ''
+  return port && /^\d+$/.test(port) ? path.join(os.tmpdir(), 'linkedinpost-vite-cache', port) : undefined
+}
+
 // https://vite.dev/config/
 export default defineConfig({
+  cacheDir: devCacheDir(),
   define: {
     __APP_BUILD_LABEL__: JSON.stringify(appBuildLabel()),
   },

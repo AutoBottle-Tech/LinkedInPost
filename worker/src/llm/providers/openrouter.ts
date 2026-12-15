@@ -1,6 +1,7 @@
 import type { LlmModelOption, WorkerEnvForLlm } from '../types';
+import { resolveBaseUrl } from '../types';
 
-const OPENROUTER_API_BASE = 'https://openrouter.ai/api/v1';
+const OPENROUTER_API_DEFAULT_BASE = 'https://openrouter.ai/api/v1';
 const OPENROUTER_REFERER = 'https://linkedinpost.app';
 
 export const STATIC_OPENROUTER_MODELS: LlmModelOption[] = [
@@ -27,7 +28,7 @@ export async function listOpenrouterModels(env: WorkerEnvForLlm): Promise<LlmMod
     return STATIC_OPENROUTER_MODELS;
   }
   try {
-    const response = await fetch(`${OPENROUTER_API_BASE}/models`, {
+    const response = await fetch(`${resolveBaseUrl(env.OPENROUTER_API_BASE_URL, OPENROUTER_API_DEFAULT_BASE)}/models`, {
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {
@@ -62,7 +63,7 @@ export async function generateOpenrouterJson(
   if (!key) {
     throw new Error('Missing OPENROUTER_API_KEY in the Worker environment. Add it to use OpenRouter.');
   }
-  const response = await fetch(`${OPENROUTER_API_BASE}/chat/completions`, {
+  const response = await fetch(`${resolveBaseUrl(env.OPENROUTER_API_BASE_URL, OPENROUTER_API_DEFAULT_BASE)}/chat/completions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${key}`,

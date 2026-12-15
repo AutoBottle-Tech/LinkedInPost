@@ -95,6 +95,8 @@ export function useDashboardQueue({
   const [rows, setRows] = useState<SheetRow[]>([]);
   /** Start true when a sheet is configured so first paint does not run “loaded” logic before loadData runs. */
   const [loading, setLoading] = useState(true);
+  /** Flips to true once the first topics fetch has settled (success or failure); never goes back. */
+  const [hasLoaded, setHasLoaded] = useState(false);
   /** True only while add-topic API + follow-up refresh run (not general queue loads). */
   const [addingTopic, setAddingTopic] = useState(false);
   const [newTopic, setNewTopic] = useState('');
@@ -107,9 +109,10 @@ export function useDashboardQueue({
   const { showAlert, showConfirm } = useAlert();
 
   useEffect(() => {
+    const timers = draftPendingTimersRef.current;
     return () => {
-      draftPendingTimersRef.current.forEach(clearTimeout);
-      draftPendingTimersRef.current.clear();
+      timers.forEach(clearTimeout);
+      timers.clear();
     };
   }, []);
 
@@ -195,6 +198,7 @@ export function useDashboardQueue({
       }
     } finally {
       setLoading(false);
+      setHasLoaded(true);
     }
   }, [api, idToken, handleFailure, onAuthExpired]);
 
@@ -223,6 +227,48 @@ export function useDashboardQueue({
     } finally {
       setLoading(false);
       setAddingTopic(false);
+    }
+  };
+
+  /** Progress of the first-run "Create your first post" chain (add topic -> generate -> open editor). */
+  const [firstPostStage, setFirstPostStage] = useState<'idle' | 'adding' | 'generating'>('idle');
+
+  /**
+   * First-run chain, step 1+2: add the topic, then (when the AI generation worker is available) write a first
+   * draft. Resolves the saved row so the caller can open the editor, or null when the topic could not be created.
+   * A failed generation never strands the user: the topic exists and the editor offers "4 Variants" as a retry.
+   */
+  const createFirstPost = async (topicText: string): Promise<SheetRow | null> => {
+    const topic = topicText.trim();
+    if (!topic || firstPostStage !== 'idle') return null;
+    setFirstPostStage('adding');
+    try {
+      await api.addTopic(idToken, topic);
+      const findNewest = async (): Promise<SheetRow | null> => {
+        const list = [...(await api.getRows(idToken))].reverse();
+        setRows(list);
+        return list.find((r) => (r.topic ?? '').trim() === topic) ?? null;
+      };
+      let row = await findNewest();
+      if (!row) {
+        throw new Error('Your topic was saved, but it could not be opened automatically. Pick it from the list below.');
+      }
+      setNewTopic('');
+      if (session.config.hasGenerationWorker) {
+        setFirstPostStage('generating');
+        const drafted = await draftWithGenerationWorker(row, { topicId: row.topicId, topic: row.topic });
+        if (drafted) {
+          // Re-read so the editor opens on the drafted row (status + variant slot), not the pending one.
+          row = (await findNewest()) ?? row;
+        }
+      }
+      return row;
+    } catch (error) {
+      handleFailure(error, 'Failed to create your first post.');
+      return null;
+    } finally {
+      setFirstPostStage('idle');
+      setLoading(false);
     }
   };
 
@@ -1048,6 +1094,9 @@ export function useDashboardQueue({
     loadData,
     applyOptimisticPostSchedule,
     handleAddTopic,
+    createFirstPost,
+    hasLoaded,
+    firstPostStage,
     handleApproveVariant,
     handleSaveEmailFields,
     triggerRowGithubAction,

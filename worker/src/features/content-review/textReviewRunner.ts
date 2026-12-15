@@ -1,12 +1,16 @@
 import type { WorkerEnvForLlm } from '../../llm/types';
 import type { LlmRef } from '../../llm/types';
 import { generateForRef } from '../../llm/gateway';
+import { parseLlmJson } from '../../llm/structuredJson';
+import { classifyLlmFailure } from '../../errors';
 import { buildTextGuardrailsPrompt } from './prompts/textGuardrails';
 import type { TextReviewResult, ContentReviewVerdict } from './types';
 
 function parseTextReviewJson(raw: string): TextReviewResult {
+  // Models (especially Grok / OpenRouter) often wrap JSON in code fences or add a sentence of prose.
+  const parsed = parseLlmJson<Record<string, unknown>>(raw);
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
     const severityTierRaw = String(parsed.severityTier || 'none');
     const severityTier = (['none', 'low', 'medium', 'high'].includes(severityTierRaw)
       ? severityTierRaw
@@ -17,7 +21,7 @@ function parseTextReviewJson(raw: string): TextReviewResult {
         ? parsed.doubleMeanings.map((x) => String(x))
         : [],
       severityTier,
-      summary: String(parsed.summary || ''),
+      summary: String(parsed.summary || '') || 'The review returned no findings; check the post manually.',
       verdict: (['pass', 'flag', 'block'].includes(String(parsed.verdict))
         ? String(parsed.verdict)
         : 'flag') as ContentReviewVerdict,
@@ -49,7 +53,7 @@ export async function runTextReview(
       guardrailsOk: false,
       doubleMeanings: [],
       severityTier: 'none',
-      summary: `Text review failed: ${err instanceof Error ? err.message : String(err)}`,
+      summary: `Text review failed: ${classifyLlmFailure(err).message}`,
       verdict: 'flag',
     };
   }

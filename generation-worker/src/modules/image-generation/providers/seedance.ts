@@ -8,6 +8,8 @@ export interface SeedanceRequest {
   model?: string;
   size?: string;
   n?: number;
+  /** Override for https://ark.cn-beijing.volces.com (local fake upstream). */
+  baseUrl?: string;
 }
 
 interface SeedanceResponse {
@@ -17,7 +19,7 @@ interface SeedanceResponse {
 export async function generateWithSeedance(apiKey: string, req: SeedanceRequest): Promise<string> {
   const model = req.model || 'seedance-1-lite';
 
-  const response = await fetch('https://ark.cn-beijing.volces.com/api/v3/images/generations', {
+  const response = await fetch(`${(req.baseUrl || '').trim().replace(/\/+$/, '') || 'https://ark.cn-beijing.volces.com'}/api/v3/images/generations`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

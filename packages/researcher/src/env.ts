@@ -6,4 +6,9 @@ export interface ResearcherEnv {
   NEWSDATA_IO_KEY?: string;
   SERPAPI_API_KEY?: string;
   RESEARCHER_RSS_FEEDS?: string;
+  /** Optional base-URL overrides (local fake upstreams). Unset = real provider hosts. */
+  NEWSAPI_BASE_URL?: string;
+  GNEWS_BASE_URL?: string;
+  NEWSDATA_BASE_URL?: string;
+  SERPAPI_BASE_URL?: string;
 }

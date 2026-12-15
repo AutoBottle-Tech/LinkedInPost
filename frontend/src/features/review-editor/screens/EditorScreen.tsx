@@ -128,9 +128,9 @@ export function EditorScreen() {
       aria-labelledby="review-draft-editor-heading"
       className="order-1 flex min-h-0 min-w-0 flex-col overflow-hidden border-b border-violet-200/30 px-4 py-3 xl:order-none xl:h-full xl:max-h-full xl:flex-1 xl:border-b-0"
     >
-      <h3 id="review-draft-editor-heading" className="sr-only">
+      <h2 id="review-draft-editor-heading" className="sr-only">
         Draft editor
-      </h3>
+      </h2>
       <DraftEditor
         value={editorText}
         selection={selection}

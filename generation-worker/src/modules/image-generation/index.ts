@@ -18,12 +18,12 @@ async function generateUrl(prompt: string, env: Env, config: ImageGenConfig): Pr
 
   if (provider === 'gemini') {
     if (!env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY not configured');
-    return generateWithGemini(env.GEMINI_API_KEY, { prompt, model: config.model });
+    return generateWithGemini(env.GEMINI_API_KEY, { prompt, model: config.model, baseUrl: env.GEMINI_API_BASE_URL });
   }
 
   if (provider === 'seedance') {
     if (!env.SEEDANCE_API_KEY) throw new Error('SEEDANCE_API_KEY not configured');
-    return generateWithSeedance(env.SEEDANCE_API_KEY, { prompt, model: config.model });
+    return generateWithSeedance(env.SEEDANCE_API_KEY, { prompt, model: config.model, baseUrl: env.SEEDANCE_BASE_URL });
   }
 
   // Default: pixazo
@@ -35,6 +35,7 @@ async function generateUrl(prompt: string, env: Env, config: ImageGenConfig): Pr
     width: 1024,
     num_steps: 30,
     guidance_scale: 7.5,
+    baseUrl: env.PIXAZO_BASE_URL,
   }).then((r) => r.imageUrl);
 }
 

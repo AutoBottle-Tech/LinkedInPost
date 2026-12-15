@@ -232,12 +232,25 @@ export function isPrivateOrLoopbackHost(rawHost: string): boolean {
 }
 
 /** Throws unless `url` is an https URL pointing at a public host. Returns the parsed URL. */
+let allowLocalImageUrls = false;
+
+/**
+ * Local-test escape hatch (env ALLOW_LOCAL_IMAGE_URLS=true, set only by the fake-upstream stack): lets image fetches use
+ * plain http and loopback hosts so a local fake image server can be used. Never set in production; default is strict.
+ */
+export function configureImageFetch(options: { allowLocalUrls?: boolean }): void {
+  allowLocalImageUrls = options.allowLocalUrls === true;
+}
+
 export function assertSafeImageUrl(url: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw new ValidationError('Image URL is not a valid URL.');
+  }
+  if (allowLocalImageUrls && (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
+    return parsed;
   }
   if (parsed.protocol !== 'https:') {
     throw new ValidationError('Only https image URLs are allowed.');

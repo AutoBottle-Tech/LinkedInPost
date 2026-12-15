@@ -4,8 +4,9 @@ import json
 import time
 import datetime
 import mimetypes
+import traceback
 import re
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from zoneinfo import ZoneInfo
 import uuid
 import requests
@@ -29,8 +30,9 @@ DELETE_UNUSED_GENERATED_IMAGES = os.environ.get('DELETE_UNUSED_GENERATED_IMAGES'
 
 # Search configuration
 SERPAPI_API_KEY = os.environ.get('SERPAPI_API_KEY', '').strip()
-SERPAPI_BASE_URL = 'https://serpapi.com/search.json'
+SERPAPI_BASE_URL = os.environ.get('SERPAPI_BASE_URL', '').strip() or 'https://serpapi.com/search.json'
 SERPAPI_QUERY_MAX_LEN = max(80, int(os.environ.get('SERPAPI_QUERY_MAX_LEN', '400')))
+IMAGE_CANDIDATE_MULTIPLIER = 3  # download attempts per wanted image slot (see fetch_images)
 IMAGE_SEARCH_QUERY_MAX_CHARS = max(40, int(os.environ.get('IMAGE_SEARCH_QUERY_MAX_CHARS', '120')))
 DRAFT_MODE = os.environ.get('DRAFT_MODE', '').strip().lower()
 TARGET_TOPIC = os.environ.get('TARGET_TOPIC', '').strip()
@@ -44,9 +46,18 @@ REFINE_INSTRUCTIONS = os.environ.get('REFINE_INSTRUCTIONS', '').strip()
 LINKEDIN_ACCESS_TOKEN = os.environ.get('LINKEDIN_ACCESS_TOKEN')
 LINKEDIN_PERSON_URN = os.environ.get('LINKEDIN_PERSON_URN') # e.g., urn:li:person:123456
 LINKEDIN_POST_TIMEOUT_SECONDS = 30
+LINKEDIN_REST_API_VERSION = os.environ.get('LINKEDIN_REST_API_VERSION', '').strip() or '202502'  # matches the Worker
+# Overridable so the bot can be pointed at a local fake LinkedIn server (tests/python/fakes). Default: real API.
+LINKEDIN_API_BASE_URL = (os.environ.get('LINKEDIN_API_BASE_URL', '').strip() or 'https://api.linkedin.com').rstrip('/')
+# Optional endpoint overrides for local fake Google servers (default: the real Google APIs).
+GOOGLE_SHEETS_API_ENDPOINT = os.environ.get('GOOGLE_SHEETS_API_ENDPOINT', '').strip()
+GOOGLE_DOCS_API_ENDPOINT = os.environ.get('GOOGLE_DOCS_API_ENDPOINT', '').strip()
+# Base URL used for public links to uploaded images (and to recognise our own objects when cleaning up).
+GCS_PUBLIC_BASE_URL = (os.environ.get('GCS_PUBLIC_BASE_URL', '').strip() or 'https://storage.googleapis.com').rstrip('/')
 PUBLISH_TIMEZONE = os.environ.get('PUBLISH_TIMEZONE', '').strip() or 'UTC'
 MAX_IMAGE_DOWNLOAD_BYTES = 10 * 1024 * 1024
 KNOWN_ACTIONS = ('draft', 'publish')
+SHEET_MAX_ROW = 5000  # rows read from each tab (the old hard-coded 1000 silently ignored everything below it)
 WORKER_URL = os.environ.get('VITE_WORKER_URL', '').strip()
 WORKER_SCHEDULER_SECRET = os.environ.get('WORKER_SCHEDULER_SECRET', '').strip()
 
@@ -201,6 +212,14 @@ class _DryRunGoogleClient:
         return call
 
 
+def _client_options_kwargs(api_endpoint):
+    if not api_endpoint:
+        return {}
+    from google.api_core.client_options import ClientOptions
+
+    return {'client_options': ClientOptions(api_endpoint=api_endpoint)}
+
+
 def get_google_services():
     if not GOOGLE_CREDENTIALS_JSON:
         print("Missing GOOGLE_CREDENTIALS_JSON")
@@ -212,8 +231,8 @@ def get_google_services():
 
     creds_dict = load_service_account_info()
     creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
-    sheets_service = build('sheets', 'v4', credentials=creds)
-    docs_service = build('docs', 'v1', credentials=creds)
+    sheets_service = build('sheets', 'v4', credentials=creds, **_client_options_kwargs(GOOGLE_SHEETS_API_ENDPOINT))
+    docs_service = build('docs', 'v1', credentials=creds, **_client_options_kwargs(GOOGLE_DOCS_API_ENDPOINT))
     if is_dry_run():
         sheets_service = _DryRunGoogleClient(sheets_service)
         docs_service = _DryRunGoogleClient(docs_service)
@@ -257,6 +276,11 @@ def ensure_required_sheets(sheets_service, include_draft_post_tabs=True):
 
     # create all missing sheets in one batchUpdate
     missing_sheets = [title for title, _ in required if title not in existing_titles]
+    if missing_sheets and is_dry_run():
+        # The dry-run client skips the creation, so reading those tabs would fail: treat them as empty instead.
+        DRY_RUN_MISSING_TABS.update(missing_sheets)
+        required = [(title, headers) for title, headers in required if title not in DRY_RUN_MISSING_TABS]
+        missing_sheets = []
     if missing_sheets:
         sheets_service.spreadsheets().batchUpdate(
             spreadsheetId=SHEET_ID,
@@ -293,8 +317,13 @@ def ensure_required_sheets(sheets_service, include_draft_post_tabs=True):
         ).execute()
 
 
+DRY_RUN_MISSING_TABS = set()  # tabs a DRY_RUN pretended to create (they do not exist in the real spreadsheet)
+
+
 def get_sheet_rows(sheets_service, sheet_name, expected_width):
-    sheet_range = f"{sheet_name}!A2:{chr(ord('A') + expected_width - 1)}1000"
+    if sheet_name in DRY_RUN_MISSING_TABS:
+        return []
+    sheet_range = f"{sheet_name}!A2:{chr(ord('A') + expected_width - 1)}{SHEET_MAX_ROW}"
     result = sheets_service.spreadsheets().values().get(
         spreadsheetId=SHEET_ID,
         range=sheet_range,
@@ -308,15 +337,20 @@ def batch_get_sheet_rows(sheets_service, sheets):
     sheets: list of (sheet_name, expected_width) tuples
     Returns: list of row lists in the same order as input
     """
-    ranges = [
-        f"{name}!A2:{chr(ord('A') + width - 1)}1000"
-        for name, width in sheets
-    ]
-    result = sheets_service.spreadsheets().values().batchGet(
-        spreadsheetId=SHEET_ID,
-        ranges=ranges,
-    ).execute()
-    return [vr.get('values', []) for vr in result.get('valueRanges', [])]
+    real = [(name, width) for name, width in sheets if name not in DRY_RUN_MISSING_TABS]
+    fetched = []
+    if real:
+        ranges = [
+            f"{name}!A2:{chr(ord('A') + width - 1)}{SHEET_MAX_ROW}"
+            for name, width in real
+        ]
+        result = sheets_service.spreadsheets().values().batchGet(
+            spreadsheetId=SHEET_ID,
+            ranges=ranges,
+        ).execute()
+        fetched = [vr.get('values', []) for vr in result.get('valueRanges', [])]
+    by_name = {name: rows for (name, _), rows in zip(real, fetched)}
+    return [by_name.get(name, []) for name, _ in sheets]
 
 
 def build_existing_row_map(rows, expected_width):
@@ -351,6 +385,8 @@ def ensure_topic_ids_in_topics_sheet(sheets_service):
             spreadsheetId=SHEET_ID,
             body={'valueInputOption': 'RAW', 'data': updates},
         ).execute()
+    # row index -> id generated now (lets a DRY_RUN, which skips the write above, still see the new ids)
+    return {int(u['range'].rsplit('C', 1)[1]): u['values'][0][0] for u in updates}
 
 
 def find_sheet_row_index_for_topic_date(sheets_service, sheet_name, topic, date_str):
@@ -366,14 +402,14 @@ def find_sheet_row_index_for_topic_date(sheets_service, sheet_name, topic, date_
 
 def read_topics_with_ids(sheets_service):
     """Topics rows with stable ids (column C)."""
-    ensure_topic_ids_in_topics_sheet(sheets_service)
+    pending_ids = ensure_topic_ids_in_topics_sheet(sheets_service)
     [topic_rows] = batch_get_sheet_rows(sheets_service, [(TOPICS_SHEET, 3)])
     entries = []
     for index, row in enumerate(topic_rows, start=2):
         padded = pad_row(row, 3)
         if not padded[0].strip():
             continue
-        tid = padded[2].strip()
+        tid = padded[2].strip() or pending_ids.get(index, '')
         if not tid:
             continue
         entries.append({
@@ -404,7 +440,7 @@ def resolve_topic_row_index_from_merge(sheets_service, merged_row, key):
 
 
 def build_gcs_public_url(bucket_name, object_name):
-    return f"https://storage.googleapis.com/{bucket_name}/{quote(object_name, safe='/')}"
+    return f"{GCS_PUBLIC_BASE_URL}/{bucket_name}/{quote(object_name, safe='/')}"
 
 
 def build_gcs_object_name(topic, index, mime_type):
@@ -412,7 +448,7 @@ def build_gcs_object_name(topic, index, mime_type):
     if extension == '.jpe':
         extension = '.jpg'
     slug = re.sub(r'[^a-z0-9]+', '-', topic.lower()).strip('-') or 'image'
-    timestamp = datetime.datetime.utcnow().strftime('%Y%m%d-%H%M%S')
+    timestamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
     filename = f"{slug}-{timestamp}-{uuid.uuid4().hex[:8]}-{index}{extension}"
     if GCS_OBJECT_PREFIX:
         return f"{GCS_OBJECT_PREFIX}/{filename}"
@@ -431,7 +467,7 @@ def parse_gcs_object_reference(url):
 
     parsed = urlparse(value)
     host = parsed.netloc.lower()
-    path = parsed.path.lstrip('/')
+    path = unquote(parsed.path.lstrip('/'))
 
     if host == 'storage.googleapis.com':
         bucket_name, _, object_name = path.partition('/')
@@ -440,6 +476,12 @@ def parse_gcs_object_reference(url):
     if host.endswith('.storage.googleapis.com'):
         bucket_name = host[:-len('.storage.googleapis.com')]
         return bucket_name, path
+
+    # Custom public base URL (local fake / CDN in front of the bucket): <base>/<bucket>/<object>.
+    if GCS_PUBLIC_BASE_URL and value.startswith(GCS_PUBLIC_BASE_URL + '/'):
+        remainder = unquote(value[len(GCS_PUBLIC_BASE_URL) + 1:].split('?', 1)[0])
+        bucket_name, _, object_name = remainder.partition('/')
+        return bucket_name, object_name
 
     return '', ''
 
@@ -471,7 +513,12 @@ def delete_unused_gcs_images(storage_bucket, image_urls, selected_image_urls):
             print(f"Deleted unused GCS image: {object_name}")
             deleted_urls.add(candidate)
         except Exception as error:
-            print(f"Unable to delete unused GCS image '{candidate}': {error}")
+            if type(error).__name__ == 'NotFound':
+                # Already gone (earlier cleanup / manual delete): the link is dead, so clear it like a deletion.
+                print(f"Unused GCS image already deleted: {object_name}")
+                deleted_urls.add(candidate)
+            else:
+                print(f"Unable to delete unused GCS image '{candidate}': {error}")
 
     return deleted_urls
 
@@ -549,6 +596,10 @@ def log_serpapi_failure(feature_name, topic, response):
         print(f"  * {hint}")
 
 
+class SerpApiUnavailableError(RuntimeError):
+    """SerpApi rejected the key (401/403) or the quota/rate limit is exhausted (429): further queries cannot succeed."""
+
+
 def run_serpapi_search(topic, num_results, image_search=False):
     params = {
         'api_key': SERPAPI_API_KEY,
@@ -567,6 +618,8 @@ def run_serpapi_search(topic, num_results, image_search=False):
     response = requests.get(SERPAPI_BASE_URL, params=params, timeout=30)
     if not response.ok:
         log_serpapi_failure('image' if image_search else 'research', topic, response)
+        if response.status_code in {401, 403, 429}:
+            raise SerpApiUnavailableError(f'SerpApi returned HTTP {response.status_code}')
         response.raise_for_status()
 
     payload = response.json()
@@ -738,6 +791,13 @@ def normalize_generated_variants(content):
         key = f'variant{index}'
         normalized[key] = stringify_generated_variant(content.get(key, ''))
 
+    filled = sum(1 for value in normalized.values() if value)
+    if filled == 0:
+        # Saving an all-blank 'Drafted' row would block redrafting (merged_row_blocks_new_draft) and show an empty draft.
+        raise ValueError('The LLM returned no usable post text (all four variants are empty).')
+    if filled < 4:
+        print(f'WARNING: the LLM returned only {filled} of 4 non-empty variants.')
+
     return normalized
 
 
@@ -827,6 +887,9 @@ def fetch_web_research(topic, num_results=3):
                 return f"- Summary: {answer_summary}\n"
 
             print(f"No SerpApi research items returned for query '{query}'. Response keys: {list(results.keys())}")
+        except SerpApiUnavailableError as e:
+            print(f"SerpApi unavailable ({e}); drafting without web research.")
+            break
         except Exception as e:
             print(f"Error fetching SerpApi web research for query '{query}': {e}")
 
@@ -867,11 +930,14 @@ def research_and_generate(topic, base_text='', refinement_instructions=''):
 # 2. IMAGE SEARCH & UPLOAD
 # ==========================================
 def fetch_images(topic, num_images=4, preferred_queries=None):
-    """Collect up to ``num_images`` distinct image URLs, trying each Serp query until full or exhausted.
+    """Collect distinct candidate image URLs, trying each Serp query until enough candidates or exhausted.
 
-    Previously this returned on the first query that returned *any* images, so SerpApi only yielding
-    e.g. two results left variant 3–4 with empty image links. We now merge results across queries.
+    Up to ``num_images * IMAGE_CANDIDATE_MULTIPLIER`` candidates are returned: many hosts block hotlinking, are
+    not images, or are too large, so the caller (fetch_and_upload_images) walks the list until ``num_images``
+    uploads succeed instead of leaving slots empty after the first few failures. Results are merged across
+    queries, so a query yielding only two images does not leave variant 3-4 without pictures.
     """
+    max_candidates = max(1, num_images) * IMAGE_CANDIDATE_MULTIPLIER
     print(f"Searching for images on: {topic}")
     if preferred_queries:
         print(f"Using {len(preferred_queries)} LLM image search queries before topic-derived fallbacks.")
@@ -880,18 +946,21 @@ def fetch_images(topic, num_images=4, preferred_queries=None):
     seen_urls = set()
 
     for query in build_image_serp_queries(topic, preferred_queries):
-        if len(accumulated) >= num_images:
+        if len(accumulated) >= max_candidates:
             break
         try:
             print(f"Trying SerpApi image query: {query}")
             results = run_serpapi_search(query, num_images, image_search=True)
+        except SerpApiUnavailableError as e:
+            print(f"SerpApi unavailable ({e}); skipping the remaining image queries.")
+            break
         except Exception as e:
             print(f"SerpApi image request failed for '{query}': {e}")
             continue
 
         batch_added = 0
         for item in results.get('images_results', []) or []:
-            if len(accumulated) >= num_images:
+            if len(accumulated) >= max_candidates:
                 break
             image_url = first_non_empty(item.get('original', ''), item.get('thumbnail', ''), item.get('link', ''))
             if image_url:
@@ -907,39 +976,47 @@ def fetch_images(topic, num_images=4, preferred_queries=None):
         if batch_added == 0:
             print(f"No SerpApi image items returned for query '{query}'. Raw response: {json.dumps(results)[:1000]}")
 
-    return accumulated[:num_images]
+    return accumulated[:max_candidates]
+
+def download_image(image_url):
+    """Download an image over http(s) with size and content-type guards. Returns (bytes, mime_type) or None (reason printed)."""
+    if urlparse((image_url or '').strip()).scheme.lower() not in ('http', 'https'):
+        print(f"Skipping image URL with unsupported scheme (only http/https allowed): {image_url}")
+        return None
+    with requests.get(image_url, stream=True, timeout=30) as response:
+        response.raise_for_status()
+        mime_type = response.headers.get('Content-Type', 'image/jpeg').split(';')[0].strip() or 'image/jpeg'
+
+        if not mime_type.lower().startswith('image/'):
+            print(f"Skipping URL {image_url} because it returned non-image content: {mime_type}")
+            return None
+
+        declared = response.headers.get('Content-Length', '')
+        if declared.isdigit() and int(declared) > MAX_IMAGE_DOWNLOAD_BYTES:
+            print(f"Skipping {image_url}: declared size {declared} bytes exceeds {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
+            return None
+
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=64 * 1024):
+            total += len(chunk)
+            if total > MAX_IMAGE_DOWNLOAD_BYTES:
+                print(f"Skipping {image_url}: download exceeded {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
+                return None
+            chunks.append(chunk)
+        return b''.join(chunks), mime_type
+
 
 def upload_image_to_gcs(storage_bucket, image_url, topic, index):
     if storage_bucket is None:
         print("GOOGLE_CLOUD_STORAGE_BUCKET is not configured; skipping image upload.")
         return "", ""
-    if urlparse((image_url or '').strip()).scheme.lower() not in ('http', 'https'):
-        print(f"Skipping image URL with unsupported scheme (only http/https allowed): {image_url}")
-        return "", ""
     try:
         print(f"Downloading image {index} for '{topic}': {image_url}")
-        with requests.get(image_url, stream=True, timeout=30) as response:
-            response.raise_for_status()
-            mime_type = response.headers.get('Content-Type', 'image/jpeg').split(';')[0] or 'image/jpeg'
-
-            if not mime_type.lower().startswith('image/'):
-                print(f"Skipping URL {image_url} because it returned non-image content: {mime_type}")
-                return "", ""
-
-            declared = response.headers.get('Content-Length', '')
-            if declared.isdigit() and int(declared) > MAX_IMAGE_DOWNLOAD_BYTES:
-                print(f"Skipping {image_url}: declared size {declared} bytes exceeds {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
-                return "", ""
-
-            chunks = []
-            total = 0
-            for chunk in response.iter_content(chunk_size=64 * 1024):
-                total += len(chunk)
-                if total > MAX_IMAGE_DOWNLOAD_BYTES:
-                    print(f"Skipping {image_url}: download exceeded {MAX_IMAGE_DOWNLOAD_BYTES} byte cap.")
-                    return "", ""
-                chunks.append(chunk)
-            content = b''.join(chunks)
+        downloaded = download_image(image_url)
+        if downloaded is None:
+            return "", ""
+        content, mime_type = downloaded
 
         if is_dry_run():
             print(f"[DRY_RUN] would upload {len(content)} bytes of {mime_type} to GCS for '{topic}'.")
@@ -952,7 +1029,7 @@ def upload_image_to_gcs(storage_bucket, image_url, topic, index):
             blob.make_public()
         except Exception:
             pass  # Ignore uniform bucket-level access errors or ACL errors silently.
-            
+
         public_url = build_gcs_public_url(storage_bucket.name, object_name)
         print(
             f"Uploaded image {index} for '{topic}' to GCS. "
@@ -988,56 +1065,214 @@ def fetch_and_upload_images(storage_bucket, topic, num_images=4, image_queries=N
 # ==========================================
 # 3. LINKEDIN PUBLISHING
 # ==========================================
-def post_to_linkedin(text, image_url=''):
-    """Create a text post on LinkedIn (UGC API). Returns True only on HTTP 201.
+class LinkedInResult:
+    """Outcome of one LinkedIn publish attempt.
 
-    Images are NOT attached on this legacy path: LinkedIn needs the registerUpload flow
-    (register -> upload bytes -> reference asset), which this bot no longer implements. The
-    Worker/dashboard publishing path handles images; here we log a clear warning instead.
+    outcome: 'posted'    - LinkedIn accepted the post (HTTP 201).
+             'duplicate' - LinkedIn rejected it as identical to an earlier post: the content IS already live
+                           (typically an earlier run posted but could not record it, or a timed-out request
+                           that LinkedIn did accept), so callers must record it as published, not retry.
+             'failed'    - nothing was posted; the row stays Approved and is retried on the next run.
+    abort_run: True when every other row would fail the same way (bad/expired token, rate limit), so the run
+               stops instead of hammering LinkedIn.
     """
-    if image_url:
-        print(
-            "WARNING: an image is selected for this post but images are not attached by linkedin_bot.py "
-            "(the registerUpload flow is not implemented on this path). Posting text only."
-        )
 
-    if is_dry_run():
-        preview = text if len(text) <= 200 else text[:200] + '...'
-        print(f"[DRY_RUN] would post to LinkedIn as {LINKEDIN_PERSON_URN}: {preview!r}")
-        return True
+    def __init__(self, outcome, message='', http_status=None, post_id='', abort_run=False):
+        self.outcome = outcome
+        self.message = message
+        self.http_status = http_status
+        self.post_id = post_id
+        self.abort_run = abort_run
 
-    print("Posting to LinkedIn...")
-    post_url = "https://api.linkedin.com/v2/ugcPosts"
+    @property
+    def published(self):
+        return self.outcome in ('posted', 'duplicate')
+
+    def __bool__(self):
+        return self.published
+
+
+class LinkedInImageError(Exception):
+    """An image could not be prepared for LinkedIn. Nothing was posted."""
+
+
+LINKEDIN_URN_RE = re.compile(r'urn:li:(?:share|ugcPost|activity):\d+')
+MAX_LINKEDIN_IMAGES = 20
+
+
+def _linkedin_headers(rest=False):
     headers = {
         "Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}",
         "X-Restli-Protocol-Version": "2.0.0",
         "Content-Type": "application/json",
     }
-    payload = {
-        "author": LINKEDIN_PERSON_URN,
-        "lifecycleState": "PUBLISHED",
-        "specificContent": {
-            "com.linkedin.ugc.ShareContent": {
-                "shareCommentary": {"text": text},
-                "shareMediaCategory": "NONE",
-            }
-        },
-        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+    if rest:
+        headers["Linkedin-Version"] = LINKEDIN_REST_API_VERSION
+    return headers
+
+
+def _linkedin_error_message(response):
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text[:500]
+    if isinstance(payload, dict):
+        return str(payload.get('message') or payload.get('error') or response.text[:500])
+    return response.text[:500]
+
+
+def classify_linkedin_failure(response):
+    """Turn a non-2xx LinkedIn response into a LinkedInResult with an actionable message."""
+    status = response.status_code
+    message = _linkedin_error_message(response)
+    if status in (401, 403):
+        return LinkedInResult(
+            'failed',
+            f"LinkedIn rejected the access token (HTTP {status}): {message}. "
+            "Generate a new LINKEDIN_ACCESS_TOKEN (tokens expire after ~60 days) and make sure it has the w_member_social scope.",
+            http_status=status,
+            abort_run=True,
+        )
+    if status == 429:
+        retry_after = response.headers.get('Retry-After', '')
+        hint = f" Retry after {retry_after}s." if retry_after else ''
+        return LinkedInResult(
+            'failed', f"LinkedIn rate limit reached (HTTP 429): {message}.{hint} Remaining rows are left Approved for the next run.",
+            http_status=status, abort_run=True,
+        )
+    if status == 422 and 'duplicate' in message.lower():
+        match = LINKEDIN_URN_RE.search(message)
+        return LinkedInResult('duplicate', message, http_status=status, post_id=match.group(0) if match else '')
+    return LinkedInResult('failed', f"LinkedIn returned HTTP {status}: {message}", http_status=status)
+
+
+def upload_linkedin_image(image_url):
+    """Register + upload one image with LinkedIn's assets API and return its asset URN. Raises LinkedInImageError."""
+    try:
+        downloaded = download_image(image_url)
+    except requests.RequestException as error:
+        raise LinkedInImageError(f"could not download image {image_url}: {error}") from error
+    if downloaded is None:
+        raise LinkedInImageError(f"image {image_url} is not a usable image (see log above)")
+    content, mime_type = downloaded
+
+    register_payload = {
+        "registerUploadRequest": {
+            "owner": LINKEDIN_PERSON_URN,
+            "recipes": ["urn:li:digitalmediaRecipe:feedshare-image"],
+            "serviceRelationships": [{"relationshipType": "OWNER", "identifier": "urn:li:userGeneratedContent"}],
+        }
     }
+    try:
+        register = requests.post(
+            f"{LINKEDIN_API_BASE_URL}/v2/assets?action=registerUpload",
+            headers=_linkedin_headers(), json=register_payload, timeout=LINKEDIN_POST_TIMEOUT_SECONDS,
+        )
+    except requests.RequestException as error:
+        raise LinkedInImageError(f"image registration failed (network error): {error}") from error
+    if not register.ok:
+        failure = classify_linkedin_failure(register)
+        error = LinkedInImageError(f"image registration failed: {failure.message}")
+        error.result = failure
+        raise error
+    try:
+        value = register.json()['value']
+        asset = value['asset']
+        upload_url = value['uploadMechanism']['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest']['uploadUrl']
+    except (ValueError, KeyError, TypeError) as error:
+        raise LinkedInImageError(f"image registration returned an unexpected payload: {register.text[:300]}") from error
 
     try:
-        response = requests.post(post_url, headers=headers, json=payload, timeout=LINKEDIN_POST_TIMEOUT_SECONDS)
+        upload = requests.put(
+            upload_url,
+            headers={"Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}", "Content-Type": mime_type},
+            data=content, timeout=LINKEDIN_POST_TIMEOUT_SECONDS,
+        )
+        if upload.status_code in (401, 403):  # pre-signed upload URLs reject a Bearer header
+            upload = requests.put(upload_url, headers={"Content-Type": mime_type}, data=content, timeout=LINKEDIN_POST_TIMEOUT_SECONDS)
     except requests.RequestException as error:
-        # No retry here on purpose: a timed-out POST may still have been accepted by LinkedIn,
-        # and retrying could double-post. The row stays Approved and is retried next run.
+        raise LinkedInImageError(f"image upload failed (network error): {error}") from error
+    if not upload.ok:
+        raise LinkedInImageError(f"image upload failed (HTTP {upload.status_code}): {upload.text[:300]}")
+    return asset
+
+
+def post_to_linkedin(text, image_urls=None):
+    """Publish ``text`` (optionally with images) to LinkedIn and return a LinkedInResult.
+
+    * no image   -> UGC API text post
+    * one image  -> assets registerUpload flow + UGC API IMAGE post
+    * 2+ images  -> assets flow per image + Posts API ``multiImage`` (same shape the Worker uses)
+
+    If any image cannot be prepared nothing is posted (the post would silently lose the picture the user
+    selected); the row is reported as failed with the reason.
+    """
+    if isinstance(image_urls, str):
+        image_urls = [image_urls]
+    image_urls = [u.strip() for u in (image_urls or []) if (u or '').strip()][:MAX_LINKEDIN_IMAGES]
+
+    if is_dry_run():
+        preview = text if len(text) <= 200 else text[:200] + '...'
+        print(f"[DRY_RUN] would post to LinkedIn as {LINKEDIN_PERSON_URN} with {len(image_urls)} image(s): {preview!r}")
+        return LinkedInResult('posted', 'dry run')
+
+    print("Posting to LinkedIn...")
+    assets = []
+    try:
+        for image_url in image_urls:
+            assets.append(upload_linkedin_image(image_url))
+    except LinkedInImageError as error:
+        result = getattr(error, 'result', None) or LinkedInResult('failed', f"Not posting: {error}")
+        print(f"Failed to post to LinkedIn: {result.message}")
+        return result
+
+    if len(assets) > 1:
+        endpoint = f"{LINKEDIN_API_BASE_URL}/rest/posts"
+        headers = _linkedin_headers(rest=True)
+        payload = {
+            "author": LINKEDIN_PERSON_URN,
+            "commentary": text,
+            "visibility": "PUBLIC",
+            "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [], "thirdPartyDistributionChannels": []},
+            "lifecycleState": "PUBLISHED",
+            "isReshareDisabledByAuthor": False,
+            "content": {"multiImage": {"images": [{"id": asset, "altText": text[:120]} for asset in assets]}},
+        }
+    else:
+        share_content = {"shareCommentary": {"text": text}, "shareMediaCategory": "NONE"}
+        if assets:
+            share_content["shareMediaCategory"] = "IMAGE"
+            share_content["media"] = [{
+                "status": "READY", "media": assets[0],
+                "title": {"text": "Approved image"}, "description": {"text": text[:200]},
+            }]
+        endpoint = f"{LINKEDIN_API_BASE_URL}/v2/ugcPosts"
+        headers = _linkedin_headers()
+        payload = {
+            "author": LINKEDIN_PERSON_URN,
+            "lifecycleState": "PUBLISHED",
+            "specificContent": {"com.linkedin.ugc.ShareContent": share_content},
+            "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+        }
+
+    try:
+        response = requests.post(endpoint, headers=headers, json=payload, timeout=LINKEDIN_POST_TIMEOUT_SECONDS)
+    except requests.RequestException as error:
+        # No retry here on purpose: a timed-out POST may still have been accepted by LinkedIn and retrying
+        # could double-post. The row stays Approved; the next run's attempt is rejected by LinkedIn as a
+        # duplicate if the first one went through, which process_publishing records as published.
         print(f"Failed to post to LinkedIn (network error): {error}")
-        return False
+        return LinkedInResult('failed', f"network error: {error}")
     if response.status_code == 201:
-        print("Successfully posted to LinkedIn!")
-        return True
-    print(f"Failed to post to LinkedIn: {response.status_code}")
-    print(response.text[:1000])
-    return False
+        post_id = response.headers.get('x-restli-id', '')
+        print(f"Successfully posted to LinkedIn! {post_id}".rstrip())
+        return LinkedInResult('posted', http_status=201, post_id=post_id)
+    result = classify_linkedin_failure(response)
+    if result.outcome == 'duplicate':
+        print(f"LinkedIn reports this exact post already exists ({result.post_id or result.message}); treating it as published.")
+    else:
+        print(f"Failed to post to LinkedIn: {result.message}")
+    return result
 
 # ==========================================
 # 4. GOOGLE DOCS LOGGING
@@ -1050,7 +1285,7 @@ def log_to_google_doc(docs_service, topic, text):
 
     print(f"Logging post for '{topic}' to Google Doc...")
     try:
-        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        now_str = publish_now().strftime("%Y-%m-%d %H:%M")
         
         # We append to the end of the document.
         # First, find the end of the document.
@@ -1083,87 +1318,113 @@ def log_to_google_doc(docs_service, topic, text):
 # MAIN WORKFLOW (DRAFT OR PUBLISH) — D1 via Worker
 # ==========================================
 def process_drafts(sheets_service, storage_bucket):
-    """Generate drafts and upsert Cloudflare D1 via Worker; optionally mirror rows to the Draft sheet."""
+    """Generate drafts and upsert Cloudflare D1 via Worker; optionally mirror rows to the Draft sheet.
+
+    Each topic is isolated: an LLM/Worker failure for one topic is reported and counted but does not stop the
+    remaining topics, and drafts that did succeed are always mirrored. Returns the number of failed topics.
+    """
     mirror = linkedin_d1.mirror_sheet_enabled()
     ensure_required_sheets(sheets_service, include_draft_post_tabs=mirror)
-    ensure_topic_ids_in_topics_sheet(sheets_service)
-    topics = read_topics_with_ids(sheets_service)
+    topics = read_topics_with_ids(sheets_service)  # also backfills missing Topic Ids
     merged = linkedin_d1.worker_get_merged_rows()
     merged_by_key = {build_topic_key(r.get('topic', ''), r.get('date', '')): r for r in merged}
 
     new_mirror_rows = []
     target_found = False
-    for entry in topics:
-        topic = entry['topic']
-        date_str = entry['date']
-        topic_id = entry['topic_id']
-        row_index = entry['row_index']
+    failures = 0
+    seen_keys = set()
+    try:
+        for entry in topics:
+            topic = entry['topic']
+            date_str = entry['date']
+            topic_id = entry['topic_id']
+            row_index = entry['row_index']
 
-        if not should_process_target(topic, date_str):
-            continue
+            if not should_process_target(topic, date_str):
+                continue
 
-        target_found = True
-        key = build_topic_key(topic, date_str)
-        existing = merged_by_key.get(key)
-        if existing and linkedin_d1.merged_row_blocks_new_draft(existing):
-            print(f"Skipping topic '{topic}' on '{date_str}' because it already has pipeline content in D1.")
-            continue
+            target_found = True
+            key = build_topic_key(topic, date_str)
+            if key in seen_keys:
+                print(f"Skipping duplicate Topics row for '{topic}' on '{date_str}' (already handled in this run).")
+                continue
+            seen_keys.add(key)
+            existing = merged_by_key.get(key)
+            if existing and linkedin_d1.merged_row_blocks_new_draft(existing):
+                print(f"Skipping topic '{topic}' on '{date_str}' because it already has pipeline content in D1.")
+                continue
 
-        print(f"Drafting for topic: {topic}")
-        variants, image_queries = research_and_generate(topic)
-        drive_links = fetch_and_upload_images(
-            storage_bucket, topic, num_images=4, image_queries=image_queries
-        )
-        carry = existing if isinstance(existing, dict) else None
-        payload = linkedin_d1.build_worker_sheet_row(
-            topic_row_index=row_index,
-            topic_id=topic_id,
-            topic=topic,
-            date=date_str,
-            status='Drafted',
-            variant1=variants.get('variant1', ''),
-            variant2=variants.get('variant2', ''),
-            variant3=variants.get('variant3', ''),
-            variant4=variants.get('variant4', ''),
-            image_link1=drive_links[0],
-            image_link2=drive_links[1],
-            image_link3=drive_links[2],
-            image_link4=drive_links[3],
-            carry_from=carry,
-        )
-        linkedin_d1.worker_pipeline_upsert(payload)
-        print(f"Saved draft for '{topic}' to D1 via Worker.")
+            print(f"Drafting for topic: {topic}")
+            drive_links = []
+            try:
+                variants, image_queries = research_and_generate(topic)
+                drive_links = fetch_and_upload_images(
+                    storage_bucket, topic, num_images=4, image_queries=image_queries
+                )
+                carry = existing if isinstance(existing, dict) else None
+                payload = linkedin_d1.build_worker_sheet_row(
+                    topic_row_index=row_index,
+                    topic_id=topic_id,
+                    topic=topic,
+                    date=date_str,
+                    status='Drafted',
+                    variant1=variants.get('variant1', ''),
+                    variant2=variants.get('variant2', ''),
+                    variant3=variants.get('variant3', ''),
+                    variant4=variants.get('variant4', ''),
+                    image_link1=drive_links[0],
+                    image_link2=drive_links[1],
+                    image_link3=drive_links[2],
+                    image_link4=drive_links[3],
+                    carry_from=carry,
+                )
+                linkedin_d1.worker_pipeline_upsert(payload)
+            except Exception as error:
+                failures += 1
+                print(f"ERROR: could not draft '{topic}' on '{date_str}': {error}")
+                if any(drive_links):
+                    # The draft was not saved, so these uploads would be orphaned (and re-uploaded on the retry).
+                    delete_unused_gcs_images(storage_bucket, drive_links, [])
+                continue
+            print(f"Saved draft for '{topic}' to D1 via Worker.")
 
-        if mirror:
-            new_mirror_rows.append([
-                topic,
-                date_str,
-                'Drafted',
-                variants.get('variant1', ''),
-                variants.get('variant2', ''),
-                variants.get('variant3', ''),
-                variants.get('variant4', ''),
-                drive_links[0],
-                drive_links[1],
-                drive_links[2],
-                drive_links[3],
-                '',
-                '',
-                '',
-            ])
+            if mirror:
+                new_mirror_rows.append([
+                    topic,
+                    date_str,
+                    'Drafted',
+                    variants.get('variant1', ''),
+                    variants.get('variant2', ''),
+                    variants.get('variant3', ''),
+                    variants.get('variant4', ''),
+                    drive_links[0],
+                    drive_links[1],
+                    drive_links[2],
+                    drive_links[3],
+                    '',
+                    '',
+                    '',
+                ])
+    finally:
+        # D1 already has these drafts; the Draft tab is a best-effort mirror and must not lag behind because a later topic failed.
+        if mirror and new_mirror_rows:
+            try:
+                sheets_service.spreadsheets().values().append(
+                    spreadsheetId=SHEET_ID,
+                    range=f"{DRAFT_SHEET}!A:N",
+                    valueInputOption='RAW',
+                    insertDataOption='INSERT_ROWS',
+                    body={'values': new_mirror_rows},
+                ).execute()
+                print("Mirrored new drafts to the Draft sheet.")
+            except Exception as error:
+                print(f"Warning: could not mirror new drafts to the Draft sheet: {error}")
 
     if (TARGET_TOPIC or TARGET_DATE) and not target_found:
         raise ValueError(f"Unable to find topic '{TARGET_TOPIC}' on '{TARGET_DATE}'.")
-
-    if mirror and new_mirror_rows:
-        sheets_service.spreadsheets().values().append(
-            spreadsheetId=SHEET_ID,
-            range=f"{DRAFT_SHEET}!A:N",
-            valueInputOption='RAW',
-            insertDataOption='INSERT_ROWS',
-            body={'values': new_mirror_rows},
-        ).execute()
-        print("Mirrored new drafts to the Draft sheet.")
+    if not topics:
+        print('No topics found on the Topics sheet; nothing to draft.')
+    return failures
 
 
 def process_refinement(sheets_service, storage_bucket):
@@ -1315,7 +1576,7 @@ def mark_published_in_d1(payload, attempts=3):
         except Exception as error:
             print(f"Attempt {attempt}/{attempts} to mark '{payload.get('topic')}' Published in D1 failed: {error}")
             if attempt < attempts:
-                time.sleep(2 ** attempt)
+                time.sleep(linkedin_d1.backoff_delay(attempt) * 2)
     return False
 
 
@@ -1333,15 +1594,24 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
     """
     failures = 0
     mirror = linkedin_d1.mirror_sheet_enabled() and sheets_service is not None
+    post_by_key = {}
     if sheets_service is not None:
-        ensure_required_sheets(sheets_service, include_draft_post_tabs=mirror)
-        ensure_topic_ids_in_topics_sheet(sheets_service)
+        try:
+            ensure_required_sheets(sheets_service, include_draft_post_tabs=mirror)
+            ensure_topic_ids_in_topics_sheet(sheets_service)
+            if mirror:
+                [post_rows] = batch_get_sheet_rows(sheets_service, [(POST_SHEET, 14)])
+                post_by_key = build_existing_row_map(post_rows, 14)
+        except Exception as err:
+            # D1 is the source of truth and Sheets only a mirror: a Sheets outage must not stop publishing.
+            print(f"Warning: Google Sheets is unavailable ({err}); publishing from D1 without the sheet mirror.")
+            sheets_service = None
+            mirror = False
+            post_by_key = {}
 
     merged = linkedin_d1.worker_get_merged_rows()
-    post_by_key = {}
-    if mirror:
-        [post_rows] = batch_get_sheet_rows(sheets_service, [(POST_SHEET, 14)])
-        post_by_key = build_existing_row_map(post_rows, 14)
+    if not merged:
+        print('No pipeline rows in D1; nothing to publish.')
 
     now = publish_now()
     draft_updates = []
@@ -1377,6 +1647,24 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                         'range': f"{DRAFT_SHEET}!C{d_idx}",
                         'values': [['Published']],
                     })
+            if status_l != 'published':
+                # The Post tab says this was already posted but D1 still has it Approved (a previous run posted and then
+                # could not write D1). Never post it again; repair D1 instead so dashboard and worker agree.
+                print(f"'{topic}' is already Published on the Post tab but {status or 'blank'} in D1; repairing D1 instead of posting again.")
+                try:
+                    tid_fix = topic_id or topic_id_for_topic_date(sheets_service, topic, date_str)
+                    idx_fix = resolve_topic_row_index_from_merge(sheets_service, row, key)
+                    if not tid_fix or idx_fix <= 0:
+                        raise ValueError('cannot resolve topic id / row index')
+                    fix_row = linkedin_d1.merged_dict_to_sheet_row_14(row)
+                    fix_row[2] = 'Published'
+                    fix_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
+                    fix_payload = linkedin_d1.upsert_row_after_publish({**row, 'topicId': tid_fix}, fix_row, idx_fix, fix_at)
+                    if not mark_published_in_d1(fix_payload):
+                        raise RuntimeError('D1 upsert kept failing')
+                except Exception as err:
+                    failures += 1
+                    print(f"ERROR: could not repair D1 for '{topic}': {err}")
             continue
 
         if status_l == 'published':
@@ -1418,6 +1706,8 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
 
         if not timing.should_publish_now:
             print(f"Not due yet: '{topic}' at {post_time_str} (now {now.strftime('%Y-%m-%d %H:%M %Z')}).")
+            if timing.note:
+                print(f"  Note: {timing.note}.")
             continue
 
         # --- 1. resolve everything needed after the post, BEFORE posting ---
@@ -1439,8 +1729,13 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
 
         # --- 2. post ---
         print(f"Time to post topic: {topic}")
-        if not post_to_linkedin(selected_text, selected_urls[0] if selected_urls else ''):
+        li_result = post_to_linkedin(selected_text, selected_urls)
+        if not li_result.published:
             failures += 1
+            print(f"ERROR: '{topic}' was not posted and stays Approved: {li_result.message}")
+            if li_result.abort_run:
+                print("Stopping this run: remaining due rows would fail the same way.")
+                break
             continue
 
         # --- 3. mark Published in D1 right away ---
@@ -1460,10 +1755,11 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
             )
 
         # --- 4. best-effort extras; never raise past this point ---
-        try:
-            log_to_google_doc(docs_service, topic, selected_text)
-        except Exception as err:
-            print(f"Warning: Google Doc logging failed for '{topic}': {err}")
+        if li_result.outcome == 'posted':  # a 'duplicate' was posted (and logged) by an earlier run
+            try:
+                log_to_google_doc(docs_service, topic, selected_text)
+            except Exception as err:
+                print(f"Warning: Google Doc logging failed for '{topic}': {err}")
 
         try:
             image_urls = [row.get(f'imageLink{i}') or '' for i in range(1, 5)]
@@ -1534,6 +1830,26 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
     return failures
 
 
+def describe_unexpected_error(error):
+    """One-line, actionable description of an unexpected exception (Google API errors get setup hints)."""
+    status = getattr(getattr(error, 'resp', None), 'status', None)
+    base = f"{type(error).__name__}: {error}"
+    if status in (401, 403):
+        email = ''
+        try:
+            email = (load_service_account_info().get('client_email') or '')
+        except Exception:
+            pass
+        who = f" '{email}'" if email else ''
+        return (
+            f"{base}\nGoogle rejected the request (HTTP {status}). Share the spreadsheet/doc with the service account{who} "
+            "as an Editor and make sure the Sheets and Docs APIs are enabled for its project."
+        )
+    if status == 404:
+        return f"{base}\nGoogle could not find the resource. Check GOOGLE_SHEET_ID / GOOGLE_DOC_ID."
+    return base
+
+
 def main(argv=None):
     argv = sys.argv if argv is None else argv
     action = argv[1] if len(argv) > 1 else 'draft'
@@ -1559,12 +1875,19 @@ def main(argv=None):
         if action == 'draft':
             if DRAFT_MODE == 'refine':
                 process_refinement(sheets_service, storage_bucket)
-            else:
-                process_drafts(sheets_service, storage_bucket)
+                return 0
+            draft_failures = process_drafts(sheets_service, storage_bucket)
+            if draft_failures:
+                print(f"{draft_failures} topic(s) could not be drafted; exiting with status 1.")
+                return 1
             return 0
         failures = process_publishing(sheets_service, docs_service, storage_bucket)
     except (ValueError, RuntimeError) as error:
         print(f"ERROR: {error}")
+        return 1
+    except Exception as error:  # e.g. googleapiclient HttpError: keep CI logs readable instead of a bare traceback
+        print(f"ERROR: {describe_unexpected_error(error)}")
+        traceback.print_exc()
         return 1
 
     if failures:

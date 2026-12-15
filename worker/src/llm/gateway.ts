@@ -24,9 +24,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function withDefaultTimeout(opts?: LlmGenerationOptions): LlmGenerationOptions {
+/** Per-attempt timeout: `LLM_REQUEST_TIMEOUT_MS` env override (positive integer, ms) or the 45s default. */
+export function resolveLlmTimeoutMs(env?: WorkerEnvForLlm): number {
+  const raw = Number(String(env?.LLM_REQUEST_TIMEOUT_MS ?? '').trim());
+  return Number.isFinite(raw) && raw >= 100 ? Math.floor(raw) : LLM_REQUEST_TIMEOUT_MS;
+}
+
+function withDefaultTimeout(env: WorkerEnvForLlm, opts?: LlmGenerationOptions): LlmGenerationOptions {
   if (opts?.signal) return opts;
-  return { ...opts, signal: AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS) };
+  return { ...opts, signal: AbortSignal.timeout(resolveLlmTimeoutMs(env)) };
 }
 
 /**
@@ -46,7 +52,7 @@ export async function generateForRefWithRetry(
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       // Fresh timeout per attempt unless the caller supplied its own signal.
-      return await generateForRef(env, ref, prompt, withDefaultTimeout(opts));
+      return await generateForRef(env, ref, prompt, withDefaultTimeout(env, opts));
     } catch (err) {
       lastErr = err;
       if (attempt >= attempts || !isTransientStatusError(err)) {

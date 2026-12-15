@@ -58,7 +58,12 @@ export function OnboardingModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="glass-panel-strong w-full max-w-md rounded-3xl p-8 shadow-2xl">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="onboarding-title"
+        className="glass-panel-strong w-full max-w-md rounded-3xl p-8 shadow-2xl"
+      >
         <div className="mb-6 flex items-center gap-2">
           {[1, 2].map((s) => (
             <div key={s} className="flex items-center gap-2">
@@ -80,7 +85,7 @@ export function OnboardingModal({
 
         {step === 1 && (
           <>
-            <h2 className="mb-1 font-heading text-xl font-semibold text-ink">
+            <h2 id="onboarding-title" className="mb-1 font-heading text-xl font-semibold text-ink">
               Connect your accounts
             </h2>
             <p className="mb-6 text-sm text-muted">
@@ -96,6 +101,7 @@ export function OnboardingModal({
               <button
                 type="button"
                 onClick={() => setStep(2)}
+                autoFocus
                 className="rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-primary-fg hover:bg-primary/90 transition-colors"
               >
                 {hasAnyConnected ? 'Continue →' : 'Skip for now →'}
@@ -106,7 +112,7 @@ export function OnboardingModal({
 
         {step === 2 && (
           <>
-            <h2 className="mb-1 font-heading text-xl font-semibold text-ink">
+            <h2 id="onboarding-title" className="mb-1 font-heading text-xl font-semibold text-ink">
               Content source
             </h2>
             <p className="mb-6 text-sm text-muted">
@@ -133,6 +139,7 @@ export function OnboardingModal({
               <button
                 type="button"
                 onClick={handleFinish}
+                autoFocus
                 className="rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-primary-fg hover:bg-primary/90 transition-colors"
               >
                 {spreadsheetUrl.trim() ? 'Connect & start →' : "Skip, I'll add later →"}

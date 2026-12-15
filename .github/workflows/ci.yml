@@ -40,9 +40,9 @@ jobs:
         run: npm test
 
   python:
-    name: Python (compile + pytest)
+    name: Python (compile + lint + pytest + offline e2e)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -50,18 +50,59 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest
+        run: pip install -r requirements-dev.txt
 
       - name: Compile Python sources
         run: python -m py_compile linkedin_bot.py linkedin_d1.py scheduler/cloudflare_publish_scheduler.py setup.py scripts/generate_features.py
+
+      - name: Lint (ruff)
+        run: ruff check linkedin_bot.py linkedin_d1.py scheduler tests/python
 
       - name: Verify generated feature flags are up to date
         run: |
           python scripts/generate_features.py
           git diff --exit-code -- worker/src/generated/features.ts frontend/src/generated/features.ts
 
-      - name: pytest
-        run: pytest -q
+      - name: pytest (unit tests)
+        run: pytest -q --ignore-glob='tests/python/test_e2e_*.py' --ignore=tests/python/test_real_worker.py
+
+      # Runs the real bot (draft / publish / timezone scheduling / failure modes / duplicate-post prevention)
+      # against local fake Google, SerpApi, LinkedIn and Worker servers (tests/python/fakes). No secrets, no network.
+      - name: pytest (offline end-to-end against fake upstreams)
+        run: pytest -q 'tests/python/test_e2e_*.py'
+
+  # The Python bot against the REAL Worker (`wrangler dev --local`: local D1 migrations, Durable Object alarms, dev bypass
+  # auth) and generation-worker, with every upstream replaced by scripts/fake-upstream. No secrets, no network.
+  python-real-worker:
+    name: Python bot vs real Worker (wrangler dev --local)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          pip install -r requirements-dev.txt
+
+      - name: pytest (real Worker contract, draft, publish, minute-level alarm hand-off)
+        run: pytest -q tests/python/test_real_worker.py

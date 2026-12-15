@@ -179,7 +179,7 @@ export function SheetConnectionCard({ idToken, api, status, onConnected }: Sheet
         <span
           className={clsx(
             'flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium',
-            isConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500',
+            isConnected ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600',
           )}
         >
           {isConnected ? (

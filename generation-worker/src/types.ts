@@ -13,6 +13,18 @@ export interface Env {
   PIXAZO_API_KEY?: string;
   SEEDANCE_API_KEY?: string;
   RESEARCHER_RSS_FEEDS?: string;
+  OPENROUTER_API_KEY?: string;
+  /** Optional upstream base-URL overrides (local fake upstreams). Unset = the real provider hosts. */
+  GEMINI_API_BASE_URL?: string;
+  XAI_API_BASE_URL?: string;
+  OPENROUTER_API_BASE_URL?: string;
+  SERPAPI_BASE_URL?: string;
+  NEWSAPI_BASE_URL?: string;
+  GNEWS_BASE_URL?: string;
+  NEWSDATA_BASE_URL?: string;
+  LLM_REQUEST_TIMEOUT_MS?: string;
+  PIXAZO_BASE_URL?: string;
+  SEEDANCE_BASE_URL?: string;
 }
 
 // -- Pattern pack -----------------------------------------------------------

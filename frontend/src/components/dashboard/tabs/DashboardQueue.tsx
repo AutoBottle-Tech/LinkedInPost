@@ -40,6 +40,7 @@ import {
   type TopicEventModalActions,
   type TopicRescheduleCommitPayload,
 } from '@/features/content-schedule-calendar';
+import { FirstPostCta } from '@/features/onboarding/FirstPostCta';
 import { GenWorkerDraftField } from '@/features/ai-draft/GenWorkerDraftField';
 import {
   getAudienceSuggestions,
@@ -93,6 +94,9 @@ export function DashboardQueue({
   onUpdatePostSchedule,
   onCalendarRescheduleCommit,
   onGenerationWorkerDraft,
+  queueLoading = false,
+  onCreateFirstPost,
+  firstPostStage = 'idle',
   /** Patterns for the row’s generation template — used to tailor AI Draft quick picks. */
   contentPatterns = [],
 }: {
@@ -126,6 +130,11 @@ export function DashboardQueue({
   onUpdatePostSchedule: (row: SheetRow, postTime: string) => Promise<void>;
   onCalendarRescheduleCommit: (payload: TopicRescheduleCommitPayload) => Promise<void>;
   onGenerationWorkerDraft?: (row: SheetRow, request: GenWorkerGenerateRequest) => Promise<void>;
+  /** True while the first topics fetch is in flight (avoids flashing the empty state). */
+  queueLoading?: boolean;
+  /** First-run chain: add topic -> generate -> open editor. Shown as the primary CTA on an empty Topics page. */
+  onCreateFirstPost?: (topic: string) => void | Promise<unknown>;
+  firstPostStage?: 'idle' | 'adding' | 'generating';
   contentPatterns?: ContentPattern[];
 }) {
   useEffect(() => {
@@ -414,12 +423,15 @@ export function DashboardQueue({
     ],
   );
 
+  const hideListChrome = Boolean(onCreateFirstPost) && (rows.length === 0 || firstPostStage !== 'idle');
+
   return (
     <div className="flex flex-col gap-4">
       <p className="sr-only" role="status" aria-live="polite">
         {actionLoading !== null || bulkBusy || genWorkerBusy ? 'Working on your request…' : ''}
       </p>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Nothing to filter or lay out until the first topic exists (the first-post CTA takes over). */}
+      <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between', hideListChrome && 'hidden')}>
         <div
           className="flex flex-wrap gap-2"
           role="group"
@@ -544,7 +556,21 @@ export function DashboardQueue({
       )}
 
       <div>
-        {filteredRows.length === 0 ? (
+        {rows.length === 0 && queueLoading && firstPostStage === 'idle' ? (
+          <div
+            className="glass-panel rounded-2xl px-6 py-16 text-center text-sm text-muted"
+            role="status"
+            data-testid="queue-loading"
+          >
+            Loading your topics…
+          </div>
+        ) : onCreateFirstPost && (rows.length === 0 || firstPostStage !== 'idle') ? (
+          <FirstPostCta
+            onCreateFirstPost={onCreateFirstPost}
+            stage={firstPostStage}
+            willGenerate={Boolean(session.config.hasGenerationWorker)}
+          />
+        ) : filteredRows.length === 0 ? (
           <div className="glass-panel rounded-2xl border border-dashed border-violet-200/50 px-6 py-16 text-center">
             <div className="glass-inset mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full text-muted">
               <Bot className="h-6 w-6" strokeWidth={1.5} />
@@ -590,11 +616,7 @@ export function DashboardQueue({
             </div>
           )
         ) : (
-          <div
-            className="glass-inset custom-scrollbar scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm"
-            role="list"
-            aria-label="Topics list"
-          >
+          <div className="glass-inset custom-scrollbar scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm">
             {/* Column header */}
             <div className="flex items-center gap-x-2 border-b border-violet-200/60 bg-slate-50/70 px-3 py-2 sm:gap-x-3 sm:px-4">
               <div className="flex w-6 shrink-0 items-center">
@@ -612,11 +634,12 @@ export function DashboardQueue({
               <div className="hidden w-[8.5rem] shrink-0 pr-3 text-right sm:block" aria-hidden="true">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Date</span>
               </div>
-              <div className="w-[9rem] shrink-0 text-right" aria-hidden="true">
+              <div className="w-[9rem] shrink-0 text-right md:w-[13.5rem]" aria-hidden="true">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Actions</span>
               </div>
             </div>
 
+            <div role="list" aria-label="Topics list">
             {filteredRows.map((row, rowIndex) => {
               const normalizedStatus = getNormalizedRowStatus(row.status);
               const showDraftActions = shouldShowDraftedQueueActions(row);
@@ -683,6 +706,17 @@ export function DashboardQueue({
                 onOpenTopicReview(row);
               };
 
+              const startDraft = () => {
+                if (useGenWorker) {
+                  resetGenWorkerForm();
+                  setGenWorkerDialogRow(row);
+                } else {
+                  void triggerRowGithubAction(row, 'draft');
+                }
+              };
+              /** One always-visible secondary action next to the primary button (md+; phones use the overflow menu). */
+              const quickAction = canDraft ? 'draft' : normalizedStatus === 'approved' ? 'publish' : null;
+
               return (
                 <div
                   key={`${row.sourceSheet}-${row.rowIndex}-${row.topic}`}
@@ -734,7 +768,7 @@ export function DashboardQueue({
                         Untitled topic
                       </p>
                     )}
-                    <div className="custom-scrollbar -mb-0.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5" aria-label="Topic status">
+                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Topic status">
                       <Badge variant={getQueueStatusVariant(row.status)} size="sm" className="shrink-0">
                         {row.status || 'Pending'}
                       </Badge>
@@ -771,7 +805,7 @@ export function DashboardQueue({
                   </div>
 
                   {/* Actions: one always-visible primary button + overflow menu */}
-                  <div className="flex w-[9rem] shrink-0 items-center justify-end gap-1">
+                  <div className="flex w-[9rem] shrink-0 items-center justify-end gap-1 md:w-[13.5rem]">
                     <Button
                       type="button"
                       variant={showDraftActions ? 'primary' : 'secondary'}
@@ -786,6 +820,53 @@ export function DashboardQueue({
                       <FileEdit className="h-3.5 w-3.5 shrink-0" aria-hidden />
                       <span>{primaryLabel}</span>
                     </Button>
+
+                    {quickAction === 'draft' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={draftDisabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startDraft();
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        title={draftDisabledReason}
+                        aria-label={`${useGenWorker ? 'Draft with AI' : 'Generate draft'}: ${actionTopic}`}
+                        data-testid="row-quick-draft"
+                        className={cn(primaryRowActionClass, 'max-md:hidden')}
+                      >
+                        {draftButtonBusy ? (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                        ) : (
+                          <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        )}
+                        <span>{draftButtonBusy ? 'Drafting…' : 'AI Draft'}</span>
+                      </Button>
+                    ) : null}
+                    {quickAction === 'publish' ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={publishDisabled}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void publishRowToSelectedChannel(row);
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        title={publishDisabledReason}
+                        aria-label={`Publish now: ${actionTopic}`}
+                        data-testid="row-quick-publish"
+                        className={cn(primaryRowActionClass, 'max-md:hidden')}
+                      >
+                        {publishBusy ? (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                        ) : (
+                          <Send className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        )}
+                        <span>{publishBusy ? 'Publishing…' : 'Publish'}</span>
+                      </Button>
+                    ) : null}
 
                     <DropdownMenu>
                       <DropdownMenuTrigger
@@ -826,14 +907,7 @@ export function DashboardQueue({
                             disabled={draftDisabled}
                             title={draftDisabledReason}
                             aria-label={`${useGenWorker ? 'AI generate draft' : 'Generate draft'} for ${actionTopic}`}
-                            onClick={() => {
-                              if (useGenWorker) {
-                                resetGenWorkerForm();
-                                setGenWorkerDialogRow(row);
-                              } else {
-                                void triggerRowGithubAction(row, 'draft');
-                              }
-                            }}
+                            onClick={startDraft}
                           >
                             {useGenWorker ? <Bot aria-hidden /> : <PenLine aria-hidden />}
                             {draftButtonBusy ? 'Drafting…' : useGenWorker ? 'AI Draft…' : 'Generate draft'}
@@ -878,6 +952,7 @@ export function DashboardQueue({
                 </div>
               );
             })}
+            </div>
           </div>
         )}
       </div>

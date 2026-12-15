@@ -383,6 +383,37 @@ interface ApiEnvelope<T> {
 }
 
 /** Error thrown for non-2xx / `ok:false` worker responses. Carries HTTP status and worker error code. */
+const UNUSABLE_AI_RESPONSE_MESSAGE = 'The AI returned a response that could not be used. Try again.';
+
+/**
+ * Validates a variants-preview payload at the API boundary: variants that are not objects, or whose texts are not
+ * strings, are dropped (never rendered); a payload with no usable variant is reported as an unusable AI response.
+ */
+export function normalizeVariantsPreview(raw: unknown): VariantsPreviewResponse {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<VariantsPreviewResponse>;
+  const variants: VariantPreviewResult[] = (Array.isArray(r.variants) ? r.variants : [])
+    .filter(
+      (v): v is VariantPreviewResult =>
+        Boolean(v) && typeof v === 'object' && typeof v.replacementText === 'string' && typeof v.fullText === 'string',
+    )
+    .map((v, i) => ({
+      id: typeof v.id === 'string' && v.id ? v.id : `variant-${i + 1}`,
+      label: typeof v.label === 'string' && v.label ? v.label : `Option ${i + 1}`,
+      replacementText: v.replacementText,
+      fullText: v.fullText,
+    }));
+  if (variants.length === 0) {
+    throw new ApiError(UNUSABLE_AI_RESPONSE_MESSAGE, { code: 'LLM_BAD_OUTPUT' });
+  }
+  return {
+    scope: r.scope ?? 'whole-post',
+    model: typeof r.model === 'string' ? r.model : '',
+    llmProvider: r.llmProvider,
+    selection: r.selection ?? null,
+    variants,
+  };
+}
+
 export class ApiError extends Error {
   readonly status?: number;
   readonly code?: string;
@@ -658,11 +689,16 @@ export class BackendApi {
   }
 
   async generateQuickChange(idToken: string, request: GenerationRequest): Promise<QuickChangePreviewResult> {
-    return this.post<QuickChangePreviewResult>('generateQuickChange', idToken, { ...request });
+    const raw = await this.post<QuickChangePreviewResult>('generateQuickChange', idToken, { ...request });
+    if (!raw || typeof raw !== 'object' || typeof raw.replacementText !== 'string' || typeof raw.fullText !== 'string') {
+      throw new ApiError(UNUSABLE_AI_RESPONSE_MESSAGE, { code: 'LLM_BAD_OUTPUT' });
+    }
+    return raw;
   }
 
   async generateVariantsPreview(idToken: string, request: GenerationRequest): Promise<VariantsPreviewResponse> {
-    return this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request });
+    const raw = await this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request });
+    return normalizeVariantsPreview(raw);
   }
 
   async runContentReview(idToken: string, body: RunContentReviewRequest): Promise<ContentReviewReport> {

@@ -1,4 +1,5 @@
 import type { Env } from '../index';
+import { NotConfiguredError, ValidationError } from '../errors';
 import { insertNewsSnapshotAndPrune } from '../persistence/pipeline-db/news';
 import { buildServices } from '../services';
 import { collectEnabledRssUrls, normalizeNewsResearchStored } from './config';
@@ -36,16 +37,16 @@ function parsePayload(payload: Record<string, unknown>): NewsResearchSearchPaylo
   const windowEnd = String(payload.windowEnd || '').trim();
   const customQuery = String(payload.customQuery || '').trim();
   if (!topicId) {
-    throw new Error('topicId is required for news research.');
+    throw new ValidationError('topicId is required for news research.');
   }
   if (!topic || !date) {
-    throw new Error('Topic and date are required for news research.');
+    throw new ValidationError('Topic and date are required for news research.');
   }
   if (!windowStart || !windowEnd) {
-    throw new Error('News window start and end are required.');
+    throw new ValidationError('News window start and end are required.');
   }
   if (Number.isNaN(Date.parse(windowStart)) || Number.isNaN(Date.parse(windowEnd))) {
-    throw new Error('Invalid news window dates.');
+    throw new ValidationError('Invalid news window dates.');
   }
   return { topicId, topic, date, windowStart, windowEnd, customQuery: customQuery || undefined };
 }
@@ -70,7 +71,7 @@ export async function searchNewsResearch(
   const p = parsePayload(payload);
   const cfg = normalizeNewsResearchStored(stored);
   if (!cfg.enabled) {
-    throw new Error('News research is disabled in Settings → News.');
+    throw new NotConfiguredError('News research is disabled in Settings → News.', 'NEWS_DISABLED');
   }
 
   const query = [p.customQuery, p.topic].filter(Boolean).join(' ').trim() || 'news';
@@ -149,8 +150,9 @@ export async function searchNewsResearch(
   deduped.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
 
   if (deduped.length === 0 && providersUsed.size === 0) {
-    throw new Error(
+    throw new NotConfiguredError(
       'No news sources are available. Enable APIs (with Worker secrets) or add RSS feeds in Settings → News.',
+      'NEWS_NO_SOURCES',
     );
   }
 

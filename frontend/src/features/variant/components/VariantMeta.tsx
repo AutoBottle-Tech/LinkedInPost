@@ -27,11 +27,18 @@ const VERDICT_STYLE = {
   },
 } as const;
 
+/** Issues that actually carry a message (partial API shapes may send `issues` missing or with empty entries). */
+function reviewIssues(review: VariantReview): Array<{ message: string }> {
+  return (Array.isArray(review.issues) ? review.issues : []).filter(
+    (i): i is VariantReview['issues'][number] => Boolean(i) && typeof i.message === 'string' && i.message.trim() !== '',
+  );
+}
+
 /** pass / flag / block badge for one variant; issues are listed in the tooltip. Renders nothing without a review. */
 export function ReviewVerdictBadge({ review, className }: { review?: VariantReview; className?: string }) {
   if (!review || !(review.status in VERDICT_STYLE)) return null;
   const style = VERDICT_STYLE[review.status];
-  const issues = Array.isArray(review.issues) ? review.issues : [];
+  const issues = reviewIssues(review);
   const tooltip = issues.length > 0 ? issues.map((i) => `• ${i.message}`).join('\n') : 'No issues found.';
   return (
     <span
@@ -53,7 +60,7 @@ export function ReviewVerdictBadge({ review, className }: { review?: VariantRevi
 
 /** Thumbnails of image candidates that have a url; each opens full-size in a new tab. */
 export function ImageCandidateStrip({ images }: { images: StoredVariantMeta['images'] }) {
-  const usable = images.filter((i) => i.url?.trim());
+  const usable = (Array.isArray(images) ? images : []).filter((i) => typeof i?.url === 'string' && i.url.trim());
   if (usable.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-testid="image-candidates">
@@ -76,11 +83,12 @@ export function ImageCandidateStrip({ images }: { images: StoredVariantMeta['ima
 
 /** Review verdict + image candidates for the variant in one slot, shown under the carousel card. */
 export function VariantMetaRow({ meta }: { meta: StoredVariantMeta | null }) {
-  if (!meta || (!meta.review && meta.images.length === 0)) return null;
+  const images = Array.isArray(meta?.images) ? meta.images : [];
+  if (!meta || (!meta.review && images.length === 0)) return null;
   return (
     <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
       <ReviewVerdictBadge review={meta.review} />
-      <ImageCandidateStrip images={meta.images} />
+      <ImageCandidateStrip images={images} />
     </div>
   );
 }
@@ -104,8 +112,8 @@ export function GenerationNotices({
   const { onGenerateImages, imageGenTopicId, onRunContentReview, generationWorkerAvailable } = useGenerationActions();
   const [reviewBusy, setReviewBusy] = useState(false);
 
-  const warnings = meta?.warnings ?? [];
-  const hasImages = Boolean(meta?.variants.some((v) => v.images.length > 0));
+  const warnings = Array.isArray(meta?.warnings) ? meta.warnings : [];
+  const hasImages = Boolean(meta?.variants?.some((v) => Array.isArray(v?.images) && v.images.length > 0));
   const imagesBusy = imageGenTopicId != null && imageGenTopicId === row.topicId;
   const canGenerateImages = Boolean(onGenerateImages) && generationWorkerAvailable !== false;
   const canReview = FEATURE_CONTENT_REVIEW && Boolean(onRunContentReview) && firstVariantText.trim().length > 0;
@@ -131,9 +139,9 @@ export function GenerationNotices({
         </div>
       ) : null}
 
-      {warnings.map((w) => (
+      {warnings.map((w, i) => (
         <div
-          key={w}
+          key={`${i}-${w}`}
           role="status"
           className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800"
         >
@@ -190,7 +198,7 @@ export function GenerationNotices({
 export function ReviewVerdictDot({ review }: { review?: VariantReview }) {
   if (!review || !(review.status in VERDICT_STYLE)) return null;
   const style = VERDICT_STYLE[review.status];
-  const issues = Array.isArray(review.issues) ? review.issues : [];
+  const issues = reviewIssues(review);
   return (
     <span
       title={`${style.label}${issues.length ? `\n${issues.map((i) => `• ${i.message}`).join('\n')}` : ''}`}

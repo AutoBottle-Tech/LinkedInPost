@@ -7,6 +7,11 @@ function inWindow(iso: string, startMs: number, endMs: number): boolean {
   return t >= startMs && t <= endMs;
 }
 
+/** Trimmed env override (no trailing slash) or the real provider host; lets local fakes stand in for the news APIs. */
+function baseUrl(override: string | undefined, fallback: string): string {
+  return String(override || '').trim().replace(/\/+$/, '') || fallback;
+}
+
 export async function fetchNewsApiEverything(
   env: Env,
   query: string,
@@ -26,7 +31,7 @@ export async function fetchNewsApiEverything(
     to,
     pageSize: '20',
   });
-  const res = await fetch(`https://newsapi.org/v2/everything?${params}`, {
+  const res = await fetch(`${baseUrl(env.NEWSAPI_BASE_URL, 'https://newsapi.org')}/v2/everything?${params}`, {
     headers: { 'User-Agent': 'LinkedInPostBot/1.0' },
     signal: AbortSignal.timeout(15000),
   });
@@ -78,7 +83,7 @@ export async function fetchGNewsSearch(
     to,
     in: 'title,description,content',
   });
-  const res = await fetch(`https://gnews.io/api/v4/search?${params}`, {
+  const res = await fetch(`${baseUrl(env.GNEWS_BASE_URL, 'https://gnews.io')}/api/v4/search?${params}`, {
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
@@ -127,7 +132,7 @@ export async function fetchNewsDataIo(
     from_date: from,
     to_date: to,
   });
-  const res = await fetch(`https://newsdata.io/api/1/news?${params}`, {
+  const res = await fetch(`${baseUrl(env.NEWSDATA_BASE_URL, 'https://newsdata.io')}/api/1/news?${params}`, {
     signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) {
@@ -178,7 +183,7 @@ export async function fetchSerpApiGoogleNews(env: Env, query: string): Promise<R
     gl: 'us',
     num: '15',
   });
-  const res = await fetch(`https://serpapi.com/search.json?${params}`, {
+  const res = await fetch(`${baseUrl(env.SERPAPI_BASE_URL, 'https://serpapi.com')}/search.json?${params}`, {
     signal: AbortSignal.timeout(20000),
   });
   if (!res.ok) {

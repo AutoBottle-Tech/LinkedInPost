@@ -11,18 +11,29 @@ class SchedulerDecision:
     should_publish_now: bool
     should_schedule_with_worker: bool
     scheduled_time: dt.datetime | None
+    # Set when a minute-level slot could NOT be handed to the Worker (so it goes out on the next hourly run instead).
+    note: str | None = None
 
 
 POST_TIME_FORMAT = '%Y-%m-%d %H:%M'
+POST_DATE_FORMAT = '%Y-%m-%d'
 
 
 def parse_post_time(value: str) -> dt.datetime | None:
-    """Parse a ``YYYY-MM-DD HH:MM`` Post Time cell. Empty -> None; malformed -> ValueError."""
+    """Parse a Post Time cell. Empty -> None; malformed -> ValueError.
+
+    Accepted shapes match the Worker's ``validatePostTime``: ``YYYY-MM-DD HH:MM`` and the date-only
+    ``YYYY-MM-DD`` that the dashboard calendar writes when no time of day is chosen. A date-only value
+    means "any time on that day" and is treated as 00:00, i.e. due from the first run on that date.
+    """
     trimmed = (value or '').strip()
     if not trimmed:
         return None
 
-    return dt.datetime.strptime(trimmed, POST_TIME_FORMAT)
+    try:
+        return dt.datetime.strptime(trimmed, POST_TIME_FORMAT)
+    except ValueError:
+        return dt.datetime.strptime(trimmed, POST_DATE_FORMAT)
 
 
 def decide_publish_timing(now: dt.datetime, post_time_str: str) -> SchedulerDecision:
@@ -38,6 +49,12 @@ def decide_publish_timing(now: dt.datetime, post_time_str: str) -> SchedulerDeci
       lands on/after that hour publishes it (no minute-level worker task is needed).
     * Off-hour slot (minute != 0) due within the next hour -> hand off to the Cloudflare
       minute-level scheduler. Anything further out is left alone until a later run.
+
+    The Worker interprets the scheduled time it is given as UTC wall time. When ``now`` is in a timezone
+    whose offset at the slot is not zero, handing the wall-clock string over would fire the alarm at the
+    wrong instant (hours early when the zone is behind UTC, i.e. the post goes out before its time). In
+    that case no hand-off is requested and the slot is simply picked up by the first hourly run on/after
+    it, which is late by at most an hour but never early.
     """
     scheduled_time = parse_post_time(post_time_str)
     if scheduled_time is None:
@@ -65,11 +82,27 @@ def decide_publish_timing(now: dt.datetime, post_time_str: str) -> SchedulerDeci
         )
 
     within_next_hour = scheduled_time <= (now_wall + dt.timedelta(hours=1))
+    worker_understands_wall_time = wall_time_is_utc(now.tzinfo, scheduled_time)
+    note = None
+    if within_next_hour and not worker_understands_wall_time:
+        note = (
+            'the Worker minute scheduler only understands UTC and PUBLISH_TIMEZONE is not UTC at this time, '
+            'so this slot is published by the first hourly run on/after it (up to 1h late, never early)'
+        )
     return SchedulerDecision(
         should_publish_now=False,
-        should_schedule_with_worker=within_next_hour,
+        should_schedule_with_worker=within_next_hour and worker_understands_wall_time,
         scheduled_time=scheduled_time,
+        note=note,
     )
+
+
+def wall_time_is_utc(tzinfo: dt.tzinfo | None, wall_time: dt.datetime) -> bool:
+    """True when ``wall_time`` in ``tzinfo`` denotes the same clock reading in UTC (naive/None counts as UTC)."""
+    if tzinfo is None:
+        return True
+    offset = wall_time.replace(tzinfo=tzinfo).utcoffset()
+    return offset is None or offset == dt.timedelta(0)
 
 
 def schedule_linkedin_publish_with_worker(

@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Routes, Route, Navigate } from 'react-router-dom'
 import { LogOut, Share2, Sparkles, TableProperties } from 'lucide-react'
 import { googleLogout } from '@react-oauth/google'
 import { GoogleLoginButton } from './components/GoogleLoginButton'
 import { Button } from '@/components/ui/button'
-const Dashboard = lazy(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
+import { lazyWithReload } from '@/lib/lazyWithReload'
+const Dashboard = lazyWithReload(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
@@ -333,13 +334,15 @@ function App() {
       .catch((error) => {
         const message = error instanceof Error ? error.message : 'Failed to start the session.'
         console.error('Failed to bootstrap backend session:', error)
-        setErrorMessage(message)
-
         if (isUnauthorizedError(error)) {
+          // A rejected/expired Google token is not a server fault: say so in plain words and go back to sign-in.
+          setErrorMessage('Your Google session expired. Sign in again to continue.')
           safeGoogleLogout()
           localStorage.removeItem(STORED_ID_TOKEN_KEY)
           setIdToken(null)
           setSession(null)
+        } else {
+          setErrorMessage(message)
         }
       })
       .finally(() => {
@@ -446,19 +449,22 @@ function App() {
 
   const handleCompleteOnboarding = useCallback(async (spreadsheetId?: string, driveAccessToken?: string) => {
     if (!idToken) return
+    let sheetConnected = false
     try {
       if (spreadsheetId && driveAccessToken) {
         await api.connectSpreadsheet(idToken, spreadsheetId, driveAccessToken)
+        sheetConnected = true
       }
-      await api.completeOnboarding(idToken)
-      setShowOnboarding(false)
-      window.location.assign(WORKSPACE_PATHS.connections)
     } catch (err) {
-      console.error('Complete onboarding failed:', err)
-      await api.completeOnboarding(idToken).catch(() => {})
-      setShowOnboarding(false)
-      window.location.assign(WORKSPACE_PATHS.connections)
+      console.error('Connecting the spreadsheet during onboarding failed:', err)
+      toastError('Could not connect your sheet', 'You can connect it later from the Connections page.')
     }
+    // Never trap the user in the wizard: mark it done even when the optional sheet step failed.
+    await api.completeOnboarding(idToken).catch((err) => console.error('Complete onboarding failed:', err))
+    setShowOnboarding(false)
+    // A new user lands on the Topics page, where "Create your first post" is the one obvious next step. Only a
+    // newly connected sheet needs a fresh session (config.spreadsheetId), so reload for that case alone.
+    if (sheetConnected) window.location.assign(WORKSPACE_PATHS.topics)
   }, [idToken, api])
 
   const showMarketingHeader = !idToken || !session

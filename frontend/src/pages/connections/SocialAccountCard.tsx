@@ -83,7 +83,7 @@ export function SocialAccountCard({
   const displayName = integration?.displayName || configuredLabel || '';
 
   let statusLabel = 'Not connected';
-  let statusClass = 'bg-slate-100 text-slate-500';
+  let statusClass = 'bg-slate-100 text-slate-600';
   if (isConnected && needsReauth) {
     statusLabel = 'Needs reauth';
     statusClass = 'bg-amber-100 text-amber-700';

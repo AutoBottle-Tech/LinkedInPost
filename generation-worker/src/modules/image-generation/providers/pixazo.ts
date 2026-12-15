@@ -9,6 +9,8 @@ export interface PixazoRequest {
   num_steps?: number;
   guidance_scale?: number;
   seed?: number;
+  /** Override for https://gateway.pixazo.ai (local fake upstream). */
+  baseUrl?: string;
 }
 
 export interface PixazoResult {
@@ -16,13 +18,13 @@ export interface PixazoResult {
 }
 
 export async function generateWithPixazo(apiKey: string, req: PixazoRequest): Promise<PixazoResult> {
-  const response = await fetch('https://gateway.pixazo.ai/getImage/v1/getSDXLImage', {
+  const response = await fetch(`${(req.baseUrl || '').trim().replace(/\/+$/, '') || 'https://gateway.pixazo.ai'}/getImage/v1/getSDXLImage`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'Ocp-Apim-Subscription-Key': apiKey,
     },
-    body: JSON.stringify(req),
+    body: JSON.stringify({ ...req, baseUrl: undefined }),
   });
 
   if (!response.ok) {

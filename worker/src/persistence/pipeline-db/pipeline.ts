@@ -18,9 +18,17 @@ export function getRandomizedTestGroup(rowId: string): string {
   return (Math.abs(hash) % 2) === 0 ? 'A' : 'B';
 }
 
-/** Atomic upsert — INSERT OR REPLACE leverages PRIMARY KEY (user_id, topic_id) to replace in one statement. */
+/**
+ * Atomic upsert on PRIMARY KEY (user_id, topic_id).
+ *
+ * Deliberately NOT `INSERT OR REPLACE`: REPLACE deletes and re-inserts the row, so a client holding a stale copy
+ * of the row (it was loaded before generation / content review ran) silently wiped server-owned columns on its
+ * next save (pattern + generation-run metadata, the content-review verdict) and reset `created_at`.
+ * Here those server-owned columns keep their stored value whenever the incoming row has none; everything the
+ * user edits is overwritten as before. `publish_error` is cleared on every save, as it was with REPLACE.
+ */
 const INSERT_PIPELINE_ROW_SQL = `
-INSERT OR REPLACE INTO pipeline_state (
+INSERT INTO pipeline_state (
   user_id, spreadsheet_id, topic_id, topic_key, topic, date, status,
   variant1, variant2, variant3, variant4,
   image_link1, image_link2, image_link3, image_link4,
@@ -41,6 +49,42 @@ INSERT OR REPLACE INTO pipeline_state (
   ?29, ?30, ?31,
   ?32, ?33, ?34, ?35
 )
+ON CONFLICT (user_id, topic_id) DO UPDATE SET
+  spreadsheet_id = excluded.spreadsheet_id,
+  topic_key = excluded.topic_key,
+  topic = excluded.topic,
+  date = excluded.date,
+  status = excluded.status,
+  variant1 = excluded.variant1,
+  variant2 = excluded.variant2,
+  variant3 = excluded.variant3,
+  variant4 = excluded.variant4,
+  image_link1 = excluded.image_link1,
+  image_link2 = excluded.image_link2,
+  image_link3 = excluded.image_link3,
+  image_link4 = excluded.image_link4,
+  selected_text = excluded.selected_text,
+  selected_image_id = excluded.selected_image_id,
+  selected_image_urls_json = excluded.selected_image_urls_json,
+  post_time = excluded.post_time,
+  email_to = excluded.email_to,
+  email_cc = excluded.email_cc,
+  email_bcc = excluded.email_bcc,
+  email_subject = excluded.email_subject,
+  topic_generation_rules = excluded.topic_generation_rules,
+  generation_template_id = excluded.generation_template_id,
+  published_at = excluded.published_at,
+  topic_delivery_channel = excluded.topic_delivery_channel,
+  topic_generation_model = excluded.topic_generation_model,
+  content_review_fingerprint = CASE WHEN excluded.content_review_fingerprint <> '' THEN excluded.content_review_fingerprint ELSE pipeline_state.content_review_fingerprint END,
+  content_review_at = COALESCE(excluded.content_review_at, pipeline_state.content_review_at),
+  content_review_json = CASE WHEN excluded.content_review_json <> '' THEN excluded.content_review_json ELSE pipeline_state.content_review_json END,
+  generation_run_id = CASE WHEN excluded.generation_run_id <> '' THEN excluded.generation_run_id ELSE pipeline_state.generation_run_id END,
+  pattern_id = CASE WHEN excluded.pattern_id <> '' THEN excluded.pattern_id ELSE pipeline_state.pattern_id END,
+  pattern_name = CASE WHEN excluded.pattern_name <> '' THEN excluded.pattern_name ELSE pipeline_state.pattern_name END,
+  pattern_rationale = CASE WHEN excluded.pattern_rationale <> '' THEN excluded.pattern_rationale ELSE pipeline_state.pattern_rationale END,
+  publish_error = '',
+  updated_at = datetime('now')
 `;
 
 const UPDATE_EMAIL_FIELDS_SQL = `

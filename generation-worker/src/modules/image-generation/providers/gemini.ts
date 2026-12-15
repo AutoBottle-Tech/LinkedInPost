@@ -5,6 +5,8 @@
 export interface GeminiImageRequest {
   prompt: string;
   model?: string;
+  /** Override for https://generativelanguage.googleapis.com/v1beta (local fake upstream). */
+  baseUrl?: string;
 }
 
 interface GeminiImageResponse {
@@ -20,7 +22,7 @@ interface GeminiImageResponse {
 
 export async function generateWithGemini(apiKey: string, req: GeminiImageRequest): Promise<string> {
   const model = req.model || 'gemini-2.0-flash-preview-image-generation';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const url = `${(req.baseUrl || '').trim().replace(/\/+$/, '') || 'https://generativelanguage.googleapis.com/v1beta'}/models/${model}:generateContent?key=${apiKey}`;
 
   const response = await fetch(url, {
     method: 'POST',

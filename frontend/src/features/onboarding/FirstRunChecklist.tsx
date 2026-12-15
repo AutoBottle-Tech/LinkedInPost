@@ -1,7 +1,6 @@
-import { useState, type FormEvent } from 'react';
-import { CheckCircle2, Circle, Link2, Plus, Sparkles, X } from 'lucide-react';
+import { useState } from 'react';
+import { CheckCircle2, Circle, Link2, Sparkles, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
 
 const DISMISS_KEY = 'lip.firstRunChecklist.dismissed';
@@ -25,10 +24,6 @@ export interface FirstRunChecklistProps {
   /** When false, topics are stored only in the workspace database (no Google Sheet sync). */
   sheetConnected: boolean;
   loading: boolean;
-  newTopic: string;
-  setNewTopic: (value: string) => void;
-  onAddTopic: (e: FormEvent) => void | Promise<void>;
-  addingTopic: boolean;
   onConnectLinkedIn: () => void;
   onPickModel: () => void;
 }
@@ -52,10 +47,6 @@ export function FirstRunChecklist({
   canOpenSettings,
   sheetConnected,
   loading,
-  newTopic,
-  setNewTopic,
-  onAddTopic,
-  addingTopic,
   onConnectLinkedIn,
   onPickModel,
 }: FirstRunChecklistProps) {
@@ -82,7 +73,7 @@ export function FirstRunChecklist({
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 id="first-run-heading" className="font-heading text-base font-semibold text-ink">
-            {hasTopics ? 'Finish setting up' : 'Create your first post'}
+            {hasTopics ? 'Finish setting up' : 'Get started'}
           </h2>
           <p className="mt-0.5 text-xs text-muted">{done} of 3 done · it takes about two minutes</p>
         </div>
@@ -104,25 +95,9 @@ export function FirstRunChecklist({
               Add your first topic
             </p>
             {!hasTopics ? (
-              <form onSubmit={onAddTopic} className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <Input
-                  value={newTopic}
-                  onChange={(e) => setNewTopic(e.target.value)}
-                  placeholder="e.g. Why small teams ship faster"
-                  aria-label="Topic"
-                  disabled={addingTopic}
-                  className="h-9 flex-1 text-sm"
-                />
-                <Button
-                  type="submit"
-                  size="md"
-                  disabled={addingTopic || !newTopic.trim()}
-                  className="gap-1.5 rounded-xl"
-                >
-                  <Plus className="h-4 w-4" aria-hidden />
-                  {addingTopic ? 'Adding…' : 'Add topic'}
-                </Button>
-              </form>
+              <p className="text-xs text-muted">
+                Type a topic in the box below and press “Create your first post”. We write a draft and open the editor.
+              </p>
             ) : null}
           </div>
         </li>

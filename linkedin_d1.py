@@ -35,6 +35,16 @@ MAX_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 1.0
 
 
+def backoff_delay(attempt: int) -> float:
+    """Exponential backoff before retry number ``attempt`` (1-based). WORKER_RETRY_BACKOFF_SECONDS overrides the base (tests use 0)."""
+    raw = os.environ.get('WORKER_RETRY_BACKOFF_SECONDS', '').strip()
+    try:
+        base = float(raw) if raw else BACKOFF_BASE_SECONDS
+    except ValueError:
+        base = BACKOFF_BASE_SECONDS
+    return max(0.0, base) * (2 ** (attempt - 1))
+
+
 def worker_internal_post(path: str, json_body: dict | None = None, timeout: int = 120) -> dict[str, Any]:
     """POST to a Worker /internal route with the scheduler secret.
 
@@ -69,7 +79,7 @@ def worker_internal_post(path: str, json_body: dict | None = None, timeout: int 
         if response is not None and response.status_code not in RETRYABLE_STATUS:
             break
         if attempt < MAX_ATTEMPTS:
-            delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+            delay = backoff_delay(attempt)
             reason = last_error if last_error is not None else f'HTTP {response.status_code}'  # type: ignore[union-attr]
             print(f'Worker call {path} failed ({reason}); retrying in {delay:.0f}s (attempt {attempt}/{MAX_ATTEMPTS}).')
             time.sleep(delay)
@@ -80,12 +90,18 @@ def worker_internal_post(path: str, json_body: dict | None = None, timeout: int 
     try:
         data = response.json()
     except ValueError as exc:
-        raise RuntimeError(f'Worker returned non-JSON ({response.status_code}): {response.text[:500]}') from exc
+        raise RuntimeError(
+            f'Worker returned non-JSON ({response.status_code}): {response.text[:500]}. '
+            'Check that VITE_WORKER_URL points at the deployed Worker (https://<name>.workers.dev), not a proxy or login page.'
+        ) from exc
     if not isinstance(data, dict):
         raise RuntimeError(f'Worker returned an unexpected JSON payload ({response.status_code}): {response.text[:500]}')
     if not response.ok or not data.get('ok'):
         msg = data.get('error') or response.text[:500]
-        raise RuntimeError(f'Worker request failed ({response.status_code}): {msg}')
+        hint = ''
+        if response.status_code == 401:
+            hint = ' Check that WORKER_SCHEDULER_SECRET matches the secret configured on the Worker.'
+        raise RuntimeError(f'Worker request failed ({response.status_code}): {msg}{hint}')
     return data
 
 

@@ -1,3 +1,4 @@
+import { ValidationError } from '../errors';
 import type { GenerationScope, TextSelectionRange } from './types';
 
 export function extractJsonCandidate(text: string): string {
@@ -62,6 +63,33 @@ export function normalizePlainTextValue(value: unknown): string {
   return '';
 }
 
+/** Text that is (broken) JSON or a code fence rather than prose: a malformed model reply, never a post. */
+const LOOKS_LIKE_JSON_RE = /^\s*(```|[{[])|\{\s*"[\w-]+"\s*:/;
+
+/**
+ * Pull the single replacement text out of a parsed Quick Change reply (`{"result":"..."}`).
+ * Unlike {@link normalizePlainTextValue} this never joins arbitrary object values (so a wrong-shaped reply such as
+ * `{"unexpected":true,"items":[1,2]}` is rejected instead of becoming the post) and never accepts text that is
+ * still (truncated / malformed) JSON. Returns '' when there is nothing usable, so the caller can re-ask.
+ */
+export function extractReplacementText(parsed: unknown): string {
+  if (typeof parsed === 'string') {
+    const text = parsed.trim();
+    return LOOKS_LIKE_JSON_RE.test(text) ? '' : text;
+  }
+  if (Array.isArray(parsed)) {
+    return parsed.length === 1 ? extractReplacementText(parsed[0]) : '';
+  }
+  if (parsed && typeof parsed === 'object') {
+    const record = parsed as Record<string, unknown>;
+    for (const key of ['result', 'text', 'post', 'content', 'caption', 'value', 'replacement', 'replacementText']) {
+      const candidate = record[key];
+      if (typeof candidate === 'string' && candidate.trim()) return extractReplacementText(candidate);
+    }
+  }
+  return '';
+}
+
 export function normalizeVariantList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.map((entry) => normalizePlainTextValue(entry)).filter(Boolean).slice(0, 4);
@@ -100,7 +128,7 @@ export function normalizeVariantList(value: unknown): string[] {
 
 export function coerceVariantList(value: unknown): string[] {
   if (!Array.isArray(value)) {
-    throw new Error('Missing preview variants payload.');
+    throw new ValidationError('Missing preview variants payload.');
   }
 
   const slots = value.map((entry) => normalizePlainTextValue(entry).trim()).slice(0, 4);
@@ -110,7 +138,7 @@ export function coerceVariantList(value: unknown): string[] {
 
   const nonEmpty = slots.filter(Boolean);
   if (nonEmpty.length === 0) {
-    throw new Error('At least one non-empty variant is required before saving.');
+    throw new ValidationError('At least one non-empty variant is required before saving.');
   }
   const last = nonEmpty[nonEmpty.length - 1]!;
   while (nonEmpty.length < 4) {

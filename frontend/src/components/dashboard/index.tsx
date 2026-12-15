@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { Suspense, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { type AppSession, type BackendApi, type SocialIntegration, type TelegramChatVerificationResult } from '../../services/backendApi';
 import { type SheetRow } from '../../services/sheets';
@@ -9,10 +9,7 @@ import { type QueueFilter, type DeliverySummary } from './types';
 import { useDashboardSettings } from './hooks/useDashboardSettings';
 import { useDashboardChannels } from './hooks/useDashboardChannels';
 import { useDashboardQueue } from './hooks/useDashboardQueue';
-import {
-  DashboardSettingsDrawer,
-  type DashboardSettingsDrawerHandle,
-} from './components/DashboardSettingsDrawer';
+import type { DashboardSettingsDrawerHandle } from './components/DashboardSettingsDrawer';
 import { SettingsConnectionsCard } from './components/SettingsConnectionsCard';
 import { DashboardQueue } from './tabs/DashboardQueue';
 import { DashboardDelivery } from './tabs/DashboardDelivery';
@@ -21,11 +18,6 @@ import { getChannelOption } from '../../integrations/channels';
 import { useRegisterWorkspaceChrome } from '../workspace/WorkspaceChromeContext';
 import { normalizeTelegramChatId, parseTelegramRecipientsInput } from '../../integrations/telegram';
 import { normalizePhoneNumber } from '../../integrations/whatsapp';
-import { TopicVariantsPage } from '../../features/topic-navigation/screens/TopicVariantsPage';
-import { TopicEditorPage } from '../../features/topic-navigation/screens/TopicEditorPage';
-import { GlobalRulesPage } from '../../pages/GlobalRulesPage';
-import { UsagePage } from '../../pages/UsagePage';
-import { ConnectionsPage } from '../../pages/connections/ConnectionsPage';
 import { effectiveChannel, effectiveLlmRef } from '@/lib/topicEffectivePrefs';
 import { findRowByTopicRouteId, normalizeTopicRouteParam } from '../../features/topic-navigation/utils/topicRoute';
 import {
@@ -40,12 +32,31 @@ import {
   FEATURE_MULTI_PROVIDER_LLM,
   FEATURE_NEWS_RESEARCH,
 } from '../../generated/features';
-import { CampaignPage } from '../../features/campaign';
 import { PageErrorBoundary } from '../PageErrorBoundary';
+import { PageLoading } from '../PageLoading';
 import { FirstRunChecklist } from '../../features/onboarding/FirstRunChecklist';
 import { GenerationActionsContext, type GenerationActions } from '../../features/generation/GenerationActionsContext';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../lib/topicDisplay';
 import type { TopicRescheduleCommitPayload } from '@/features/content-schedule-calendar';
+
+import { lazyWithReload } from '@/lib/lazyWithReload';
+
+// Route-level code splitting: each heavy page loads on first visit instead of inflating the workspace chunk.
+const DashboardSettingsDrawer = lazyWithReload(() =>
+  import('./components/DashboardSettingsDrawer').then((m) => ({ default: m.DashboardSettingsDrawer })),
+);
+const TopicVariantsPage = lazyWithReload(() =>
+  import('../../features/topic-navigation/screens/TopicVariantsPage').then((m) => ({ default: m.TopicVariantsPage })),
+);
+const TopicEditorPage = lazyWithReload(() =>
+  import('../../features/topic-navigation/screens/TopicEditorPage').then((m) => ({ default: m.TopicEditorPage })),
+);
+const GlobalRulesPage = lazyWithReload(() => import('../../pages/GlobalRulesPage').then((m) => ({ default: m.GlobalRulesPage })));
+const UsagePage = lazyWithReload(() => import('../../pages/UsagePage').then((m) => ({ default: m.UsagePage })));
+const ConnectionsPage = lazyWithReload(() =>
+  import('../../pages/connections/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
+);
+const CampaignPage = lazyWithReload(() => import('../../features/campaign').then((m) => ({ default: m.CampaignPage })));
 
 function previewAuthorDisplayName(email: string): string {
   const local = email.split('@')[0]?.trim() ?? '';
@@ -233,6 +244,14 @@ export function Dashboard({
     onReauthRequired: () => navigate(WORKSPACE_PATHS.connections),
   });
 
+  // Destructure the stable callbacks so hook dependency arrays can list them without depending on the whole (per-render) queueHook object.
+  const {
+    loadData: queueLoadData,
+    handleSaveTopicDeliveryPreferences: queueSaveTopicDeliveryPreferences,
+    applyOptimisticPostSchedule: queueApplyOptimisticPostSchedule,
+    rows: queueRows,
+  } = queueHook;
+
   const queueCounts = queueHook.rows.reduce<Record<QueueFilter, number>>((acc, row) => {
     const status = getNormalizedRowStatus(row.status) as Exclude<QueueFilter, 'all'>;
     acc.all += 1;
@@ -298,8 +317,8 @@ export function Dashboard({
   const refreshQueue = useCallback(() => {
     setHighlightRefreshQueue(false);
     clearRefreshGlowTimers();
-    void queueHook.loadData();
-  }, [queueHook.loadData, clearRefreshGlowTimers]);
+    void queueLoadData();
+  }, [queueLoadData, clearRefreshGlowTimers]);
 
   const publishingHealth = useMemo(
     () => ({
@@ -462,20 +481,20 @@ export function Dashboard({
         // continue with remaining rows
       }
     }
-    void queueHook.loadData(true);
-  }, [api, idToken, queueHook.loadData]);
+    void queueLoadData(true);
+  }, [api, idToken, queueLoadData]);
 
   const handleBulkSetChannel = useCallback(async (rows: SheetRow[], channel: string) => {
     for (const row of rows) {
-      await queueHook.handleSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel });
+      await queueSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel });
     }
-  }, [queueHook.handleSaveTopicDeliveryPreferences]);
+  }, [queueSaveTopicDeliveryPreferences]);
 
   const handleBulkSetModel = useCallback(async (rows: SheetRow[], model: string) => {
     for (const row of rows) {
-      await queueHook.handleSaveTopicDeliveryPreferences(row, { topicGenerationModel: model });
+      await queueSaveTopicDeliveryPreferences(row, { topicGenerationModel: model });
     }
-  }, [queueHook.handleSaveTopicDeliveryPreferences]);
+  }, [queueSaveTopicDeliveryPreferences]);
 
   const handleBulkSetSchedule = useCallback(async (rows: SheetRow[], date: string, time: string) => {
     const postTime = time ? `${date} ${time}` : date;
@@ -486,8 +505,8 @@ export function Dashboard({
         // continue
       }
     }
-    void queueHook.loadData(true);
-  }, [api, idToken, queueHook.loadData]);
+    void queueLoadData(true);
+  }, [api, idToken, queueLoadData]);
 
   const handleUpdatePostSchedule = useCallback(async (row: SheetRow, postTime: string) => {
     try {
@@ -495,8 +514,8 @@ export function Dashboard({
     } catch {
       // ignore; queue refresh still runs so UI can reconcile
     }
-    void queueHook.loadData(true);
-  }, [api, idToken, queueHook.loadData]);
+    void queueLoadData(true);
+  }, [api, idToken, queueLoadData]);
 
   const handleCalendarRescheduleCommit = useCallback(
     async ({ topicIds, date, time }: TopicRescheduleCommitPayload) => {
@@ -504,14 +523,14 @@ export function Dashboard({
       const d = date.trim();
       const timeNorm = time.trim();
       const nonPublishedIds = topicIds.filter((id) => {
-        const row = queueHook.rows.find((r) => String(r.topicId).trim() === String(id).trim());
+        const row = queueRows.find((r) => String(r.topicId).trim() === String(id).trim());
         return row && getNormalizedRowStatus(row.status) !== 'published';
       });
       if (nonPublishedIds.length) {
-        queueHook.applyOptimisticPostSchedule(nonPublishedIds, d, timeNorm);
+        queueApplyOptimisticPostSchedule(nonPublishedIds, d, timeNorm);
       }
       for (const id of topicIds) {
-        const row = queueHook.rows.find((r) => String(r.topicId).trim() === String(id).trim());
+        const row = queueRows.find((r) => String(r.topicId).trim() === String(id).trim());
         if (!row) continue;
         try {
           if (getNormalizedRowStatus(row.status) === 'published') {
@@ -534,9 +553,9 @@ export function Dashboard({
           // continue with remaining topics
         }
       }
-      void queueHook.loadData(true);
+      void queueLoadData(true);
     },
-    [api, idToken, queueHook.rows, queueHook.loadData, queueHook.applyOptimisticPostSchedule],
+    [api, idToken, queueRows, queueLoadData, queueApplyOptimisticPostSchedule],
   );
 
   const queueContent = (
@@ -546,6 +565,12 @@ export function Dashboard({
       queueCounts={queueCounts}
       filteredRows={filteredRows}
       rows={queueHook.rows}
+      queueLoading={queueHook.loading && !queueHook.hasLoaded}
+      firstPostStage={queueHook.firstPostStage}
+      onCreateFirstPost={async (topic) => {
+        const row = await queueHook.createFirstPost(topic);
+        if (row) navigate(topicEditorPathForRow(row));
+      }}
       getQueueStatusVariant={queueStatusToBadgeVariant}
       triggerRowGithubAction={queueHook.triggerRowGithubAction}
       onGenerationWorkerDraft={async (row, request) => {
@@ -714,22 +739,32 @@ export function Dashboard({
   const modelChosenForChecklist =
     !session.isAdmin || Object.keys(session.config.llmSettings ?? {}).length > 0;
 
-  const topicsHome = (
-    <>
-      <FirstRunChecklist
+  // `hasLoaded` keeps the layout stable across refreshes; a running first-post chain keeps the CTA (and its progress) on screen.
+  const emptyWorkspace =
+    (queueHook.hasLoaded && queueHook.rows.length === 0) || queueHook.firstPostStage !== 'idle';
+  const firstRunChecklist = (
+    <FirstRunChecklist
         hasTopics={queueHook.rows.length > 0}
         linkedinConnected={linkedinConnectedForChecklist}
         modelChosen={modelChosenForChecklist}
         canOpenSettings={session.isAdmin}
         sheetConnected={Boolean(session.config.spreadsheetId)}
-        loading={queueHook.loading && queueHook.rows.length === 0}
-        newTopic={queueHook.newTopic}
-        setNewTopic={queueHook.setNewTopic}
-        onAddTopic={queueHook.handleAddTopic}
-        addingTopic={queueHook.addingTopic}
+        loading={queueHook.loading && !queueHook.hasLoaded}
         onConnectLinkedIn={() => navigate(WORKSPACE_PATHS.connections)}
         onPickModel={() => navigate(`${WORKSPACE_PATHS.settings}#settings-llm`)}
       />
+  );
+
+  // Brand-new workspace: the "Create your first post" CTA leads, the setup checklist follows, and the (empty)
+  // preview rail is skipped. Otherwise the checklist stays on top and the queue + rail fill the page.
+  const topicsHome = emptyWorkspace ? (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+      {queueContent}
+      {firstRunChecklist}
+    </div>
+  ) : (
+    <>
+      {firstRunChecklist}
       <TopicsHomePanels queue={queueContent} rail={topicsRail} />
     </>
   );
@@ -742,8 +777,8 @@ export function Dashboard({
   };
 
   const settingsHome = (
-    <div className="mx-auto grid max-w-6xl gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:items-start">
-      <div className="glass-panel rounded-2xl p-5 shadow-card sm:p-6">{settingsContent}</div>
+    <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:items-start">
+      <div className="glass-panel min-w-0 rounded-2xl p-5 shadow-card sm:p-6">{settingsContent}</div>
       <div className="flex min-w-0 flex-col gap-5 lg:sticky lg:top-4 lg:self-start">
         <div className="glass-panel rounded-2xl border border-white/55 p-3 shadow-lift ring-1 ring-white/55">
           <h2 className="text-[10px] font-semibold uppercase tracking-wider text-ink/70">Channel delivery</h2>
@@ -769,6 +804,7 @@ export function Dashboard({
     >
       <GenerationActionsContext.Provider value={generationActions}>
       <PageErrorBoundary resetKey={location.pathname}>
+      <Suspense fallback={<PageLoading label="Loading…" />}>
       <Routes>
         <Route
           path={WORKSPACE_ROUTE_PATHS.topicEditor}
@@ -831,6 +867,7 @@ export function Dashboard({
         />
         <Route path="*" element={<Navigate to={WORKSPACE_PATHS.topics} replace />} />
       </Routes>
+      </Suspense>
       </PageErrorBoundary>
       </GenerationActionsContext.Provider>
 

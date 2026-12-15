@@ -35,21 +35,26 @@ This is the shortest path once the app is running (locally or deployed).
 
 If step 5 does nothing, the generation worker is not deployed or has no LLM key; see [SETUP.md](SETUP.md).
 
-## Quick start (local, no cloud accounts needed)
+## Local development without secrets
+
+No Cloudflare, Google or LLM account is needed to develop or to verify the core loop. Local fake upstream servers ([scripts/fake-upstream/](scripts/fake-upstream/)) stand in for Gemini, xAI Grok, OpenRouter, LinkedIn, GitHub, SerpApi and the news APIs, and the real Worker, generation worker and Python bot run against them.
 
 ```bash
-npm install                                  # repo root, installs all workspaces
-cp worker/.dev.vars.example worker/.dev.vars # add the dev bypass secret + ONE LLM key (SETUP.md)
-./linked check                               # verifies tools and files
-./linked migrate local                       # create local D1 tables
-./linked dev                                 # worker :8787 + frontend :5174
+npm install            # repo root, installs every workspace
+npm run check          # typecheck + lint + unit tests (no network)
+npm test               # unit and integration tests only
+npm run test:py        # pytest: the Python bot and scheduler against in-memory fakes (pip install -r requirements-dev.txt)
+npm run e2e            # Playwright against the real frontend + an in-memory mock worker (fast, UI only)
+npm run e2e:real       # Playwright against the REAL worker + generation worker (wrangler dev --local) + fake upstreams
+node scripts/fake-upstream/stack.mjs   # boot that real stack and keep it running to click around (prints the URLs)
+./linked check         # verify tools and files; also: ./linked migrate local | dev | features
 ```
 
-The frontend ships with `frontend/.env.development` enabling the dev auth bypass, so no Google client is required on localhost. Details, the mock-worker UI loop and `npm run e2e` are in [SETUP.md](SETUP.md#local-development).
+Move `worker/.dev.vars` aside before `npm run e2e:real` or `stack.mjs`: variables in it that the stack does not set leak into the test Worker. `./linked dev` (Worker `:8787` plus frontend `:5174`) needs a `worker/.dev.vars`; the frontend ships `frontend/.env.development` that enables the dev auth bypass, so no Google client is required on localhost. The full guide, including a `.dev.vars` that points at the fakes, the environment variable reference and the first-deploy smoke test with real secrets, is in [SETUP.md](SETUP.md#local-development-without-secrets).
 
 ## Minimal secrets
 
-You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY` (Grok) or `OPENROUTER_API_KEY`. Everything else is optional: `SERPAPI_API_KEY` for richer web research and image search, an image-generation key (`PIXAZO_API_KEY`, `SEEDANCE_API_KEY`, or reuse Gemini), and OAuth client IDs for the networks you connect. A deployed setup additionally needs a Google OAuth client ID for sign-in.
+You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY` (Grok) or `OPENROUTER_API_KEY`. Everything else is optional: `SERPAPI_API_KEY` for richer web research and image search, an image-generation key (`PIXAZO_API_KEY`, `SEEDANCE_API_KEY`, or reuse Gemini), and OAuth client IDs for the networks you connect. A deployed setup additionally needs a Google OAuth client ID for sign-in, `GITHUB_TOKEN_ENCRYPTION_KEY` (base64 of 32 bytes) and the shared secrets that `setup.py` generates.
 
 ## Commands
 
@@ -59,9 +64,16 @@ You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY
 | `npm run typecheck` / `npm run lint` / `npm test` | individual checks |
 | `npm run test:py` | Python tests (`pytest -q`) |
 | `npm run e2e` | browser end-to-end run against the mock worker |
+| `npm run e2e:real` | browser end-to-end run against the real local backend and fake upstreams (several minutes; `E2E_SKIP_SCHEDULE=1` skips the alarm-driven scheduled publish) |
 | `./linked [dev\|check\|migrate\|features]` | local dev helper |
 | `python setup.py --all` | provision and deploy Cloudflare + GitHub secrets |
 | `DRY_RUN=1 python linkedin_bot.py publish` | print what the legacy bot would do without posting |
+
+## Known limits
+
+* Shared workspace settings (`shared-config` in KV) are one JSON document written read-modify-write; concurrent admin saves can lose an update. See [SETUP.md](SETUP.md#shared-kv-config-lost-update-risk).
+* The generation worker accepts every request when `WORKER_SHARED_SECRET` is unset, and `publishContent` does not guard against two simultaneous requests for one row. Both are listed with their workarounds in [SETUP.md](SETUP.md#known-gaps-found-by-running-the-real-stack).
+* Offline fakes prove our request building and error handling, not that the real providers accept the requests today; run the [first-deploy smoke test](SETUP.md#first-deploy-smoke-test-with-real-secrets) after deploying with real secrets.
 
 ## Legacy Python bot
 
@@ -75,6 +87,6 @@ You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY
 
 ## Documentation
 
-* [SETUP.md](SETUP.md): full setup, deployment, local development and migration order
+* [SETUP.md](SETUP.md): local development without secrets, environment variable reference, deployment, migration order and the first-deploy smoke test
 * [worker/README.md](worker/README.md): API Worker reference
 * [docs/](docs/): design specs and implementation plans (each carries a status line)

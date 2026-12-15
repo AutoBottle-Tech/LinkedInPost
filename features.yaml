@@ -1,6 +1,7 @@
 # Feature toggles for this deployment. After editing, run:
 #   python3 scripts/generate_features.py
-# or `python3 setup.py` (regenerates TypeScript for worker + frontend).
+# or `./linked features` or `python3 setup.py` (regenerates TypeScript for worker + frontend; unchanged files are left alone).
+# Unknown keys and non-boolean values are reported as warnings and ignored (defaults live in scripts/generate_features.py).
 #
 # When a feature is false, related UI and Worker RPCs are disabled; generation
 # ignores related client payloads.
@@ -8,7 +9,7 @@
 newsResearch: true
 # Bulk campaign import (Topics + Draft rows, Claude JSON paste).
 campaign: true
-# Gemini + Grok (xAI) workspace LLM gateway and Settings → AI / LLM. Set false to hide UI and RPCs.
+# Multi-provider workspace LLM gateway (Gemini, Grok/xAI, OpenRouter) and Settings -> AI / LLM. Set false to hide UI and RPCs.
 multiProviderLlm: true
 contentReview: true
 # Content flow: pattern-based template selector in the review workspace.

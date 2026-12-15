@@ -11,7 +11,7 @@ keywords:
   - quick changes
 estimated_reading_time: 8
 ---
-> **Status:** Implemented (editor, variant generation and persistence shipped); historical planning reference.
+> **Status:** Implemented (editor, variant generation, preview-first compare and explicit variant save shipped); historical planning reference. Where this plan says "Google Sheets", read "D1": D1 is now the primary store and Sheets is an optional mirror (see [../../superpowers/plans/2026-04-06-d1-primary-storage.md](../../superpowers/plans/2026-04-06-d1-primary-storage.md)).
 
 
 ## Phase 1: Lock The UX Contract

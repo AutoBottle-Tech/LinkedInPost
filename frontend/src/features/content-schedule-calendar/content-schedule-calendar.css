@@ -147,8 +147,9 @@
 
 /* Today highlight */
 .csc-wrapper .sx__month-grid-day--today .sx__month-grid-day__header-date,
+.csc-wrapper .sx__month-grid-day__header-date.sx__is-today,
 .csc-wrapper .sx__week-grid__date-number--today {
-  background: #6366F1;
+  background: #4F46E5;
   color: #fff;
   border-radius: 50%;
   width: 1.625rem;

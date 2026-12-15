@@ -1,5 +1,11 @@
-import { ProviderAuthError } from '../../errors';
+import { ProviderAuthError, UpstreamError } from '../../errors';
 import { fetchImageAsset } from '../media';
+
+/** LinkedIn rejected the post (not an auth problem): a typed 429/502 the UI can show, never a bare 500 INTERNAL_ERROR. */
+function linkedInPublishFailure(status: number, message: string): UpstreamError {
+  if (status === 429) return new UpstreamError('LinkedIn is rate limiting this account. Wait a few minutes and try again.', 'LINKEDIN_RATE_LIMITED', 429);
+  return new UpstreamError(`LinkedIn publish failed: ${message}`, 'LINKEDIN_PUBLISH_FAILED', 502);
+}
 
 /** Pinned LinkedIn REST API product version (required for `rest/posts` MultiImage). See Microsoft Learn versioning. */
 export const LINKEDIN_REST_API_VERSION = '202502';
@@ -12,6 +18,14 @@ export interface LinkedInPublishRequest {
   imageUrl?: string;
   /** Multiple images: uses Posts API `multiImage` (2–20). Single image still uses `ugcPosts`. */
   imageUrls?: string[];
+  /** Override for https://api.linkedin.com (local fake upstream). Defaults to the real LinkedIn API. */
+  apiBaseUrl?: string;
+}
+
+const LINKEDIN_API_DEFAULT_BASE = 'https://api.linkedin.com';
+
+function linkedInApiBase(override?: string): string {
+  return String(override || '').trim().replace(/\/+$/, '') || LINKEDIN_API_DEFAULT_BASE;
 }
 
 interface LinkedInPublishResponse {
@@ -46,10 +60,10 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
 
   if (urls.length > 1) {
     const assets = await Promise.all(
-      urls.map((url) => uploadLinkedInImage(request.accessToken, request.personUrn, url)),
+      urls.map((url) => uploadLinkedInImage(request.accessToken, request.personUrn, url, request.apiBaseUrl)),
     );
 
-    const response = await fetch('https://api.linkedin.com/rest/posts', {
+    const response = await fetch(`${linkedInApiBase(request.apiBaseUrl)}/rest/posts`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${request.accessToken}`,
@@ -90,16 +104,16 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
         payload?.errors?.[0]?.message ||
         response.statusText ||
         String(response.status);
-      throw new Error(`LinkedIn publish failed: ${message}`);
+      throw linkedInPublishFailure(response.status, message);
     }
 
     const postId = postIdHeader ? decodeURIComponent(postIdHeader.trim()) : payload?.id || null;
     return { postId: postId || null };
   }
 
-  const media = urls.length === 1 ? await uploadLinkedInImage(request.accessToken, request.personUrn, urls[0]!) : null;
+  const media = urls.length === 1 ? await uploadLinkedInImage(request.accessToken, request.personUrn, urls[0]!, request.apiBaseUrl) : null;
 
-  const response = await fetch('https://api.linkedin.com/v2/ugcPosts', {
+  const response = await fetch(`${linkedInApiBase(request.apiBaseUrl)}/v2/ugcPosts`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${request.accessToken}`,
@@ -144,8 +158,8 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
     throw new ProviderAuthError('linkedin', payload?.message || 'LinkedIn rejected the access token (401).');
   }
   if (!response.ok) {
-    const message = payload?.message || response.statusText || response.status;
-    throw new Error(`LinkedIn publish failed: ${message}`);
+    const message = payload?.message || response.statusText || String(response.status);
+    throw linkedInPublishFailure(response.status, message);
   }
 
   return {
@@ -153,8 +167,8 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
   };
 }
 
-async function uploadLinkedInImage(accessToken: string, personUrn: string, imageUrl: string): Promise<{ asset: string }> {
-  const registerResponse = await fetch('https://api.linkedin.com/v2/assets?action=registerUpload', {
+async function uploadLinkedInImage(accessToken: string, personUrn: string, imageUrl: string, apiBaseUrl?: string): Promise<{ asset: string }> {
+  const registerResponse = await fetch(`${linkedInApiBase(apiBaseUrl)}/v2/assets?action=registerUpload`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,

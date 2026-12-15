@@ -1,12 +1,16 @@
 import type { WorkerEnvForLlm } from '../../llm/types';
 import type { LlmRef } from '../../llm/types';
 import { generateMultimodalForRef } from '../../llm/gateway';
+import { parseLlmJson } from '../../llm/structuredJson';
+import { classifyLlmFailure } from '../../errors';
 import { buildImageMultimodalPrompt } from './prompts/imageMultimodal';
 import type { ImageReviewResult, ContentReviewVerdict } from './types';
 
 function parseImageReviewJson(raw: string, imageUrl: string): ImageReviewResult {
+  // Tolerate code fences / surrounding prose around the JSON.
+  const parsed = parseLlmJson<Record<string, unknown>>(raw);
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
     return {
       imageUrl,
       visibleText: String(parsed.visibleText || ''),
@@ -71,7 +75,7 @@ export async function runImageReview(
         imageUrl: url,
         visibleText: '',
         keyElements: '',
-        meaning: `Image review failed: ${err instanceof Error ? err.message : String(err)}`,
+        meaning: `Image review failed: ${classifyLlmFailure(err).message}`,
         relevant: false,
         verdict: 'flag',
       });

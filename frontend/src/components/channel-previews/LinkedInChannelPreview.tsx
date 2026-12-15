@@ -220,7 +220,7 @@ export function LinkedInChannelPreview({
                     Follow
                   </button>
                 )}
-                <button type="button" className="p-1 hover:bg-black/5 rounded-full transition-colors -mt-1 -mr-1">
+                <button type="button" aria-label="More options" className="p-1 hover:bg-black/5 rounded-full transition-colors -mt-1 -mr-1">
                   <MoreHorizontal
                     className={cn(
                       'shrink-0 text-[color:var(--li-muted)] transition-colors hover:text-black/80',

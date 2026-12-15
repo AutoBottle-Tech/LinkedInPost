@@ -3,48 +3,16 @@
  * plus "every route renders without console/page errors" at desktop (1440) and mobile (390) widths.
  * Invoked by scripts/run-e2e.mjs (which provides the app URL and the in-memory mock worker).
  */
-import { createRequire } from 'node:module'
-import path from 'node:path'
-
-// Playwright is installed globally in this repo's environments (not a project dependency); resolve it flexibly.
-const require = createRequire(import.meta.url)
-function loadPlaywright() {
-  for (const id of ['playwright', '@playwright/test', 'playwright-core']) {
-    try { return require(id) } catch { /* try next */ }
-  }
-  throw new Error('Playwright not found. Install it (npm i -D playwright) or set NODE_PATH to a global install.')
-}
+import { createReporter, loadPlaywright } from './helpers.mjs'
+import { mockBackend, runNegativeCases } from './negative.mjs'
 
 const ROUTES = ['/topics', '/campaign', '/rules', '/usage', '/connections', '/settings', '/terms', '/privacy-policy']
 const VIEWPORTS = [{ name: 'desktop', width: 1440, height: 900 }, { name: 'mobile', width: 390, height: 844 }]
-/** Console noise that is not an app defect (dev-server HMR, favicon, third-party SDKs that need a real Google origin). */
-const IGNORED_CONSOLE = [/favicon/i, /\[vite\]/i, /accounts\.google\.com/i, /gsi\/client/i, /Download the React DevTools/i, /net::ERR_(BLOCKED|FAILED|ABORTED)/i]
-
-export async function runSmoke({ baseUrl, mock, artifactsDir, headed = false }) {
+export async function runSmoke({ baseUrl, mock, workerOrigin, artifactsDir, headed = false }) {
   const { chromium } = loadPlaywright()
   const browser = await chromium.launch({ headless: !headed })
-  const failures = []
-  const warnings = []
-  const fail = (msg) => { failures.push(msg); console.error(`  FAIL ${msg}`) }
-  const pass = (msg) => console.log(`  ok   ${msg}`)
-
-  async function newPage(viewport, label) {
-    const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, deviceScaleFactor: 1 })
-    const page = await context.newPage()
-    page.on('pageerror', (e) => fail(`[${label}] uncaught page error: ${e.message}`))
-    page.on('console', (m) => {
-      if (m.type() !== 'error') return
-      const text = m.text()
-      if (IGNORED_CONSOLE.some((re) => re.test(text))) return
-      fail(`[${label}] console.error: ${text.slice(0, 300)}`)
-    })
-    return { context, page }
-  }
-  const shot = (page, name) => page.screenshot({ path: path.join(artifactsDir, name), fullPage: false })
-  const visible = (page, role, name) => page.getByRole(role, { name }).filter({ visible: true }).first()
-  const step = async (label, fn) => {
-    try { await fn(); pass(label) } catch (e) { fail(`${label}: ${String(e.message).split('\n')[0]}`); throw e }
-  }
+  const rep = createReporter({ browser, artifactsDir })
+  const { failures, warnings, fail, pass, newPage, shot, visible, step } = rep
 
   try {
     // 1) Routes render at both widths (route-level error boundary must not show; page must have content).
@@ -128,6 +96,10 @@ export async function runSmoke({ baseUrl, mock, artifactsDir, headed = false }) 
         if (overflow > 1) warnings.push(`[mobile-editor] editor overflows horizontally by ${overflow}px`)
       }
     } finally { await mobile.context.close() }
+
+    // 4) Negative paths (401 re-login, REAUTH_REQUIRED CTA, generation/LLM failures, malformed payloads).
+    mock.clearFaults()
+    await runNegativeCases({ backend: mockBackend({ mock }), baseUrl, rep, workerOrigin })
   } finally {
     await browser.close()
   }

@@ -17,6 +17,8 @@
     "test:watch": "vitest",
     "test:py": "python3 -m pytest -q",
     "e2e": "node frontend/scripts/run-e2e.mjs",
+    "e2e:real": "node frontend/scripts/run-e2e-real.mjs",
+    "e2e:bot-images": "node scripts/fake-upstream/bot-images.mjs",
     "check": "npm run typecheck && npm run lint && npm test",
     "lint:py": "ruff check ."
   },

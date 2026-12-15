@@ -7,7 +7,7 @@
     "prebuild": "python3 ../scripts/generate_features.py && node scripts/generate-google-models.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "preview": "vite preview"
   },
   "dependencies": {

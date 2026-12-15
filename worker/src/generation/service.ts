@@ -8,7 +8,7 @@ import type { SheetRow } from './types';
 import {
   applyReplacement,
   coerceSelectionRange,
-  normalizePlainTextValue,
+  extractReplacementText,
   normalizeVariantList,
   resolveGenerationTarget,
   tryParseJson,
@@ -112,15 +112,15 @@ export async function generateQuickChangePreview(
   const authorBlock = formatAuthorProfileForPrompt(storedConfig.userWhoAmI || storedConfig.authorProfile || '');
   const prompt = buildQuickChangePrompt(row, editorText, scope, selection, instruction, effectiveRules, authorBlock, researchRefs);
   let { text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt);
-  let replacementText = normalizePlainTextValue(tryParseJson(text));
+  let replacementText = extractReplacementText(tryParseJson(text));
   if (!replacementText) {
-    // One re-ask when the model returned nothing usable.
+    // One re-ask when the model returned nothing usable (empty, malformed / truncated JSON, wrong shape).
     ({ text, used } = await generateTextJsonWithFallback(env, primary, fallback, prompt + JSON_RETRY_SUFFIX));
-    replacementText = normalizePlainTextValue(tryParseJson(text));
+    replacementText = extractReplacementText(tryParseJson(text));
   }
 
   if (!replacementText) {
-    throw new Error('Quick Change returned empty preview text.');
+    throw new Error('Quick Change returned an unusable answer (empty, malformed or wrong-shaped JSON).');
   }
 
   return {

@@ -1,6 +1,6 @@
 import { publishInstagramPost } from './integrations/instagram';
 import { publishLinkedInPost } from './integrations/linkedin';
-import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media';
+import { configureImageFetch, fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media';
 import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendWhatsAppMessage } from './integrations/whatsapp';
 import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
@@ -17,7 +17,9 @@ import {
   ProviderAuthError,
   ReauthRequiredError,
   ServiceUnavailableError,
+  UpstreamError,
   ValidationError,
+  withLlmErrors,
 } from './errors';
 import { loadUserCredential, requireEncryptionKey } from './integrations/credentials';
 import {
@@ -155,6 +157,27 @@ export interface Env {
   GENERATION_WORKER?: Fetcher;
   /** Set to "production" to hard-disable the dev auth bypass even if its secret is present. */
   ENVIRONMENT?: string;
+  /** Optional upstream base-URL overrides for local fakes / proxies. Unset = the real provider hosts. */
+  GEMINI_API_BASE_URL?: string;
+  XAI_API_BASE_URL?: string;
+  OPENROUTER_API_BASE_URL?: string;
+  OPENROUTER_API_KEY?: string;
+  LLM_REQUEST_TIMEOUT_MS?: string;
+  LINKEDIN_API_BASE_URL?: string;
+  /** Local fakes only: allow http / loopback image URLs for image fetches. Never set in production. */
+  ALLOW_LOCAL_IMAGE_URLS?: string;
+  LINKEDIN_OAUTH_BASE_URL?: string;
+  GITHUB_API_BASE_URL?: string;
+  SERPAPI_BASE_URL?: string;
+  NEWSAPI_BASE_URL?: string;
+  GNEWS_BASE_URL?: string;
+  NEWSDATA_BASE_URL?: string;
+  GOOGLE_TOKENINFO_URL?: string;
+}
+
+/** Trimmed override (no trailing slash) or the default host. */
+function upstreamBase(override: string | undefined, fallback: string): string {
+  return String(override || '').trim().replace(/\/+$/, '') || fallback;
 }
 
 interface BotConfig {
@@ -614,6 +637,7 @@ function newsSnapshotMaxAgeDaysFromEnv(env: Env): number | undefined {
 
 export default {
   async fetch(request, env): Promise<Response> {
+    configureImageFetch({ allowLocalUrls: env.ALLOW_LOCAL_IMAGE_URLS === 'true' });
     const corsHeaders = buildCorsHeaders(request, env);
     const url = new URL(request.url);
 
@@ -1068,9 +1092,9 @@ async function dispatchAction(
       // D1-only tenants read D1; sheet tenants merge Sheets + D1 and fall back to D1 on Google errors.
       return pipeline.listRows(sheets, storedConfig.spreadsheetId);
     case 'generateQuickChange':
-      return generateQuickChangePreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline));
+      return withLlmErrors(action, () => generateQuickChangePreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline)));
     case 'generateVariantsPreview':
-      return generateVariantsPreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline));
+      return withLlmErrors(action, () => generateVariantsPreview(env, storedConfig, payload, templateRulesResolver(storedConfig, sheets, pipeline)));
     case 'saveDraftVariants':
       return pipeline.saveDraftVariants(
         storedConfig.spreadsheetId,
@@ -1402,13 +1426,13 @@ async function dispatchAction(
       // Per-module model choices (enrichment_* settings) travel with the request; the generation worker
       // treats `llmByModule` as an optional field and falls back to its own defaults per module.
       const { llmByModule, generationLlm } = await loadGenerationLlmSettings(env, storedConfig, session.userId);
-      const genResult = await callGenerationWorker(env, {
+      const genResult = await withLlmErrors(action, () => callGenerationWorker(env, {
         spreadsheetId: storedConfig.spreadsheetId,
         ...genPayload,
         ...(genPayload.llm === undefined && generationLlm ? { llm: generationLlm } : {}),
         ...(Object.keys(llmByModule).length > 0 ? { llmByModule } : {}),
         ...(storedConfig.imageGen ? { imageGen: storedConfig.imageGen } : {}),
-      } as Parameters<typeof callGenerationWorker>[1]);
+      } as Parameters<typeof callGenerationWorker>[1]));
 
       // C4: Auto-save generation results to D1
       const topicIdForSave = String(genPayload.topicId || '').trim();
@@ -1720,7 +1744,7 @@ async function verifySession(idToken: string | undefined, env: Env, request?: Re
 
   let response: Response;
   try {
-    response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
+    response = await fetch(`${upstreamBase(env.GOOGLE_TOKENINFO_URL, 'https://oauth2.googleapis.com/tokeninfo')}?id_token=${encodeURIComponent(idToken)}`, {
       signal: AbortSignal.timeout(10_000),
     });
   } catch (error) {
@@ -2326,7 +2350,7 @@ async function handleLinkedInCallback(request: Request, env: Env): Promise<Respo
 
   try {
     const { accessToken, expiresInSec } = await exchangeLinkedInCodeForToken(code, oauthState.redirectUri, env);
-    const personUrn = await fetchLinkedInPersonUrn(accessToken);
+    const personUrn = await fetchLinkedInPersonUrn(accessToken, env);
     await persistLinkedInConnection(env, oauthState.email, accessToken, personUrn, expiresInSec);
     return oauthResult(env, oauthState, {
       source: 'channel-bot-oauth',
@@ -2576,7 +2600,7 @@ async function exchangeLinkedInCodeForToken(
   redirectUri: string,
   env: Env,
 ): Promise<{ accessToken: string; expiresInSec?: number }> {
-  const response = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
+  const response = await fetch(`${upstreamBase(env.LINKEDIN_OAUTH_BASE_URL, 'https://www.linkedin.com')}/oauth/v2/accessToken`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -2733,8 +2757,9 @@ async function fetchInstagramAccount(accessToken: string): Promise<{ userId: str
   return { userId, username };
 }
 
-async function fetchLinkedInPersonUrn(accessToken: string): Promise<string> {
-  const userInfoResponse = await fetch('https://api.linkedin.com/v2/userinfo', {
+async function fetchLinkedInPersonUrn(accessToken: string, env: Env): Promise<string> {
+  const liApi = upstreamBase(env.LINKEDIN_API_BASE_URL, 'https://api.linkedin.com');
+  const userInfoResponse = await fetch(`${liApi}/v2/userinfo`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -2746,7 +2771,7 @@ async function fetchLinkedInPersonUrn(accessToken: string): Promise<string> {
     return `urn:li:person:${subjectId}`;
   }
 
-  const response = await fetch('https://api.linkedin.com/v2/me', {
+  const response = await fetch(`${liApi}/v2/me`, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
@@ -3487,7 +3512,7 @@ async function triggerGithubAction(
       )
     : automationGemini;
 
-  const response = await fetch(`https://api.github.com/repos/${githubRepo}/dispatches`, {
+  const response = await fetch(`${upstreamBase(env.GITHUB_API_BASE_URL, 'https://api.github.com')}/repos/${githubRepo}/dispatches`, {
     method: 'POST',
     headers: {
       Accept: 'application/vnd.github+json',
@@ -3503,8 +3528,15 @@ async function triggerGithubAction(
   });
 
   if (response.status !== 204) {
-    const message = await response.text();
-    throw new Error(`GitHub dispatch failed: ${message.slice(0, 300) || response.status}`);
+    const message = await response.text().catch(() => '');
+    let detail = message.slice(0, 300);
+    try { detail = String((JSON.parse(message) as { message?: unknown }).message ?? detail).slice(0, 300); } catch { /* not JSON */ }
+    console.error('[github] repository dispatch rejected', { status: response.status, detail });
+    // GitHub 401/403/404 on dispatch mean the saved token/repo is wrong -> actionable config error (never a 401 for Google).
+    if (response.status === 401 || response.status === 403 || response.status === 404) {
+      throw new UpstreamError(`GitHub rejected the dispatch (${response.status}). Check the repository name and that the token can trigger workflows in Settings. ${detail}`.trim(), 'GITHUB_DISPATCH_REJECTED', 502);
+    }
+    throw new UpstreamError(`GitHub dispatch failed (${response.status}): ${detail || 'no details'}`, 'GITHUB_DISPATCH_FAILED', response.status === 429 ? 429 : 502);
   }
 
   return { success: true };
@@ -3852,6 +3884,7 @@ async function publishContent(
   /** Present when the post went out but saving the result locally did not fully succeed. */
   warning?: string;
 }> {
+  configureImageFetch({ allowLocalUrls: env.ALLOW_LOCAL_IMAGE_URLS === 'true' });
   const row = coerceSheetRow(payload.row);
   const channel = coerceChannelId(payload.channel);
   const isAdmin = isAdminEmail(env, userId);
@@ -3996,6 +4029,7 @@ async function publishContent(
         text: message,
         imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
         imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+        apiBaseUrl: env.LINKEDIN_API_BASE_URL,
       });
     } catch (error) {
       if (error instanceof ProviderAuthError) {
@@ -4600,7 +4634,7 @@ async function runSerpApiSearch(env: Env, query: string, numResults: number, ima
     engine: imageSearch ? 'google_images' : 'google',
   });
 
-  const response = await fetch(`https://serpapi.com/search.json?${params.toString()}`);
+  const response = await fetch(`${upstreamBase(env.SERPAPI_BASE_URL, 'https://serpapi.com')}/search.json?${params.toString()}`);
   if (!response.ok) {
     const message = await response.text();
     throw new Error(`SerpApi image search failed with status ${response.status}. Verify SERPAPI_API_KEY and available credits. ${message.slice(0, 240)}`.trim());

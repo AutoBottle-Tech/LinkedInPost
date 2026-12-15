@@ -50,7 +50,7 @@ export async function searchImagesForVariant(
 
   const settled = await Promise.allSettled(
     topKeywords.map(async (kw) => {
-      const url = new URL('https://serpapi.com/search.json');
+      const url = new URL(`${(env.SERPAPI_BASE_URL || '').trim().replace(/\/+$/, '') || 'https://serpapi.com'}/search.json`);
       url.searchParams.set('engine', 'google_images');
       url.searchParams.set('q', kw);
       url.searchParams.set('num', '5');

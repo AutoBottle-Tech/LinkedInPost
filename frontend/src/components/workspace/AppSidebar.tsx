@@ -180,6 +180,7 @@ export function AppSidebar({
 
       <aside
         id="workspace-sidebar"
+        aria-label="Workspace sidebar"
         data-collapsed={collapsed ? 'true' : 'false'}
         className={clsx(
           'custom-scrollbar glass-sidebar flex min-h-screen w-60 max-w-[85vw] shrink-0 flex-col self-stretch border-r border-white/50 transition-[transform,width] duration-200 ease-out motion-reduce:transition-none',

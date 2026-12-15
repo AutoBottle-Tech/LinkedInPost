@@ -1,6 +1,7 @@
 import type { LlmModelOption, WorkerEnvForLlm } from '../types';
+import { resolveBaseUrl } from '../types';
 
-const GROK_API_BASE = 'https://api.x.ai/v1';
+const GROK_API_DEFAULT_BASE = 'https://api.x.ai/v1';
 
 export const STATIC_GROK_MODELS: LlmModelOption[] = [
   { value: 'grok-3', label: 'Grok 3', provider: 'grok' },
@@ -23,7 +24,7 @@ export async function listGrokModels(env: WorkerEnvForLlm): Promise<LlmModelOpti
     return STATIC_GROK_MODELS;
   }
   try {
-    const response = await fetch(`${GROK_API_BASE}/models`, {
+    const response = await fetch(`${resolveBaseUrl(env.XAI_API_BASE_URL, GROK_API_DEFAULT_BASE)}/models`, {
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {
@@ -51,7 +52,7 @@ export async function generateGrokJson(
   if (!key) {
     throw new Error('Missing XAI_API_KEY in the Worker environment. Add it to use Grok.');
   }
-  const response = await fetch(`${GROK_API_BASE}/chat/completions`, {
+  const response = await fetch(`${resolveBaseUrl(env.XAI_API_BASE_URL, GROK_API_DEFAULT_BASE)}/chat/completions`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${key}`,

@@ -296,7 +296,7 @@ export function CampaignPage(props: {
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">1</span>
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Topic ideas</h3>
+                    <h2 className="text-sm font-semibold text-slate-900">Topic ideas</h2>
                     <p className="text-xs text-slate-500">One theme per line — woven into the prompt below.</p>
                   </div>
                 </div>
@@ -316,7 +316,7 @@ export function CampaignPage(props: {
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">2</span>
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Claude prompt</h3>
+                    <h2 className="text-sm font-semibold text-slate-900">Claude prompt</h2>
                     <p className="text-xs text-slate-500">Copy into Claude, or expand to preview the full prompt.</p>
                   </div>
                 </div>
@@ -351,7 +351,7 @@ export function CampaignPage(props: {
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">3</span>
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-900">Paste campaign JSON</h3>
+                    <h2 className="text-sm font-semibold text-slate-900">Paste campaign JSON</h2>
                     <p className="text-xs text-slate-500">JSON or JSONC (comments and trailing commas allowed).</p>
                   </div>
                 </div>
@@ -382,14 +382,16 @@ export function CampaignPage(props: {
                   </div>
 
                   {diagnostics.length > 0 ? (
-                    <ul role="alert" className="mt-3 list-none space-y-1.5 rounded-xl border border-rose-200/80 bg-rose-50/90 p-3 text-xs text-rose-950">
-                      {diagnostics.map((d, i) => (
-                        <li key={i}>
-                          <span className="font-mono font-semibold">Line {d.line}:{d.column}</span>{' '}
-                          {d.message}
-                        </li>
-                      ))}
-                    </ul>
+                    <div role="alert" className="mt-3 rounded-xl border border-rose-200/80 bg-rose-50/90 p-3 text-xs text-rose-950">
+                      <ul className="list-none space-y-1.5">
+                        {diagnostics.map((d, i) => (
+                          <li key={i}>
+                            <span className="font-mono font-semibold">Line {d.line}:{d.column}</span>{' '}
+                            {d.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   ) : pasteText.trim() ? (
                     <p className="mt-3 flex items-center gap-1.5 text-xs font-medium text-emerald-700" role="status">
                       <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />

@@ -928,7 +928,7 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                         v === 'none' ? 'None' : getProviderLabel(v as LlmProviderId) || String(v ?? '')
                       }
                     >
-                      <SelectTrigger className="h-auto min-h-10 w-full rounded-xl py-2.5 font-medium sm:max-w-[11rem]">
+                      <SelectTrigger aria-label="Fallback LLM provider" className="h-auto min-h-10 w-full rounded-xl py-2.5 font-medium sm:max-w-[11rem]">
                         <SelectValue placeholder="None" />
                       </SelectTrigger>
                       <SelectContent>
@@ -1056,7 +1056,7 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                   }}
                   itemToStringLabel={(v) => IMAGE_GEN_PROVIDERS.find((p) => p.value === v)?.label ?? String(v ?? '')}
                 >
-                  <SelectTrigger className="h-auto min-h-10 w-full max-w-xs rounded-xl py-2.5 font-medium">
+                  <SelectTrigger aria-label="Image generation provider" className="h-auto min-h-10 w-full max-w-xs rounded-xl py-2.5 font-medium">
                     <SelectValue placeholder="Select provider" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1096,7 +1096,7 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                     onValueChange={(v) => setImageGenModel(v as string)}
                     itemToStringLabel={(v) => IMAGE_GEN_MODELS[imageGenProvider].find((m) => m.value === v)?.label ?? String(v ?? '')}
                   >
-                    <SelectTrigger className="h-auto min-h-10 w-full rounded-xl py-2.5 font-medium">
+                    <SelectTrigger aria-label="Image generation model" className="h-auto min-h-10 w-full rounded-xl py-2.5 font-medium">
                       <SelectValue placeholder="Select model" />
                     </SelectTrigger>
                     <SelectContent className="max-w-[min(100vw-1.5rem,36rem)]">

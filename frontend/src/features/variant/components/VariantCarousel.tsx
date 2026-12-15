@@ -75,7 +75,8 @@ export function VariantCarousel() {
                   index !== pickCarouselIndex && 'pointer-events-none',
                 )}
                 style={{ width: `${100 / sheetVariants.length}%` }}
-                aria-hidden={index !== pickCarouselIndex}
+                // inert (not just aria-hidden): off-screen slides must also leave the tab order.
+                inert={index !== pickCarouselIndex}
               >
                 <ChannelPostPreview
                   optionNumber={index + 1}

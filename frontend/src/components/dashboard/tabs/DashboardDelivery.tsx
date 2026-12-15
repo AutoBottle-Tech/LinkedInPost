@@ -117,7 +117,7 @@ export function DashboardDelivery({
               onValueChange={(val) => setSelectedChannel(val as ChannelId)}
               itemToStringLabel={(v) => getChannelLabel(v as ChannelId)}
             >
-              <SelectTrigger className={compact ? 'mt-1 h-9 min-h-9' : 'mt-1'}>
+              <SelectTrigger aria-label="Delivery channel" className={compact ? 'mt-1 h-9 min-h-9' : 'mt-1'}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

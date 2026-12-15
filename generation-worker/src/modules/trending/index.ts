@@ -16,7 +16,7 @@ const DEFAULT_SIGNAL: TrendingSignal = {
 };
 
 // Phase 1: Fetch live search results from SerpAPI
-async function fetchTrendData(topic: string, audience: string, env: { SERPAPI_API_KEY?: string }): Promise<string> {
+async function fetchTrendData(topic: string, audience: string, env: { SERPAPI_API_KEY?: string; SERPAPI_BASE_URL?: string }): Promise<string> {
   const apiKey = env.SERPAPI_API_KEY;
   if (!apiKey) return '';
 
@@ -28,7 +28,7 @@ async function fetchTrendData(topic: string, audience: string, env: { SERPAPI_AP
   const results: string[] = [];
   for (const query of queries) {
     try {
-      const url = new URL('https://serpapi.com/search.json');
+      const url = new URL(`${(env.SERPAPI_BASE_URL || '').trim().replace(/\/+$/, '') || 'https://serpapi.com'}/search.json`);
       url.searchParams.set('engine', 'google');
       url.searchParams.set('q', query);
       url.searchParams.set('api_key', apiKey);

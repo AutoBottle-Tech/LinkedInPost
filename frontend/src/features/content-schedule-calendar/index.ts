@@ -1,4 +1,4 @@
-export { ContentScheduleCalendar } from './ContentScheduleCalendar';
+export { ContentScheduleCalendar } from './LazyContentScheduleCalendar';
 export type { ContentScheduleCalendarProps, CalendarView } from './ContentScheduleCalendar';
 export type {
   CalendarTopic,

@@ -45,7 +45,7 @@ let exitCode = 1
 try {
   fs.mkdirSync(artifactsDir, { recursive: true })
   const [mockPort, vitePort] = [await freePort(), await freePort()]
-  mock = createMockWorker()
+  mock = createMockWorker({ validToken: 'e2e-bypass-secret' })
   await new Promise((resolve) => mock.server.listen(mockPort, '127.0.0.1', resolve))
 
   const viteBin = path.join(frontendDir, 'node_modules/vite/bin/vite.js')
@@ -69,7 +69,7 @@ try {
   await waitForHttp(baseUrl)
   console.log(`[e2e] app ${baseUrl}  mock worker :${mockPort}  artifacts ${artifactsDir}`)
 
-  const result = await runSmoke({ baseUrl, mock, artifactsDir, headed: process.env.E2E_HEADED === '1' })
+  const result = await runSmoke({ baseUrl, mock, workerOrigin: `http://127.0.0.1:${mockPort}`, artifactsDir, headed: process.env.E2E_HEADED === '1' })
   exitCode = result.failures.length === 0 ? 0 : 1
 } catch (error) {
   console.error('[e2e] runner failed:', error)
