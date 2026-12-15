@@ -5,6 +5,7 @@ on:
     paths:
       - 'video/**'
       - 'worker/**'
+      - 'frontend/**'
       - '.github/workflows/video_ci.yml'
       - '.github/workflows/video_render.yml'
   workflow_dispatch:
@@ -46,4 +47,31 @@ jobs:
         run: npm run typecheck
       - name: Unit tests
         working-directory: worker
+        run: npm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pip install "PyYAML>=6.0.1,<7.0.0"
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Generate feature flags and model lists
+        working-directory: frontend
+        run: |
+          python3 ../scripts/generate_features.py
+          node scripts/generate-google-models.mjs
+      - name: Typecheck
+        working-directory: frontend
+        run: npx tsc -b
+      - name: Unit tests
+        working-directory: frontend
         run: npm test

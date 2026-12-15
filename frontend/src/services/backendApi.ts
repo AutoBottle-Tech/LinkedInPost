@@ -426,6 +426,36 @@ export function normalizeWorkerApiUrl(raw: string): string {
   }
 }
 
+export type RenderJobStatus = 'queued' | 'rendering' | 'qa_failed' | 'ready' | 'approved' | 'published' | 'failed';
+export type VideoChannel = 'instagram' | 'linkedin' | 'telegram' | 'whatsapp';
+
+export interface RenderJobOutput {
+  file: string;
+  bytes: number;
+  sha256: string;
+  signed_url?: string;
+}
+
+export interface RenderJob {
+  jobId: string;
+  scriptId: string;
+  status: RenderJobStatus;
+  attempts: number;
+  ghaRunId: string;
+  outputs: Record<string, RenderJobOutput> | null;
+  qa: { passed: boolean; failed: string[]; checks: Array<{ name: string; passed: boolean; detail: string; severity: string }> } | null;
+  publish: Partial<Record<VideoChannel, { status: 'published' | 'failed'; id?: string | null; error?: string }>> | null;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RenderPublishChannel {
+  channel: VideoChannel;
+  caption: string;
+  recipientId?: string;
+}
+
 export class BackendApi {
   private endpointUrl: string;
 
@@ -914,6 +944,23 @@ export class BackendApi {
 
   async getUsageSummary(idToken: string, days = 30): Promise<UsageSummaryRow[]> {
     return this.post<UsageSummaryRow[]>('getUsageSummaryByRange', idToken, { days });
+  }
+
+  async listRenderJobs(idToken: string): Promise<RenderJob[]> {
+    return this.post<RenderJob[]>('listRenderJobs', idToken);
+  }
+
+  async createRenderJob(idToken: string, script: unknown, force = false): Promise<RenderJob & { reused: boolean }> {
+    return this.post<RenderJob & { reused: boolean }>('createRenderJob', idToken, { script, force });
+  }
+
+  async publishRenderJob(
+    idToken: string,
+    jobId: string,
+    channels: RenderPublishChannel[],
+    approve: boolean,
+  ): Promise<RenderJob> {
+    return this.post<RenderJob>('publishRenderJob', idToken, { jobId, channels, approve });
   }
 }
 

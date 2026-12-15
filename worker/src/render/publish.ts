@@ -6,7 +6,7 @@
  *  - a failure on one channel does not undo or block the others; the job becomes `published` only when every
  *    requested channel has succeeded, otherwise it stays `approved` with the per-channel errors recorded.
  */
-import { authorizeScheduler, json, publicJob, type RenderDeps } from './handlers';
+import { authorizeScheduler, json, publicJob, type CoreResult, type RenderDeps } from './handlers';
 import { getJob, updateJob } from './jobs';
 
 export type VideoChannel = 'instagram' | 'linkedin' | 'telegram' | 'whatsapp';
@@ -32,27 +32,27 @@ interface ChannelResult {
   error?: string;
 }
 
-export async function handleRenderPublish(request: Request, deps: PublishDeps): Promise<Response> {
-  const denied = authorizeScheduler(request, deps);
-  if (denied) return denied;
+export interface PublishInput {
+  job_id?: unknown;
+  approve?: unknown;
+  channels?: Array<{ channel?: unknown; caption?: unknown; recipientId?: unknown }>;
+}
 
-  const body = (await request.json().catch(() => null)) as {
-    job_id?: unknown;
-    approve?: unknown;
-    channels?: Array<{ channel?: unknown; caption?: unknown; recipientId?: unknown }>;
-  } | null;
+/** `ownerUserId`, when given, restricts the job to that user (dashboard path). */
+export async function publishRenderJobCore(deps: PublishDeps, body: PublishInput | null, ownerUserId?: string): Promise<CoreResult> {
+  const fail = (status: number, error: string): CoreResult => ({ status, body: { ok: false, error } });
   if (!body || !Array.isArray(body.channels) || body.channels.length === 0) {
-    return json({ ok: false, error: 'channels[] is required.' }, 400);
+    return fail(400, 'channels[] is required.');
   }
   const job = await getJob(deps.db, String(body.job_id || '').trim());
-  if (!job) return json({ ok: false, error: 'Unknown job.' }, 404);
+  if (!job || (ownerUserId !== undefined && job.user_id !== ownerUserId)) return fail(404, 'Unknown job.');
 
   if (job.status === 'ready' && body.approve === true) {
     await updateJob(deps.db, job.job_id, { status: 'approved' });
     job.status = 'approved';
   }
   if (job.status !== 'approved' && job.status !== 'published') {
-    return json({ ok: false, error: `Job is ${job.status}; it must be ready and approved before publishing.` }, 409);
+    return fail(409, `Job is ${job.status}; it must be ready and approved before publishing.`);
   }
 
   const outputs = (job.outputs_json ? JSON.parse(job.outputs_json) : {}) as Record<string, { signed_url?: string }>;
@@ -62,7 +62,7 @@ export async function handleRenderPublish(request: Request, deps: PublishDeps): 
   for (const entry of body.channels) {
     const channel = String(entry.channel || '') as VideoChannel;
     if (!VIDEO_CHANNELS.includes(channel)) {
-      return json({ ok: false, error: `Unknown channel ${JSON.stringify(entry.channel)}.` }, 400);
+      return fail(400, `Unknown channel ${JSON.stringify(entry.channel)}.`);
     }
     requested.push(channel);
     if (results[channel]?.status === 'published') continue; // never double-post
@@ -92,5 +92,13 @@ export async function handleRenderPublish(request: Request, deps: PublishDeps): 
   const allDone = requested.every((c) => results[c]?.status === 'published');
   if (allDone) await updateJob(deps.db, job.job_id, { status: 'published' });
   const fresh = (await getJob(deps.db, job.job_id))!;
-  return json({ ok: allDone, data: publicJob(fresh) }, allDone ? 200 : 207);
+  return { status: allDone ? 200 : 207, body: { ok: allDone, data: publicJob(fresh) } };
+}
+
+export async function handleRenderPublish(request: Request, deps: PublishDeps): Promise<Response> {
+  const denied = authorizeScheduler(request, deps);
+  if (denied) return denied;
+  const body = (await request.json().catch(() => null)) as PublishInput | null;
+  const r = await publishRenderJobCore(deps, body);
+  return json(r.body, r.status);
 }

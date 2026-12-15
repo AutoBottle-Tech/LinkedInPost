@@ -50,35 +50,37 @@ export function authorizeScheduler(request: Request, deps: RenderDeps): Response
   return null;
 }
 
-export async function handleCreateRenderJob(request: Request, deps: RenderDeps): Promise<Response> {
-  const denied = authorizeScheduler(request, deps);
-  if (denied) return denied;
+export interface CoreResult {
+  status: number;
+  body: { ok: boolean; error?: string; data?: unknown };
+}
 
-  let body: { script?: unknown; userId?: unknown; force?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return json({ ok: false, error: 'Body must be JSON.' }, 400);
-  }
-  const script = body.script;
+const asResponse = (r: CoreResult) => json(r.body, r.status);
+
+/** Shared by the internal HTTP endpoint and the session-authenticated dashboard action. */
+export async function createRenderJobCore(
+  deps: RenderDeps,
+  input: { script?: unknown; userId?: unknown; force?: unknown },
+): Promise<CoreResult> {
+  const script = input.script;
   if (!script || typeof script !== 'object' || Array.isArray(script)) {
-    return json({ ok: false, error: 'script must be a VideoScript JSON object.' }, 400);
+    return { status: 400, body: { ok: false, error: 'script must be a VideoScript JSON object.' } };
   }
   const scriptId = String((script as Record<string, unknown>).id || '').trim();
   if (!scriptId) {
-    return json({ ok: false, error: 'script.id is required.' }, 400);
+    return { status: 400, body: { ok: false, error: 'script.id is required.' } };
   }
   const specText = canonicalJson(script);
   if (new TextEncoder().encode(specText).byteLength > MAX_INLINE_SPEC_BYTES) {
-    return json({ ok: false, error: `script is larger than ${MAX_INLINE_SPEC_BYTES} bytes; inline dispatch is limited.` }, 413);
+    return { status: 413, body: { ok: false, error: `script is larger than ${MAX_INLINE_SPEC_BYTES} bytes; inline dispatch is limited.` } };
   }
-  const userId = String(body.userId || '').trim();
+  const userId = String(input.userId || '').trim();
   const specHash = await sha256Hex(specText);
 
-  if (!body.force) {
+  if (!input.force) {
     const existing = await findActiveJobBySpec(deps.db, userId, specHash);
     if (existing) {
-      return json({ ok: true, data: { ...publicJob(existing), reused: true } });
+      return { status: 200, body: { ok: true, data: { ...publicJob(existing), reused: true } } };
     }
   }
 
@@ -91,11 +93,23 @@ export async function handleCreateRenderJob(request: Request, deps: RenderDeps):
   } catch (error) {
     const message = error instanceof Error ? error.message : 'dispatch failed';
     await updateJob(deps.db, jobId, { status: 'failed', error: `dispatch: ${message}` });
-    return json({ ok: false, error: message, data: { jobId } }, 502);
+    return { status: 502, body: { ok: false, error: message, data: { jobId } } };
   }
   await updateJob(deps.db, jobId, { incrementAttempts: true });
   const row = (await getJob(deps.db, jobId))!;
-  return json({ ok: true, data: { ...publicJob(row), reused: false } }, 202);
+  return { status: 202, body: { ok: true, data: { ...publicJob(row), reused: false } } };
+}
+
+export async function handleCreateRenderJob(request: Request, deps: RenderDeps): Promise<Response> {
+  const denied = authorizeScheduler(request, deps);
+  if (denied) return denied;
+  let body: { script?: unknown; userId?: unknown; force?: unknown };
+  try {
+    body = await request.json();
+  } catch {
+    return json({ ok: false, error: 'Body must be JSON.' }, 400);
+  }
+  return asResponse(await createRenderJobCore(deps, body));
 }
 
 export async function handleRenderCallback(request: Request, deps: RenderDeps): Promise<Response> {
