@@ -1,0 +1,67 @@
+name: Video Render
+
+# Phase 1 MVP: manual render of a VideoScript JSON to master + variants + QA + manifest.
+# Output is uploaded as a workflow artifact for human review; nothing is published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_path:
+        description: Path to a VideoScript JSON file in this repo
+        required: true
+        default: video/examples/reel_short.example.json
+      tts:
+        description: TTS provider (espeak is a robotic dry-run voice, not for publishing)
+        required: true
+        default: espeak
+        type: choice
+        options: [espeak, silent, openai]
+
+concurrency:
+  group: video-render-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: pip install -r video/requirements.txt
+
+      - name: Unit tests
+        run: python -m pytest video -q
+
+      - name: Validate script
+        run: python -m video validate "${{ inputs.script_path }}"
+
+      - name: Render
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python -m video render "${{ inputs.script_path }}" --out video/out --tts "${{ inputs.tts }}"
+
+      - name: Upload render
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-render
+          path: |
+            video/out/master.mp4
+            video/out/whatsapp.mp4
+            video/out/telegram.mp4
+            video/out/thumbnail.jpg
+            video/out/captions.srt
+            video/out/manifest.json
+            video/out/qa.json
+          retention-days: 14
