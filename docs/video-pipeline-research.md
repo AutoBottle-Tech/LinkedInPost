@@ -373,6 +373,10 @@ Still open (cannot be resolved from this sandbox or needs a human decision):
 * Instagram and LinkedIn app review and API access, TTS vendor and price, voice consent, faceless vs avatar: need the owner's decision.
 * WhisperX on Actions: model downloads are not reachable from the dev sandbox, so it was not benchmarked. MVP uses TTS-duration word timing instead (approximate).
 
+### Live-channel video publishers: review status (2026-12-15)
+
+The official docs on developers.facebook.com, learn.microsoft.com and core.telegram.org could not be fetched in this sandbox (host not allowed), so the publishers were NOT re-verified against them. Only change made: Instagram container polling also requests `status` so an ERROR carries Meta's error subcode (listed in Meta's IG Container reference, seen via search snippet only). Still unverified: Reel size/duration limits and whether to poll once per minute, LinkedIn part size, ETag format, `uploadedPartIds` and status values, WhatsApp 16 MB / codec limits, Telegram's separate limit for URL-fetched media, and whether blocking polling (up to 5 min) should move to an alarm-driven step.
+
 ### Phase 1: built
 
 Code is in `video/` (Python, run in GitHub Actions):
