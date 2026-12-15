@@ -14,7 +14,7 @@ from pathlib import Path
 from . import __version__
 from .captions import Word, build_ass, build_srt, chunk_words, word_timings
 from .profiles import (
-    MASTER_FPS, MASTER_H, MASTER_W, PALETTE, PROFILES, LOUDNESS_TARGET_LUFS, WHATSAPP_MAX_BYTES,
+    LINKEDIN_CROP_H, LINKEDIN_CROP_Y, MASTER_FPS, MASTER_H, MASTER_W, PALETTE, PROFILES, LOUDNESS_TARGET_LUFS, WHATSAPP_MAX_BYTES,
 )
 from .qa import run_qa
 from .schema import Scene, VideoScript
@@ -110,7 +110,7 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
     work.mkdir()
 
     # 1. Per-line TTS and real scene durations (a scene grows if its line does not fit).
-    scenes_meta, wavs, words_all, onscreen = [], [], [], []
+    scenes_meta, wavs, scene_words, onscreen = [], [], [], []
     t = 0.0
     for i, sc in enumerate(script.scenes):
         declared = sc.end_s - sc.start_s
@@ -123,7 +123,7 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
         else:
             _ff(["-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", f"{dur:.3f}", str(padded)])
         wavs.append(padded)
-        words_all += word_timings(sc.voiceover, t, vo_dur) if vo_dur else []
+        scene_words.append(word_timings(sc.voiceover, t, vo_dur) if vo_dur else [])
         if sc.on_screen_text:
             onscreen.append((t, t + dur, sc.on_screen_text.text, sc.on_screen_text.position))
         clip = work / f"clip_{sc.id}.mp4"
@@ -157,7 +157,8 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
     norm = loudnorm(audio_src, work / "final.wav")
 
     # 3. Captions (burned in; SRT written as a sidecar for channels that take one, never both).
-    chunks = chunk_words(words_all, script.captions.max_words_per_line, profile.caption_max_chars)
+    # Chunk per scene: a caption must never straddle a scene boundary, or words show before they are spoken.
+    chunks = [c for words in scene_words for c in chunk_words(words, script.captions.max_words_per_line, profile.caption_max_chars)]
     (work / "captions.ass").write_text(build_ass(chunks, onscreen, script.captions.highlight == "word", font))
     (out_dir / "captions.srt").write_text(build_srt(chunks))
 
@@ -178,6 +179,11 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
              "-maxrate", f"{vkbps}k", "-bufsize", f"{vkbps * 2}k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
              "-movflags", "+faststart", str(wa)])
         variants["whatsapp"] = wa.name
+    if "linkedin" in script.channels:
+        li = out_dir / "linkedin_4x5.mp4"
+        _ff(["-i", str(master), "-vf", f"crop={MASTER_W}:{LINKEDIN_CROP_H}:0:{LINKEDIN_CROP_Y}", "-c:v", "libx264",
+             "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(li)])
+        variants["linkedin"] = li.name
     if "telegram" in script.channels:
         tg = out_dir / "telegram.mp4"
         shutil.copy(master, tg)

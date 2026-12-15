@@ -16,7 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 
 SIGNED_URL_TTL = timedelta(days=7)
-UPLOAD_FILES = ("master.mp4", "whatsapp.mp4", "telegram.mp4", "thumbnail.jpg", "captions.srt", "manifest.json", "qa.json")
+UPLOAD_FILES = ("master.mp4", "linkedin_4x5.mp4", "whatsapp.mp4", "telegram.mp4", "thumbnail.jpg", "captions.srt", "manifest.json", "qa.json")
 
 
 def sign_callback(secret: str, body: str, now: int | None = None) -> str:
