@@ -26,6 +26,7 @@ import {
 } from './scheduled-publish';
 
 import { generateQuickChangePreview, generateVariantsPreview } from './generation/service';
+import { parseGenerationFormat, serializeCarouselPlans, CarouselPlansSchema } from './generation/carousel';
 import { callGenerationWorker, isGenerationWorkerConfigured } from './generation/generationWorkerClient';
 import { coerceVariantList } from './generation/normalize';
 import { SheetsGateway, coerceBulkCampaignPostsFromPayload } from './persistence/drafts';
@@ -36,6 +37,7 @@ import {
   listNewsResearchHistory,
   pruneOldNewsSnapshots,
 } from './persistence/pipeline-db';
+import { AppError, classifyError } from './db/apiErrors';
 import { buildServices } from './services';
 import { requireTopicId } from './persistence/pipeline-db/mappers';
 import { searchNewsResearch } from './researcher/search';
@@ -43,9 +45,11 @@ import { getNewsProviderKeyStatus, normalizeNewsResearchStored } from './researc
 import type { NewsResearchStored } from './researcher/types';
 import type { SheetRow } from './generation/types';
 import { upsertUser, completeUserOnboarding, setUserSpreadsheetId, setUserTenantSettings, listAllUserTenantSettings } from './db/users';
-import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegration, getSocialIntegration, PublicIntegration } from './db/socialIntegrations';
+import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegration, getSocialIntegration, markSocialIntegrationNeedsReauth, listExpiringIntegrations, updateIntegrationToken, PublicIntegration } from './db/socialIntegrations';
 import { getUsageSummary } from './db/llm-usage';
-import { MAX_IMAGES_PER_POST, parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
+import { parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
+import { deleteTopicRow } from './persistence/deleteTopicRow';
+import { resolvePublishImages } from './media/publishImages';
 import { tryResolveDevGoogleAuthBypassSession } from './plugins/dev-google-auth-bypass';
 import { GOOGLE_MODEL_DEFAULT, resolveAllowedGoogleModelIds, resolveEffectiveGoogleModel } from './google-model-policy';
 import { shareFileWithUser } from './google/drivePermissions';
@@ -368,6 +372,8 @@ interface ApiEnvelope<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  code?: string;
+  message?: string;
 }
 
 interface RequestPayload {
@@ -610,6 +616,10 @@ export default {
     }
 
     if (request.method === 'GET') {
+      if (url.pathname === '/health') {
+        return jsonResponse({ ok: true }, 200, corsHeaders);
+      }
+
       if (url.pathname === '/') {
         return jsonResponse({ ok: true, data: { status: 'ok', backend: 'cloudflare-worker' } }, 200, corsHeaders);
       }
@@ -690,11 +700,13 @@ export default {
       const data = await dispatchAction(action, payload ?? {}, session, storedConfig, env, sheets, pipeline, request);
       return jsonResponse({ ok: true, data }, 200, corsHeaders);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected backend error.';
-      return jsonResponse({ ok: false, error: message }, 400, corsHeaders);
+      console.error('[request] failed:', error instanceof Error ? error.stack || error.message : error);
+      const { code, message } = classifyError(error);
+      return jsonResponse({ ok: false, error: message, code, message }, 400, corsHeaders);
     }
   },
   scheduled(_event, env, ctx) {
+    ctx.waitUntil(refreshExpiringInstagramTokens(env).catch((e) => console.error('[cron] instagram refresh failed:', e)));
     ctx.waitUntil(
       pruneOldNewsSnapshots(
         env.PIPELINE_DB,
@@ -759,6 +771,30 @@ async function renderPublishDeps(env: Env): Promise<PublishDeps> {
       },
     },
   };
+}
+
+/** Refresh Instagram long-lived tokens that expire within 10 days; flag needs_reauth on failure. */
+async function refreshExpiringInstagramTokens(env: Env): Promise<void> {
+  const horizon = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+  const rows = await listExpiringIntegrations(env.PIPELINE_DB, 'instagram', horizon);
+  if (rows.length === 0) return;
+  const key = requireSecretEncryptionKey(env);
+  for (const row of rows) {
+    try {
+      const token = await decryptSecret(row.access_token_enc, key, 'Instagram token could not be decrypted.');
+      const res = await fetch(
+        `https://graph.instagram.com/refresh_access_token?${new URLSearchParams({ grant_type: 'ig_refresh_token', access_token: token }).toString()}`,
+      );
+      const body = (await res.json().catch(() => null)) as MetaTokenResponse | null;
+      const next = String(body?.access_token || '').trim();
+      if (!res.ok || !next) throw new Error(`Instagram token refresh failed with status ${res.status}.`);
+      const expiresIn = body?.expires_in && body.expires_in > 0 ? body.expires_in : 60 * 24 * 60 * 60;
+      await updateIntegrationToken(env.PIPELINE_DB, row.user_id, 'instagram', await encryptSecret(next, key), new Date(Date.now() + expiresIn * 1000).toISOString());
+    } catch (error) {
+      console.error('[cron] instagram token refresh failed for a user:', error instanceof Error ? error.message : 'unknown');
+      await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, row.user_id, 'instagram').catch(() => undefined);
+    }
+  }
 }
 
 async function verifySchedulerSecret(request: Request, env: Env): Promise<Response | null> {
@@ -920,7 +956,7 @@ async function dispatchAction(
   switch (action) {
     case 'bootstrap': {
       const llmSettings = storedConfig.spreadsheetId
-        ? await seedLlmSettingsIfEmpty(env.PIPELINE_DB, storedConfig.spreadsheetId, storedConfig, GOOGLE_MODEL_DEFAULT)
+        ? await seedLlmSettingsIfEmpty(env.PIPELINE_DB, workspaceIdOf(storedConfig, env), storedConfig, GOOGLE_MODEL_DEFAULT)
         : undefined;
       const publicConfig = toPublicConfig(storedConfig, env);
       const [integrations, userRow] = await Promise.all([
@@ -1051,8 +1087,7 @@ async function dispatchAction(
       };
     }
     case 'getLlmSettings': {
-      ensureSpreadsheetConfigured(storedConfig);
-      const settings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, storedConfig.spreadsheetId, storedConfig, GOOGLE_MODEL_DEFAULT);
+      const settings = await seedLlmSettingsIfEmpty(env.PIPELINE_DB, workspaceIdOf(storedConfig, env), storedConfig, GOOGLE_MODEL_DEFAULT);
       return settings;
     }
     case 'getUsageSummary': {
@@ -1073,7 +1108,6 @@ async function dispatchAction(
     }
     case 'saveLlmSetting': {
       ensureAdmin(session);
-      ensureSpreadsheetConfigured(storedConfig);
       const key = String(payload.key || '').trim() as LlmSettingKey;
       if (!(LLM_SETTING_KEYS as readonly string[]).includes(key)) {
         throw new Error(`Unknown LLM setting key: ${key}`);
@@ -1090,7 +1124,7 @@ async function dispatchAction(
       if (!isLlmProviderConfigured(env, provider as import('./llm/types').LlmProviderId)) {
         throw new Error(`Provider "${provider}" is not configured in this Worker environment.`);
       }
-      await setLlmSettingInD1(env.PIPELINE_DB, storedConfig.spreadsheetId, key, { provider: provider as import('./llm/types').LlmProviderId, model });
+      await setLlmSettingInD1(env.PIPELINE_DB, workspaceIdOf(storedConfig, env), key, { provider: provider as import('./llm/types').LlmProviderId, model });
       return { ok: true, key, provider, model };
     }
     case 'getRows': {
@@ -1108,14 +1142,12 @@ async function dispatchAction(
       }
     }
     case 'generateQuickChange':
-      ensureSpreadsheetConfigured(storedConfig);
       return generateQuickChangePreview(env, storedConfig, payload, (templateId) =>
-        sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId),
+        storedConfig.spreadsheetId ? sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId) : Promise.resolve(null),
       );
     case 'generateVariantsPreview':
-      ensureSpreadsheetConfigured(storedConfig);
       return generateVariantsPreview(env, storedConfig, payload, (templateId) =>
-        sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId),
+        storedConfig.spreadsheetId ? sheets.getPostTemplateRulesById(storedConfig.spreadsheetId, templateId) : Promise.resolve(null),
       );
     case 'saveDraftVariants':
       return pipeline.saveDraftVariants(
@@ -1175,7 +1207,7 @@ async function dispatchAction(
         String(payload.emailSubject || ''),
       );
     case 'createDraftFromPublished':
-      ensureSpreadsheetConfigured(storedConfig);
+      ensureSheetsConfigured(storedConfig);
       return pipeline.createDraftFromPublished(
         sheets,
         storedConfig.spreadsheetId,
@@ -1196,15 +1228,19 @@ async function dispatchAction(
         String(payload.postTime || ''),
       );
     case 'deleteRow': {
-      ensureSpreadsheetConfigured(storedConfig);
       const rowToDelete = coerceSheetRow(payload.row);
       const topicIdToDelete = requireTopicId(rowToDelete);
       await deleteGcsObjectsForTopicRow(env, rowToDelete);
-      await Promise.all([
-        pipeline.deletePipelineRow(storedConfig.spreadsheetId, topicIdToDelete),
-        deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, storedConfig.spreadsheetId, topicIdToDelete),
-      ]);
-      return sheets.deleteRow(storedConfig.spreadsheetId, rowToDelete);
+      return deleteTopicRow({
+        deleteLocal: () =>
+          Promise.all([
+            pipeline.deletePipelineRow(storedConfig.spreadsheetId, topicIdToDelete),
+            deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, storedConfig.spreadsheetId, topicIdToDelete),
+          ]),
+        deleteSheet: storedConfig.spreadsheetId
+          ? () => sheets.deleteRow(storedConfig.spreadsheetId, rowToDelete)
+          : undefined,
+      });
     }
     case 'saveConfig':
       ensureAdmin(session);
@@ -1247,14 +1283,14 @@ async function dispatchAction(
       }
     }
     case 'createPostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
+      ensureSheetsConfigured(storedConfig);
       return sheets.createPostTemplate(
         storedConfig.spreadsheetId,
         String(payload.name || '').trim(),
         String(payload.rules ?? ''),
       );
     case 'updatePostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
+      ensureSheetsConfigured(storedConfig);
       return sheets.updatePostTemplate(
         storedConfig.spreadsheetId,
         String(payload.templateId || '').trim(),
@@ -1262,7 +1298,7 @@ async function dispatchAction(
         String(payload.rules ?? ''),
       );
     case 'deletePostTemplate':
-      ensureSpreadsheetConfigured(storedConfig);
+      ensureSheetsConfigured(storedConfig);
       return sheets.deletePostTemplate(storedConfig.spreadsheetId, String(payload.templateId || '').trim());
     case 'saveGenerationTemplateId':
       return pipeline.saveGenerationTemplateId(
@@ -1304,13 +1340,10 @@ async function dispatchAction(
     case 'triggerGithubAction':
       return triggerGithubAction(env, storedConfig, payload);
     case 'publishContent':
-      ensureSpreadsheetConfigured(storedConfig);
       return publishContent(env, session.userId, storedConfig, payload, sheets, pipeline);
     case 'cancelScheduledPublish':
-      ensureSpreadsheetConfigured(storedConfig);
       return handleCancelScheduledPublishDispatch(env, payload);
     case 'searchNewsResearch':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
         throw new Error('News research is disabled for this deployment.');
       }
@@ -1321,7 +1354,7 @@ async function dispatchAction(
         storedConfig.spreadsheetId,
       );
     case 'bulkImportCampaign':
-      ensureSpreadsheetConfigured(storedConfig);
+      ensureSheetsConfigured(storedConfig);
       if (!FEATURE_CAMPAIGN) {
         throw new Error('Campaign import is disabled for this deployment.');
       }
@@ -1331,7 +1364,6 @@ async function dispatchAction(
         coerceBulkCampaignPostsFromPayload(payload),
       );
     case 'listNewsResearchHistory':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
         throw new Error('News research is disabled for this deployment.');
       }
@@ -1345,7 +1377,6 @@ async function dispatchAction(
         });
       }
     case 'getNewsResearchSnapshot':
-      ensureSpreadsheetConfigured(storedConfig);
       if (!FEATURE_NEWS_RESEARCH) {
         throw new Error('News research is disabled for this deployment.');
       }
@@ -1381,7 +1412,6 @@ async function dispatchAction(
       if (!FEATURE_CONTENT_REVIEW) {
         throw new Error('Content review is disabled for this deployment.');
       }
-      ensureSpreadsheetConfigured(storedConfig);
       const baseRow = coerceSheetRow(payload.row);
       const editorText = String(payload.editorText ?? '');
       const urlsRaw = payload.selectedImageUrls;
@@ -1421,13 +1451,18 @@ async function dispatchAction(
       if (!FEATURE_CONTENT_FLOW) {
         throw new Error('Generation worker integration is disabled for this deployment.');
       }
-      ensureSpreadsheetConfigured(storedConfig);
       if (!isGenerationWorkerConfigured(env)) {
         throw new Error('GENERATION_WORKER_URL is not configured. Set it in Worker environment.');
       }
+      // D1-only workspaces (no Google Sheet) look the row up directly in D1.
+      const findRowForCarousel = (topicId: string) =>
+        findRowForCarouselImpl(pipeline, sheets, storedConfig.spreadsheetId, topicId);
+      const { format: rawFormat, ...genPayload } = payload as Record<string, unknown>;
+      const genFormat = parseGenerationFormat(rawFormat);
       const genResult = await callGenerationWorker(env, {
         spreadsheetId: storedConfig.spreadsheetId,
-        ...(payload as Record<string, unknown>),
+        ...genPayload,
+        ...(genFormat ? { format: genFormat } : {}),
         ...(storedConfig.imageGen ? { imageGen: storedConfig.imageGen } : {}),
       } as Parameters<typeof callGenerationWorker>[1]);
 
@@ -1449,7 +1484,34 @@ async function dispatchAction(
         }
       }
 
+      // Persist (or clear, for single-format runs) carousel plans so they survive reload.
+      if (topicIdForSave) {
+        try {
+          const rowForPlans = await findRowForCarousel(topicIdForSave);
+          if (rowForPlans) {
+            await pipeline.saveCarouselPlans(
+              storedConfig.spreadsheetId,
+              rowForPlans,
+              genFormat === 'carousel' ? serializeCarouselPlans(genResult.carouselPlans) : '',
+            );
+          }
+        } catch (e) {
+          console.error('[auto-save carouselPlans]', e);
+        }
+      }
+
       return genResult;
+    }
+    case 'saveCarouselPlans': {
+      const findRowForCarousel = (id: string) =>
+        findRowForCarouselImpl(pipeline, sheets, storedConfig.spreadsheetId, id);
+      const topicId = String(payload.topicId || '').trim();
+      if (!topicId) throw new Error('topicId is required.');
+      const parsed = CarouselPlansSchema.safeParse(payload.carouselPlans ?? []);
+      if (!parsed.success) throw new Error('Invalid carouselPlans payload.');
+      const row = await findRowForCarousel(topicId);
+      if (!row) throw new Error(`Row not found for topicId: ${topicId}`);
+      return pipeline.saveCarouselPlans(storedConfig.spreadsheetId, row, serializeCarouselPlans(parsed.data));
     }
     case 'getPatternAssignment': {
       return handleGetPatternAssignment(pipeline, storedConfig.spreadsheetId, payload);
@@ -1603,6 +1665,38 @@ async function dispatchAction(
   }
 }
 
+function isPastExpiry(iso: string | null | undefined): boolean {
+  const t = Date.parse(String(iso || ''));
+  return Number.isFinite(t) && t <= Date.now();
+}
+
+/** Typed errors come from integrations (package A); match by name so this compiles either way. */
+function isAuthRejection(error: unknown, name: string): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === name) return true;
+  return name === 'InstagramAuthError' && /\b(190|OAuthException)\b/.test(error.message);
+}
+
+/** Alt text from the first sentence of the caption (fallback: topic). */
+function deriveAltText(caption: string, topic: string): string {
+  const clean = caption.replace(/#\w+/g, '').replace(/\s+/g, ' ').trim();
+  const first = clean.split(/(?<=[.!?])\s/)[0] || '';
+  const text = (first || topic || '').trim();
+  return text.length > 400 ? `${text.slice(0, 397)}...` : text;
+}
+
+/** Workspace key for D1-only features (LLM settings etc.) when no Google Sheet is connected. */
+function workspaceIdOf(config: StoredConfig, env: Env): string {
+  return String(config.spreadsheetId || env.DEV_SPREADSHEET_ID || '').trim() || 'default';
+}
+
+/** Throws a coded error when the action genuinely needs a connected Google Sheet. */
+function ensureSheetsConfigured(config: StoredConfig): void {
+  if (!config.spreadsheetId) {
+    throw new AppError('SHEETS_NOT_CONFIGURED', 'This action needs a connected Google Sheet. Connect one from the Connections page, or keep working without it.');
+  }
+}
+
 function ensureSpreadsheetConfigured(config: StoredConfig): void {
   if (!config.spreadsheetId) {
     throw new Error('Missing spreadsheet configuration. Ask an admin to configure the shared workspace.');
@@ -1613,6 +1707,23 @@ function ensureAdmin(session: VerifiedSession): void {
   if (!session.isAdmin) {
     throw new Error('Only admin users can change shared configuration.');
   }
+}
+
+/** Sheet-backed lookup with D1 fallback (mirrors getRows) so D1-only/dev workspaces work. */
+async function findRowForCarouselImpl(
+  pipeline: PipelineStore,
+  sheets: SheetsGateway,
+  spreadsheetId: string,
+  topicId: string,
+): Promise<SheetRow | null> {
+  if (String(spreadsheetId || '').trim()) {
+    try {
+      return await pipeline.getRowByTopicId(sheets, spreadsheetId, topicId);
+    } catch (e) {
+      console.error('[carousel] Sheets lookup failed, falling back to D1:', e);
+    }
+  }
+  return (await pipeline.getRowsByUserId()).find((r) => r.topicId === topicId) ?? null;
 }
 
 export function coerceSheetRow(value: unknown): SheetRow {
@@ -2138,7 +2249,8 @@ async function handleLinkedInCallback(request: Request, env: Env): Promise<Respo
   }
 
   try {
-    const accessToken = await exchangeLinkedInCodeForToken(code, oauthState.redirectUri, env);
+    const linkedinToken = await exchangeLinkedInCodeForToken(code, oauthState.redirectUri, env);
+    const accessToken = linkedinToken.accessToken;
     const personUrn = await fetchLinkedInPersonUrn(accessToken);
     await persistLinkedInConnection(env, accessToken, personUrn);
     // Also store per-user token in D1
@@ -2151,8 +2263,8 @@ async function handleLinkedInCallback(request: Request, env: Env): Promise<Respo
       profilePicture: '',
       accessTokenEnc: await encryptSecret(accessToken, encKey),
       refreshTokenEnc: '',
-      tokenExpiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(), // 60 days
-      scopes: 'openid profile w_member_social r_basicprofile',
+      tokenExpiresAt: new Date(Date.now() + (linkedinToken.expiresIn && linkedinToken.expiresIn > 0 ? linkedinToken.expiresIn : 60 * 24 * 60 * 60) * 1000).toISOString(),
+      scopes: String(linkedinToken.scope || '').replace(/,/g, ' ').trim() || LINKEDIN_OAUTH_SCOPE,
     }).catch(() => undefined);
     return oauthPopupResponse(oauthState.origin, {
       source: 'channel-bot-oauth',
@@ -2214,7 +2326,8 @@ async function handleInstagramCallback(request: Request, env: Env): Promise<Resp
   }
 
   try {
-    const accessToken = await exchangeInstagramCodeForLongLivedToken(code, oauthState.redirectUri, env);
+    const igToken = await exchangeInstagramCodeForLongLivedToken(code, oauthState.redirectUri, env);
+    const accessToken = igToken.token;
     const instagramAccount = await fetchInstagramAccount(accessToken);
     await persistInstagramConnection(env, accessToken, instagramAccount.userId, instagramAccount.username);
     // Also store per-user token in D1
@@ -2227,8 +2340,8 @@ async function handleInstagramCallback(request: Request, env: Env): Promise<Resp
       profilePicture: '',
       accessTokenEnc: await encryptSecret(accessToken, encKey),
       refreshTokenEnc: '',
-      tokenExpiresAt: new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(), // 60 days
-      scopes: 'instagram_basic,instagram_content_publish,pages_show_list',
+      tokenExpiresAt: new Date(Date.now() + (igToken.expiresIn && igToken.expiresIn > 0 ? igToken.expiresIn : 60 * 24 * 60 * 60) * 1000).toISOString(),
+      scopes: INSTAGRAM_OAUTH_SCOPE,
     }).catch(() => undefined);
     return oauthPopupResponse(oauthState.origin, {
       source: 'channel-bot-oauth',
@@ -2415,7 +2528,7 @@ async function handleGmailCallback(request: Request, env: Env): Promise<Response
   }
 }
 
-async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, env: Env): Promise<string> {
+async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, env: Env): Promise<{ accessToken: string; expiresIn?: number; scope?: string }> {
   const response = await fetch('https://www.linkedin.com/oauth/v2/accessToken', {
     method: 'POST',
     headers: {
@@ -2436,7 +2549,7 @@ async function exchangeLinkedInCodeForToken(code: string, redirectUri: string, e
     throw new Error(payload?.error_description || payload?.error || `LinkedIn token exchange failed with status ${response.status}.`);
   }
 
-  return accessToken;
+  return { accessToken, expiresIn: payload?.expires_in, scope: payload?.scope };
 }
 
 async function exchangeGmailCodeForToken(code: string, redirectUri: string, env: Env): Promise<{ access_token: string; refresh_token?: string }> {
@@ -2513,7 +2626,7 @@ async function fetchGmailProfile(accessToken: string): Promise<{ email: string }
   return { email };
 }
 
-async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri: string, env: Env): Promise<string> {
+async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri: string, env: Env): Promise<{ token: string; expiresIn?: number }> {
   const shortResponse = await fetch('https://api.instagram.com/oauth/access_token', {
     method: 'POST',
     body: new URLSearchParams({
@@ -2540,7 +2653,9 @@ async function exchangeInstagramCodeForLongLivedToken(code: string, redirectUri:
   );
   const longPayload = (await longResponse.json().catch(() => null)) as MetaTokenResponse | null;
   const longToken = String(longPayload?.access_token || '').trim();
-  return longResponse.ok && longToken ? longToken : shortToken;
+  return longResponse.ok && longToken
+    ? { token: longToken, expiresIn: longPayload?.expires_in }
+    : { token: shortToken, expiresIn: 60 * 60 };
 }
 
 async function fetchInstagramAccount(accessToken: string): Promise<{ userId: string; username: string }> {
@@ -3271,29 +3386,6 @@ export async function executeScheduledPublish(env: Env, task: ScheduledPublishTa
   );
 }
 
-function resolvePublishImageUrls(payload: Record<string, unknown>, row: SheetRow): string[] {
-  const raw = payload.imageUrls;
-  if (Array.isArray(raw) && raw.length > 0) {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const x of raw) {
-      const u = String(x || '').trim();
-      if (u && !seen.has(u)) {
-        seen.add(u);
-        out.push(u);
-      }
-    }
-    if (out.length > 0) {
-      return out.slice(0, MAX_IMAGES_PER_POST);
-    }
-  }
-  const one = String(payload.imageUrl || '').trim();
-  if (one) {
-    return [one];
-  }
-  return parseRowImageUrls(row);
-}
-
 async function publishContent(
   env: Env,
   userId: string,
@@ -3317,7 +3409,7 @@ async function publishContent(
     ? normalizeTelegramChatId(rawRecipientId)
     : normalizePhoneNumber(rawRecipientId);
   const message = String(payload.message || row.selectedText || '').trim();
-  const imageUrls = resolvePublishImageUrls(payload, row);
+  const { urls: imageUrls, altTexts: imageAltTexts } = resolvePublishImages(payload, row);
   const publishedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
   async function markPublishedForChannel(): Promise<void> {
@@ -3335,6 +3427,10 @@ async function publishContent(
 
   if (!message) {
     throw new Error('Approved content text is empty. Approve or edit the draft before sending it.');
+  }
+
+  if (channel === 'instagram' && imageUrls.length === 0) {
+    throw new Error('Instagram posts need at least one image. Add or generate an image, then try again.');
   }
 
   const scheduledAt = parseScheduledTimeToTimestamp(row.postTime || '');
@@ -3362,10 +3458,6 @@ async function publishContent(
   }
 
   if (channel === 'instagram') {
-    if (imageUrls.length === 0) {
-      throw new Error('Instagram publishing requires a selected image.');
-    }
-
     // Try per-user D1 token first
     let instagramAccessToken: string | undefined;
     let instagramUserId: string | undefined;
@@ -3410,13 +3502,23 @@ async function publishContent(
       instagramUserId = config.instagramUserId;
     }
 
-    const publishResult = await publishInstagramPost({
-      accessToken: instagramAccessToken,
-      instagramUserId: instagramUserId!,
-      caption: message,
-      imageUrls,
-      altText: row.topic,
-    });
+    let publishResult: Awaited<ReturnType<typeof publishInstagramPost>>;
+    try {
+      publishResult = await publishInstagramPost({
+        accessToken: instagramAccessToken,
+        instagramUserId: instagramUserId!,
+        caption: message,
+        imageUrls,
+        altText: deriveAltText(message, row.topic),
+        altTexts: imageAltTexts,
+      });
+    } catch (error) {
+      if (isAuthRejection(error, 'InstagramAuthError') && userId) {
+        await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'instagram').catch(() => undefined);
+        throw new AppError('TOKEN_EXPIRED', 'Your Instagram connection has expired. Reconnect Instagram on the Connections page and try again.');
+      }
+      throw error;
+    }
 
     await markPublishedForChannel();
 
@@ -3435,6 +3537,13 @@ async function publishContent(
     let linkedinAccessToken: string | undefined;
     let linkedinPersonUrn: string | undefined;
     const userLinkedin = await getSocialIntegration(env.PIPELINE_DB, userId, 'linkedin');
+    if (userLinkedin && !userLinkedin.needs_reauth && isPastExpiry(userLinkedin.token_expires_at)) {
+      await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'linkedin').catch(() => undefined);
+      throw new AppError('LINKEDIN_REAUTH', 'Your LinkedIn connection has expired. Reconnect LinkedIn on the Connections page and try again.');
+    }
+    if (userLinkedin && userLinkedin.needs_reauth) {
+      throw new AppError('LINKEDIN_REAUTH', 'Your LinkedIn connection needs to be reconnected. Reconnect LinkedIn on the Connections page and try again.');
+    }
     if (userLinkedin && !userLinkedin.needs_reauth) {
       try {
         linkedinAccessToken = await decryptSecret(
@@ -3475,13 +3584,23 @@ async function publishContent(
       linkedinPersonUrn = config.linkedinPersonUrn;
     }
 
-    const publishResult = await publishLinkedInPost({
-      accessToken: linkedinAccessToken,
-      personUrn: linkedinPersonUrn!,
-      text: message,
-      imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
-      imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
-    });
+    let publishResult: Awaited<ReturnType<typeof publishLinkedInPost>>;
+    try {
+      publishResult = await publishLinkedInPost({
+        accessToken: linkedinAccessToken,
+        personUrn: linkedinPersonUrn!,
+        text: message,
+        imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
+        imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+        altTexts: imageAltTexts,
+      });
+    } catch (error) {
+      if (isAuthRejection(error, 'LinkedInAuthError') || /\b401\b/.test(error instanceof Error ? error.message : '')) {
+        if (userId) await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'linkedin').catch(() => undefined);
+        throw new AppError('LINKEDIN_REAUTH', 'Your LinkedIn connection has expired. Reconnect LinkedIn on the Connections page and try again.');
+      }
+      throw error;
+    }
 
     await markPublishedForChannel();
 
@@ -3525,6 +3644,7 @@ async function publishContent(
   if (channel === 'gmail') {
     // Try per-user D1 token first
     let accessToken: string | undefined;
+    let usedUserGmail = false;
     const userGmail = await getSocialIntegration(env.PIPELINE_DB, userId, 'gmail');
     if (userGmail && !userGmail.needs_reauth) {
       try {
@@ -3533,6 +3653,7 @@ async function publishContent(
           requireSecretEncryptionKey(env),
           'Gmail token could not be decrypted.',
         );
+        usedUserGmail = true;
       } catch {
         // Fall through to shared config
       }
@@ -3582,14 +3703,33 @@ async function publishContent(
       sendResult = await sendGmailMessage(gmailRequest);
     } catch (error) {
       if (error instanceof GmailAuthError) {
-        const newAccessToken = await refreshGmailAccessToken(env, config);
         const encryptionKey = requireSecretEncryptionKey(env);
-        const nextConfig: StoredConfig = {
-          ...config,
-          gmailAccessTokenCiphertext: await encryptSecret(newAccessToken, encryptionKey),
-          gmailAccessToken: undefined,
-        };
-        await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+        let newAccessToken: string;
+        if (usedUserGmail && userGmail) {
+          try {
+            const refreshToken = userGmail.refresh_token_enc
+              ? await decryptSecret(userGmail.refresh_token_enc, encryptionKey, GMAIL_TOKEN_REAUTH_MESSAGE)
+              : '';
+            if (!refreshToken) throw new Error(GMAIL_TOKEN_REAUTH_MESSAGE);
+            newAccessToken = await refreshGmailAccessToken(env, { ...config, gmailRefreshTokenCiphertext: undefined, gmailRefreshToken: refreshToken });
+          } catch (refreshError) {
+            console.error('[gmail] per-user refresh failed:', refreshError);
+            await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'gmail').catch(() => undefined);
+            throw new AppError('TOKEN_EXPIRED', 'Your Gmail connection has expired. Reconnect Gmail on the Connections page and try again.');
+          }
+          await env.PIPELINE_DB
+            .prepare(`UPDATE social_integrations SET access_token_enc = ?1, token_expires_at = ?2, updated_at = datetime('now') WHERE user_id = ?3 AND provider = 'gmail'`)
+            .bind(await encryptSecret(newAccessToken, encryptionKey), new Date(Date.now() + 55 * 60 * 1000).toISOString(), userId)
+            .run();
+        } else {
+          newAccessToken = await refreshGmailAccessToken(env, config);
+          const nextConfig: StoredConfig = {
+            ...config,
+            gmailAccessTokenCiphertext: await encryptSecret(newAccessToken, encryptionKey),
+            gmailAccessToken: undefined,
+          };
+          await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+        }
         sendResult = await sendGmailMessage({ ...gmailRequest, accessToken: newAccessToken });
       } else {
         throw error;
@@ -4262,7 +4402,13 @@ async function promoteDraftImageUrl(env: Env, payload: Record<string, unknown>):
     throw new Error('Image URL is required.');
   }
 
-  const asset = await fetchImageAsset(normalizeDeliveryImageUrl(sourceUrl));
+  let asset: Awaited<ReturnType<typeof fetchImageAsset>>;
+  try {
+    asset = await fetchImageAsset(normalizeDeliveryImageUrl(sourceUrl));
+  } catch (error) {
+    console.error('[promoteDraftImageUrl] image fetch failed:', error);
+    throw new AppError('IMAGE_FETCH_FAILED', 'We could not download that image. Try again or pick a different image.');
+  }
   const imageUrl = await uploadBytesToGcs(env, gcsObjectPrefixFromTopicId(topicId), 1, asset.bytes, asset.contentType);
   return { imageUrl };
 }

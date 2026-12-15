@@ -36,7 +36,7 @@ export async function findPattern(
 
   // Step 1: deterministic tag pre-filter → top-K candidates
   const channelFiltered = all.filter(
-    (p) => p.tags.channels.length === 0 || p.tags.channels.includes(report.channel),
+    (p) => p.tags.channels.length === 0 || p.tags.channels.includes(report.channel.toLowerCase()),
   );
   const candidates = channelFiltered.length >= 2 ? channelFiltered : all;
 
@@ -85,16 +85,16 @@ Return JSON with this exact shape:
       maxOutputTokens: 512,
     });
 
-    const primary = repo.getById(result.primaryId) ? result.primaryId : candidates[0].id;
-    const runnerUp = repo.getById(result.runnerUpId) && result.runnerUpId !== primary
+    const primary = typeof result?.primaryId === 'string' && repo.getById(result.primaryId) ? result.primaryId : candidates[0].id;
+    const runnerUp = typeof result.runnerUpId === 'string' && repo.getById(result.runnerUpId) && result.runnerUpId !== primary
       ? result.runnerUpId
       : candidates.find((p) => p.id !== primary)?.id ?? primary;
 
     return {
       primaryId: primary,
       runnerUpId: runnerUp,
-      rationale: result.rationale ?? '',
-      confidence: result.confidence ?? 0.8,
+      rationale: typeof result.rationale === 'string' ? result.rationale : '',
+      confidence: typeof result.confidence === 'number' ? Math.min(1, Math.max(0, result.confidence)) : 0.8,
     };
   } catch {
     return { primaryId: candidates[0].id, runnerUpId: candidates[1]?.id ?? candidates[0].id, rationale: 'LLM ranking failed — fallback', confidence: 0.5 };

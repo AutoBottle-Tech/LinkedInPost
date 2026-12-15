@@ -36,6 +36,8 @@ export interface SheetRow {
    * Optional generation model override. Plain Gemini model id or JSON `{"provider":"grok"|"gemini","model":"..."}`.
    */
   topicGenerationModel?: string;
+  /** JSON of persisted carousel slide plans (worker `saveCarouselPlans` / generation auto-save). */
+  carouselPlansJson?: string;
 }
 
 /** Columns L / M / T updated with variant slots when saving from the editor so the Topics preview matches. */

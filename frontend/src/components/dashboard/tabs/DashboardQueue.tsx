@@ -21,9 +21,10 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { type PendingScheduledPublish, rowMatchesPendingScheduledPublish } from '@/features/scheduled-publish';
-import { type ChannelId, CHANNEL_OPTIONS } from '@/integrations/channels';
-import { topicLabelForQueueActions, topicNeedsFullTooltip, truncateTopicForUi } from '../../../lib/topicDisplay';
+import { type ChannelId, CHANNEL_OPTIONS, getChannelLabel } from '@/integrations/channels';
+import { topicLabelForQueueActions } from '../../../lib/topicDisplay';
 import {
+  ChannelIcon,
   ContentScheduleCalendar,
   deriveCalendarFieldsFromSheetRow,
   isLocalScheduleInPast,
@@ -44,10 +45,10 @@ import {
 } from '@/features/ai-draft/genWorkerDraftSuggestions';
 
 const rowActionClass =
-  'h-8 min-h-[44px] shrink-0 gap-1 rounded-lg px-2.5 text-xs font-semibold active:translate-y-0 disabled:opacity-50 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
+  'h-9 min-h-[44px] gap-1 rounded-lg px-3 text-xs font-semibold active:translate-y-0 disabled:opacity-50 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 @max-xl:flex-1 @xl:min-h-9 @xl:shrink-0'
 
 const iconBtn =
-  'h-8 w-8 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer rounded-lg text-muted hover:bg-red-50 hover:text-red-600 disabled:opacity-50 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none';
+  'h-8 w-8 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer @xl:min-h-9 @xl:min-w-9 rounded-lg text-muted hover:bg-red-50 hover:text-red-600 disabled:opacity-50 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none';
 
 export function DashboardQueue({
   setStatusFilter,
@@ -55,6 +56,7 @@ export function DashboardQueue({
   queueCounts,
   filteredRows,
   rows,
+  initialLoading = false,
   getQueueStatusVariant,
   triggerRowGithubAction,
   actionLoading,
@@ -87,6 +89,8 @@ export function DashboardQueue({
   queueCounts: Record<QueueFilter, number>;
   filteredRows: SheetRow[];
   rows: SheetRow[];
+  /** True until the first fetch settles; renders skeleton rows instead of the empty state. */
+  initialLoading?: boolean;
   getQueueStatusVariant: (status: string) => BadgeVariant;
   triggerRowGithubAction: (row: SheetRow, action: 'draft' | 'publish') => Promise<void>;
   actionLoading: string | null;
@@ -402,9 +406,9 @@ export function DashboardQueue({
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div
-          className="flex flex-wrap gap-2"
+          className="flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           role="group"
           aria-label="Filter topics by status"
         >
@@ -414,6 +418,7 @@ export function DashboardQueue({
               type="button"
               selected={statusFilter === option.value}
               onClick={() => setStatusFilter(option.value)}
+              className="shrink-0 whitespace-nowrap"
             >
               {option.label}
               {queueCounts[option.value] > 0 && (
@@ -429,38 +434,29 @@ export function DashboardQueue({
           aria-label="Topics layout"
           className="flex shrink-0 rounded-lg border border-violet-200/70 bg-white/60 p-0.5 shadow-sm"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={topicsViewMode === 'list'}
-            onClick={() => setTopicsViewMode('list')}
-            className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-              'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
-              topicsViewMode === 'list'
-                ? 'bg-primary text-white shadow-sm'
-                : 'text-muted hover:text-ink',
-            )}
-          >
-            <LayoutList className="h-3.5 w-3.5" aria-hidden />
-            List
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={topicsViewMode === 'calendar'}
-            onClick={() => setTopicsViewMode('calendar')}
-            className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-              'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
-              topicsViewMode === 'calendar'
-                ? 'bg-primary text-white shadow-sm'
-                : 'text-muted hover:text-ink',
-            )}
-          >
-            <CalendarDays className="h-3.5 w-3.5" aria-hidden />
-            Calendar
-          </button>
+          {(
+            [
+              { mode: 'list', label: 'List', Icon: LayoutList },
+              { mode: 'calendar', label: 'Calendar', Icon: CalendarDays },
+            ] as const
+          ).map(({ mode, label, Icon }) => (
+            <button
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={topicsViewMode === mode}
+              aria-label={label}
+              title={label}
+              onClick={() => setTopicsViewMode(mode)}
+              className={cn(
+                'flex min-h-9 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
+                'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
+                topicsViewMode === mode ? 'bg-primary text-white shadow-sm' : 'text-muted hover:text-ink',
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          ))}
         </div>
       </div>
 
@@ -527,7 +523,22 @@ export function DashboardQueue({
       )}
 
       <div>
-        {filteredRows.length === 0 ? (
+        {filteredRows.length === 0 && initialLoading ? (
+          <div
+            className="glass-inset overflow-hidden rounded-2xl border border-violet-200/50 shadow-sm"
+            role="status"
+            aria-label="Loading topics"
+          >
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex animate-pulse items-center gap-3 border-b border-violet-100/60 px-4 py-4 last:border-b-0">
+                <div className="size-4 rounded bg-violet-100" />
+                <div className="h-5 w-16 rounded-full bg-violet-100" />
+                <div className="h-4 flex-1 rounded bg-violet-100/80" />
+                <div className="hidden h-4 w-24 rounded bg-violet-100/70 md:block" />
+              </div>
+            ))}
+          </div>
+        ) : filteredRows.length === 0 ? (
           <div className="glass-panel rounded-2xl border border-dashed border-violet-200/50 px-6 py-16 text-center">
             <div className="glass-inset mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full text-muted">
               <Bot className="h-6 w-6" strokeWidth={1.5} />
@@ -536,7 +547,7 @@ export function DashboardQueue({
               {rows.length === 0 ? 'No topics yet' : `No ${statusFilter === 'all' ? '' : statusFilter} topics`}
             </p>
             {rows.length === 0 ? (
-              <p className="mt-2 text-sm text-muted">Use the bar at the top to add your first topic.</p>
+              <p className="mt-2 text-sm text-muted">Type an idea in the Add topic box at the top, then generate a draft.</p>
             ) : null}
           </div>
         ) : topicsViewMode === 'calendar' ? (
@@ -574,14 +585,12 @@ export function DashboardQueue({
           )
         ) : (
           <div
-            className="glass-inset custom-scrollbar scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm"
+            className="glass-inset custom-scrollbar @container scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm"
             role="list"
             aria-label="Topics list"
           >
-            {/* Column header */}
-            <div
-              className="flex items-center gap-x-2 border-b border-violet-200/60 bg-slate-50/70 px-4 py-2 sm:gap-x-3"
-            >
+            {/* Select-all bar */}
+            <div className="flex items-center gap-x-3 border-b border-violet-200/60 bg-slate-50/70 px-4 py-2">
               <div className="w-6 shrink-0">
                 <input
                   type="checkbox"
@@ -591,17 +600,9 @@ export function DashboardQueue({
                   aria-label="Select all topics"
                 />
               </div>
-              <div className="w-[88px] shrink-0 pr-1" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/70">Status</span>
-              </div>
-              <div className="min-w-0 flex-1 px-1" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/70">Topic</span>
-              </div>
-              <div className="hidden w-[7.25rem] shrink-0 pr-3 text-right sm:block sm:w-[8.5rem]" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/70">Date</span>
-              </div>
-              <div className="w-[152px] shrink-0 pl-2" aria-hidden="true" />
-              <div className="w-9 shrink-0 pl-0.5" aria-hidden="true" />
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/70">
+                {filteredRows.length} {filteredRows.length === 1 ? 'topic' : 'topics'}
+              </span>
             </div>
 
             {filteredRows.map((row, rowIndex) => {
@@ -610,6 +611,8 @@ export function DashboardQueue({
               const dateRaw = row.date?.trim() ?? '';
               const dateLabel = formatQueueDate(dateRaw);
               const actionTopic = topicLabelForQueueActions(row.topic);
+              const topicTitleFull = (row.topic || '').trim().split(/\r?\n/)[0]?.trim().replace(/\s+/g, ' ') ?? '';
+              const rowChannel = effectiveChannel(row, selectedChannel);
               const topicIdKey = String(row.topicId ?? '').trim();
               const draftDispatchSentBusy = topicIdKey !== '' && draftDispatchPendingTopicIds.includes(topicIdKey);
               const draftActionKey = buildRowActionKey('draft', row);
@@ -625,7 +628,7 @@ export function DashboardQueue({
                   aria-label={`Topic: ${row.topic}`}
                   aria-selected={isSelected}
                   className={cn(
-                    'group relative flex cursor-pointer items-center gap-x-2 border-b border-violet-100/60 px-4 py-2.5 transition-all duration-200 last:border-b-0 sm:gap-x-3',
+                    'group relative flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-violet-100/60 px-4 py-3 transition-colors duration-200 last:border-b-0 @xl:flex-nowrap @xl:items-center',
                     'hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:ring-inset',
                     rowIndex % 2 === 1 && !isSelected && 'bg-violet-50/30',
                     isSelected
@@ -641,7 +644,7 @@ export function DashboardQueue({
                   }}
                 >
                   {/* Checkbox column */}
-                  <div className="flex w-6 shrink-0 items-center">
+                  <div className="flex h-6 w-6 shrink-0 items-center @xl:h-auto">
                     <input
                       type="checkbox"
                       checked={selectedTopicIds.has(getTopicId(row))}
@@ -652,52 +655,37 @@ export function DashboardQueue({
                     />
                   </div>
 
-                  {/* Status column */}
-                  <div className="flex w-[88px] shrink-0 items-center pr-1">
-                    <Badge variant={getQueueStatusVariant(row.status)} size="sm">
-                      {row.status || 'Pending'}
-                    </Badge>
-                  </div>
-
-                  {/* Topic column */}
-                  <div className="flex min-w-0 flex-1 items-center px-1">
+                  {/* Topic + meta: flex-1 min-w-0, title clamps to 2 lines (1 when there is room) */}
+                  <div className="min-w-0 flex-1 basis-0">
                     <p
-                      className="truncate text-sm font-medium leading-snug text-ink"
-                      title={topicNeedsFullTooltip(row.topic) ? row.topic.trim() : undefined}
+                      className="line-clamp-2 break-words text-sm font-medium leading-snug text-ink @xl:line-clamp-1"
+                      title={topicTitleFull || undefined}
                     >
-                      {truncateTopicForUi(row.topic)}
+                      {topicTitleFull || 'Untitled topic'}
                     </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Badge variant={getQueueStatusVariant(row.status)} size="sm">
+                        {row.status || 'Pending'}
+                      </Badge>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-1.5 py-0.5 text-[11px] font-medium text-ink/80 ring-1 ring-violet-200/60">
+                        <ChannelIcon channel={rowChannel} />
+                        {getChannelLabel(rowChannel)}
+                      </span>
+                      {dateRaw || row.postTime?.trim() ? (
+                        <span className="text-[11px] tabular-nums text-muted" title={row.postTime?.trim() || dateRaw}>
+                          {dateRaw ? dateLabel : ''}
+                          {row.postTime?.trim()
+                            ? `${dateRaw ? ' · ' : ''}${dateRaw ? formatQueuePostTime(row.postTime.trim()) : row.postTime.trim()}`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-muted">Not scheduled</span>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Date column — right-aligned within a fixed width so text sits left of action buttons with column gap */}
-                  <div className="hidden w-[7.25rem] shrink-0 flex-col items-end justify-center gap-0.5 pr-3 text-right sm:flex sm:w-[8.5rem]">
-                    {dateRaw.trim() ? (
-                      <span
-                        className="max-w-full truncate text-xs tabular-nums text-muted"
-                        title={dateRaw || undefined}
-                      >
-                        {dateLabel}
-                      </span>
-                    ) : row.postTime?.trim() ? null : (
-                      <span className="text-xs tabular-nums text-muted">—</span>
-                    )}
-                    {row.postTime?.trim() ? (
-                      <span
-                        className="max-w-full truncate text-[11px] tabular-nums text-muted/85"
-                        title={row.postTime.trim()}
-                      >
-                        {dateRaw.trim()
-                          ? formatQueuePostTime(row.postTime.trim())
-                          : row.postTime.trim()}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {/* Actions column — always visible for selected row, revealed on hover for others */}
-                  <div className={cn(
-                    'flex w-[152px] shrink-0 items-center justify-end gap-1.5 pl-2 transition-opacity duration-150',
-                    isSelected ? 'opacity-100' : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto',
-                  )}>
+                  {/* Actions — always visible (no hover gating, no layout shift on selection) */}
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 @max-xl:order-3 @max-xl:w-full">
                     {normalizedStatus === 'pending' && !showDraftActions ? (
                       <>
                         {session.config.hasGenerationWorker && onGenerationWorkerDraft ? (
@@ -864,10 +852,7 @@ export function DashboardQueue({
                   </div>
 
                   {/* Delete column */}
-                  <div className={cn(
-                    'flex w-9 shrink-0 items-center justify-end pl-0.5 transition-opacity duration-150',
-                    isSelected ? 'opacity-100' : 'opacity-40 group-hover:opacity-100',
-                  )}>
+                  <div className="flex shrink-0 items-center justify-end @max-xl:order-2">
                     <Button
                       type="button"
                       variant="ghost"

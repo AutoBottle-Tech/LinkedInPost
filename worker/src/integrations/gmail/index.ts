@@ -5,6 +5,71 @@ export class GmailAuthError extends Error {
   }
 }
 
+const EMAIL_RE = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+
+/** Remove CR/LF so header values cannot inject extra headers. */
+function stripHeaderBreaks(value: string): string {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function isAscii(value: string): boolean {
+  return /^[\x20-\x7e]*$/.test(value);
+}
+
+/** RFC 2047 encoded-word (UTF-8, base64) when the value contains non-ASCII characters. */
+export function encodeMimeHeaderValue(value: string): string {
+  const clean = stripHeaderBreaks(value);
+  if (isAscii(clean)) return clean;
+  const bytes = new TextEncoder().encode(clean);
+  // Split on code point boundaries so no encoded word exceeds ~45 bytes of payload.
+  const words: string[] = [];
+  let chunk: number[] = [];
+  const flush = () => {
+    if (chunk.length === 0) return;
+    let bin = '';
+    for (const b of chunk) bin += String.fromCharCode(b);
+    words.push(`=?UTF-8?B?${btoa(bin)}?=`);
+    chunk = [];
+  };
+  for (let i = 0; i < bytes.length; ) {
+    const b = bytes[i]!;
+    const len = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+    if (chunk.length + len > 45) flush();
+    for (let j = 0; j < len && i < bytes.length; j += 1, i += 1) chunk.push(bytes[i]!);
+  }
+  flush();
+  return words.join(' ');
+}
+
+/** Encode the display-name part of `Name <a@b.c>` addresses; validates and returns the header value. */
+export function formatAddressList(raw: string, field: string, required: boolean): string {
+  const entries = stripHeaderBreaks(raw)
+    .split(/[,;]/)
+    .map((e) => e.trim())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    if (required) throw new Error('Add at least one valid recipient in the Email tab');
+    return '';
+  }
+  return entries
+    .map((entry) => {
+      const m = entry.match(/^(.*?)<([^<>]+)>\s*$/);
+      const address = (m ? m[2]! : entry).trim();
+      if (!EMAIL_RE.test(address)) {
+        throw new Error(
+          required && field === 'To'
+            ? 'Add at least one valid recipient in the Email tab'
+            : `"${address}" is not a valid ${field} email address.`,
+        );
+      }
+      const name = m ? m[1]!.trim().replace(/^"|"$/g, '').trim() : '';
+      if (!name) return address;
+      const encoded = isAscii(name) ? `"${name.replace(/["\\]/g, '')}"` : encodeMimeHeaderValue(name);
+      return `${encoded} <${address}>`;
+    })
+    .join(', ');
+}
+
 /** Binary size above this uses `Content-Disposition: attachment` instead of inline CID. */
 export const INLINE_IMAGE_MAX_BYTES = 1024 * 1024;
 
@@ -125,13 +190,15 @@ function collectGmailImageParts(request: GmailSendRequest): Array<{ contentType:
  * Constructs a raw MIME message (RFC 822). Small images: multipart/related + CID inline.
  * Large images: multipart/mixed (text + attachment) so clients do not embed huge blobs in HTML.
  */
-function constructMimeMessage(request: GmailSendRequest): string {
+export function constructMimeMessage(request: GmailSendRequest): string {
   const images = collectGmailImageParts(request);
 
-  const headersBase = [`To: ${request.to}`];
-  if (request.cc) headersBase.push(`Cc: ${request.cc}`);
-  if (request.bcc) headersBase.push(`Bcc: ${request.bcc}`);
-  headersBase.push(`Subject: ${request.subject || 'New Message'}`);
+  const headersBase = [`To: ${formatAddressList(request.to, 'To', true)}`];
+  const cc = formatAddressList(request.cc || '', 'Cc', false);
+  const bcc = formatAddressList(request.bcc || '', 'Bcc', false);
+  if (cc) headersBase.push(`Cc: ${cc}`);
+  if (bcc) headersBase.push(`Bcc: ${bcc}`);
+  headersBase.push(`Subject: ${encodeMimeHeaderValue(request.subject || '') || 'New Message'}`);
   headersBase.push('MIME-Version: 1.0');
 
   if (images.length === 0) {

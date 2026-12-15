@@ -1,4 +1,5 @@
 import type { Env } from '../index';
+import { sanitizeCarouselPlans, type CarouselPlanEntry } from './carousel';
 
 export interface GenWorkerGenerateRequest {
   spreadsheetId: string;
@@ -29,6 +30,8 @@ export interface GenWorkerGenerateRequest {
   imageGen?: { provider: string; model?: string };
   selectedImageId?: string;
   selectedImageUrlsJson?: string;
+  /** 'carousel' asks the generation worker to also plan slides (Instagram carousel / LinkedIn document). Default 'single'. */
+  format?: 'single' | 'carousel';
 }
 
 export interface TextVariant {
@@ -61,6 +64,8 @@ export interface GenWorkerGenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: { passed: boolean; verdict: string; summary: string };
+  /** Present only when request.format === 'carousel' and the channel supports it. */
+  carouselPlans?: CarouselPlanEntry[];
   trace: Record<string, unknown>;
 }
 
@@ -102,6 +107,11 @@ export async function callGenerationWorker(
   }
 
   const result = await response.json() as GenWorkerGenerateResponse;
+  if (result.carouselPlans !== undefined) {
+    const plans = sanitizeCarouselPlans(result.carouselPlans);
+    if (plans.length) result.carouselPlans = plans;
+    else delete result.carouselPlans;
+  }
   console.log(`[callGenerationWorker] Success - got variants count: ${result.variants?.length || 0}`);
   return result;
 }

@@ -31,8 +31,8 @@ export function DashboardDelivery({
   embedded = false,
   compact = false,
   channelCredentialsConfigured = true,
-  isAdmin = false,
-  onOpenSettings,
+  onOpenConnections,
+  channelReadiness,
 }: {
   selectedChannel: ChannelId;
   setSelectedChannel: (val: ChannelId) => void;
@@ -55,8 +55,10 @@ export function DashboardDelivery({
   compact?: boolean;
   /** False when the selected channel has no API credentials in workspace config. */
   channelCredentialsConfigured?: boolean;
-  isAdmin?: boolean;
-  onOpenSettings?: () => void;
+  /** Navigates to /connections. The CTA is hidden when omitted. */
+  onOpenConnections?: () => void;
+  /** Per-channel ready (connected) state; renders a status dot in the Target dropdown. */
+  channelReadiness?: Partial<Record<ChannelId, boolean>>;
 }) {
   const targetBlockClass = embedded
     ? compact
@@ -84,19 +86,17 @@ export function DashboardDelivery({
           <p className="font-medium text-amber-950">
             {getChannelLabel(selectedChannel)} is not connected for publishing.
           </p>
-          {isAdmin && onOpenSettings ? (
+          {onOpenConnections ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={onOpenSettings}
+              onClick={onOpenConnections}
               className={`${compact ? 'mt-2 h-8 min-h-8 rounded-lg' : 'mt-3 h-9 min-h-9 rounded-xl'} w-full cursor-pointer border-amber-300/80 bg-white/90 text-amber-950 hover:bg-white sm:w-auto`}
             >
-              Connect in Settings
+              Go to Connections
             </Button>
-          ) : (
-            <p className="mt-1 text-amber-900/90">Ask an admin to connect this channel in Settings.</p>
-          )}
+          ) : null}
         </div>
       ) : null}
 
@@ -123,7 +123,20 @@ export function DashboardDelivery({
               <SelectContent>
                 {CHANNEL_OPTIONS.map((channel) => (
                   <SelectItem key={channel.value} value={channel.value}>
-                    {channel.label}
+                    <span className="flex items-center gap-2">
+                      {channelReadiness ? (
+                        <span
+                          className={`size-2 shrink-0 rounded-full ${channelReadiness[channel.value] ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                          aria-hidden
+                        />
+                      ) : null}
+                      {channel.label}
+                      {channelReadiness ? (
+                        <span className="text-[10px] text-muted">
+                          {channelReadiness[channel.value] ? 'Ready' : 'Not connected'}
+                        </span>
+                      ) : null}
+                    </span>
                   </SelectItem>
                 ))}
               </SelectContent>

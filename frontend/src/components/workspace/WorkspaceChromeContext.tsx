@@ -1,12 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from 'react';
+import { createContext, useContext, useEffect } from 'react';
 
 export type WorkspacePublishingHealth = {
   linkedin: boolean;
@@ -44,7 +36,7 @@ export type AddTopicFormChrome = {
   loading: boolean;
 };
 
-type WorkspaceChromeState = {
+export type WorkspaceChromeState = {
   onRefreshQueue: (() => void) | null;
   queueLoading: boolean;
   /** Pulse / glow on the header Refresh control (e.g. after draft dispatch). */
@@ -67,7 +59,7 @@ type WorkspaceChromeState = {
   addTopicForm: AddTopicFormChrome | null;
 };
 
-const defaultState: WorkspaceChromeState = {
+export const defaultWorkspaceChromeState: WorkspaceChromeState = {
   onRefreshQueue: null,
   queueLoading: false,
   highlightRefreshQueue: false,
@@ -78,29 +70,11 @@ const defaultState: WorkspaceChromeState = {
   addTopicForm: null,
 };
 
-type WorkspaceChromeContextValue = WorkspaceChromeState & {
+export type WorkspaceChromeContextValue = WorkspaceChromeState & {
   setChrome: (patch: Partial<WorkspaceChromeState>) => void;
 };
 
-const WorkspaceChromeContext = createContext<WorkspaceChromeContextValue | null>(null);
-
-export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<WorkspaceChromeState>(defaultState);
-
-  const setChrome = useCallback((patch: Partial<WorkspaceChromeState>) => {
-    setState((prev) => ({ ...prev, ...patch }));
-  }, []);
-
-  const value = useMemo(
-    () => ({
-      ...state,
-      setChrome,
-    }),
-    [state, setChrome],
-  );
-
-  return <WorkspaceChromeContext.Provider value={value}>{children}</WorkspaceChromeContext.Provider>;
-}
+export const WorkspaceChromeContext = createContext<WorkspaceChromeContextValue | null>(null);
 
 export function useWorkspaceChrome() {
   const ctx = useContext(WorkspaceChromeContext);

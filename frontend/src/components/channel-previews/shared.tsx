@@ -78,21 +78,46 @@ export function previewAuthorInitials(name: string): string {
   return one.slice(0, 2).toUpperCase();
 }
 
-export function renderTaggedText(text: string, channel: ChannelId): ReactNode[] {
+const TAG_SPLIT = /([#@][\p{L}\p{N}_.]+)/gu;
+const TAG_TEST = /^[#@][\p{L}\p{N}_.]+$/u;
+
+function tagSegments(line: string, tagClass: string, keyPrefix: string): ReactNode[] {
+  return line.split(TAG_SPLIT).map((segment, i) => {
+    if (!segment) return null;
+    return TAG_TEST.test(segment) ? (
+      <span key={`${keyPrefix}-${i}`} className={tagClass}>
+        {segment}
+      </span>
+    ) : (
+      <span key={`${keyPrefix}-${i}`}>{segment}</span>
+    );
+  });
+}
+
+/**
+ * Renders text with hashtag / mention highlighting. With `bold`, **text** renders bold
+ * (mirrors Telegram/WhatsApp delivery, which convert markdown bold).
+ */
+export function renderTaggedText(text: string, channel: ChannelId, opts?: { bold?: boolean }): ReactNode[] {
   const tagClass = TAG_CLASS_BY_CHANNEL[channel];
   return text.split('\n').flatMap((line, lineIndex) => {
-    const segments = line.split(/([#@][\w-]+)/g);
-    const nodes = segments.map((segment, segmentIndex) => {
-      const isTag = /^([#@])[\w-]+$/.test(segment);
-      if (!segment) return null;
-      return isTag ? (
-        <span key={`segment-${lineIndex}-${segmentIndex}`} className={tagClass}>
-          {segment}
-        </span>
-      ) : (
-        <span key={`segment-${lineIndex}-${segmentIndex}`}>{segment}</span>
-      );
-    });
+    let nodes: ReactNode[];
+    if (opts?.bold && line.includes('**')) {
+      nodes = line.split(/(\*\*[^*\n]+\*\*)/g).flatMap((part, partIndex): ReactNode[] => {
+        if (!part) return [];
+        const m = /^\*\*([^*\n]+)\*\*$/.exec(part);
+        if (m) {
+          return [
+            <strong key={`b-${lineIndex}-${partIndex}`} className="font-bold">
+              {tagSegments(m[1]!, tagClass, `bt-${lineIndex}-${partIndex}`)}
+            </strong>,
+          ];
+        }
+        return tagSegments(part, tagClass, `s-${lineIndex}-${partIndex}`);
+      });
+    } else {
+      nodes = tagSegments(line, tagClass, `s-${lineIndex}`);
+    }
     if (lineIndex === 0) return nodes;
     return [<br key={`break-${lineIndex}`} />, ...nodes];
   });

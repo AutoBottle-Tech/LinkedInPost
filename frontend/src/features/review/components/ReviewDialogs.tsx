@@ -18,6 +18,7 @@ export function ReviewDialogs() {
     pendingNavigateToVariants,
     setPendingNavigateToVariants,
     setReviewPhase,
+    editorVariantIndex,
   } = useReviewFlow();
   const {
     applySheetVariantBase,
@@ -31,13 +32,17 @@ export function ReviewDialogs() {
     setCompareState,
   } = useReviewFlowEditor();
 
+  const targetVariant = pendingVariantIndex !== null ? sheetVariants[pendingVariantIndex] : undefined;
+  const targetLabel = targetVariant ? `Variant ${targetVariant.originalIndex + 1}` : 'another variant';
+  const currentLabel = `Variant ${(editorVariantIndex ?? 0) + 1}`;
+
   return (
     <>
       <Dialog
         open={pendingVariantIndex !== null}
-        title="Discard current editor changes?"
-        description="Loading a different sheet variant will replace the current editor working state."
-        confirmLabel="Discard and load"
+        title={`Switch to ${targetLabel}?`}
+        description={`Your unsaved edits to ${currentLabel} will be lost.`}
+        confirmLabel="Discard edits and switch"
         cancelLabel="Keep editing"
         onCancel={() => {
           setOpenMediaAfterVariantConfirm(false);
@@ -70,9 +75,9 @@ export function ReviewDialogs() {
 
       <Dialog
         open={pendingClose}
-        title="Discard current editor changes?"
-        description="Going back will remove the current local editor state and preview context. Sheet drafts will remain unchanged."
-        confirmLabel="Discard and go back"
+        title="Leave without saving?"
+        description="Your unsaved edits will be lost. Drafts already saved stay as they are."
+        confirmLabel="Discard edits and leave"
         cancelLabel="Keep editing"
         onCancel={() => {
           setPendingClose(false);
@@ -85,9 +90,9 @@ export function ReviewDialogs() {
 
       <Dialog
         open={pendingNavigateToVariants}
-        title="Discard current editor changes?"
-        description="Returning to variant selection will remove the current local editor state and preview context. Sheet drafts will remain unchanged."
-        confirmLabel="Discard and continue"
+        title="Back to variants without saving?"
+        description="Your unsaved edits will be lost. Drafts already saved stay as they are."
+        confirmLabel="Discard edits and continue"
         cancelLabel="Keep editing"
         onCancel={() => setPendingNavigateToVariants(false)}
         onConfirm={() => {

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BackendApi, SocialIntegration, SpreadsheetStatus } from '@/services/backendApi';
+import type { BotConfig } from '@/services/configService';
+import { CHANNEL_CATALOG, getChannelStatus, type OAuthChannelId } from '@/features/onboarding/channelCatalog';
 import { SheetConnectionCard } from './SheetConnectionCard';
 import { SocialAccountCard } from './SocialAccountCard';
 
@@ -7,29 +9,31 @@ interface ConnectionsPageProps {
   idToken: string;
   api: BackendApi;
   integrations: SocialIntegration[];
-  onConnect: (provider: 'linkedin' | 'instagram' | 'gmail') => void;
+  /** Worker config; when omitted the page loads it itself so Telegram/WhatsApp status is accurate. */
+  config?: BotConfig | null;
+  onConnect: (provider: OAuthChannelId) => void;
   onDisconnect: (provider: string) => void;
   connecting: string | null;
 }
-
-const SOCIAL_PROVIDERS: Array<{
-  key: 'linkedin' | 'instagram' | 'gmail';
-  label: string;
-}> = [
-  { key: 'linkedin', label: 'LinkedIn' },
-  { key: 'instagram', label: 'Instagram' },
-  { key: 'gmail', label: 'Gmail' },
-];
 
 export function ConnectionsPage({
   idToken,
   api,
   integrations,
+  config: configProp,
   onConnect,
   onDisconnect,
   connecting,
 }: ConnectionsPageProps) {
   const [sheetStatus, setSheetStatus] = useState<SpreadsheetStatus>({ accessible: false, title: '' });
+
+  const [loadedConfig, setLoadedConfig] = useState<BotConfig | null>(null);
+  const config = configProp ?? loadedConfig;
+
+  useEffect(() => {
+    if (configProp) return;
+    api.bootstrap(idToken).then((s) => setLoadedConfig(s.config)).catch(() => {});
+  }, [idToken, api, configProp]);
 
   useEffect(() => {
     api.getSpreadsheetStatus(idToken).then(setSheetStatus).catch(() => {});
@@ -43,7 +47,7 @@ export function ConnectionsPage({
     <div className="mx-auto max-w-3xl px-4 py-8">
       {/* Page header */}
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">Connections</h1>
+        <h2 className="text-2xl font-bold text-slate-900">Connections</h2>
         <p className="mt-1 text-sm text-slate-500">Manage your integrations and publishing channels</p>
       </div>
 
@@ -51,9 +55,9 @@ export function ConnectionsPage({
 
       {/* Section: Content Source */}
       <section className="mb-8">
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-400">
+        <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">
           Content Source
-        </h2>
+        </h3>
         <SheetConnectionCard
           idToken={idToken}
           api={api}
@@ -66,21 +70,33 @@ export function ConnectionsPage({
 
       {/* Section: Publishing Channels */}
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-400">
+        <h3 className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">
           Publishing Channels
-        </h2>
+        </h3>
         <div className="flex flex-col gap-3">
-          {SOCIAL_PROVIDERS.map(({ key, label }) => (
-            <SocialAccountCard
-              key={key}
-              provider={key}
-              label={label}
-              integration={getIntegration(key)}
-              onConnect={() => onConnect(key)}
-              onDisconnect={() => onDisconnect(key)}
-              connecting={connecting === key}
-            />
-          ))}
+          {CHANNEL_CATALOG.map((entry) => {
+            const isToken = entry.kind === 'token';
+            const status = getChannelStatus(
+              entry,
+              integrations,
+              config
+                ? { ...config, hasWhatsAppAccessToken: config.hasWhatsAppAccessToken && Boolean(config.whatsappPhoneNumberId) }
+                : config,
+            );
+            return (
+              <SocialAccountCard
+                key={entry.id}
+                provider={entry.id}
+                label={entry.label}
+                integration={getIntegration(entry.id)}
+                onConnect={() => onConnect(entry.id as OAuthChannelId)}
+                onDisconnect={() => onDisconnect(entry.id)}
+                connecting={connecting === entry.id}
+                setupHref={isToken ? entry.settingsHref : undefined}
+                tokenConnected={isToken ? status.connected : undefined}
+              />
+            );
+          })}
         </div>
       </section>
     </div>

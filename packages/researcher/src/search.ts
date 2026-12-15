@@ -8,6 +8,7 @@ import {
   fetchNewsDataIo,
   fetchSerpApiGoogleNews,
 } from './providers/newsApis';
+import { inWindow as inWindowIso } from './providers/newsApis';
 import type { ResearcherEnv } from './env';
 import type {
   NewsApiProviderId,
@@ -53,11 +54,7 @@ export async function runNewsResearch(
   const startMs = Date.parse(payload.windowStart);
   const endMs = Date.parse(payload.windowEnd);
 
-  function inWindow(a: ResearchArticle): boolean {
-    const t = Date.parse(a.publishedAt);
-    if (Number.isNaN(t)) return true;
-    return t >= startMs && t <= endMs;
-  }
+  const inWindow = (a: ResearchArticle) => inWindowIso(a.publishedAt, startMs, endMs);
 
   if (rssUrls.length > 0) {
     const rssResults = await mapLimit(rssUrls, 4, async (url) => {
@@ -87,7 +84,7 @@ export async function runNewsResearch(
     } catch (e) { warnings.push(`GNews: ${e instanceof Error ? e.message : 'failed'}`); }
   }
 
-  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || '').trim()) {
+  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim()) {
     try {
       raw.push(...await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd));
       providersUsed.add('newsdata');
@@ -104,7 +101,8 @@ export async function runNewsResearch(
 
   const trimmed = raw.map(trimArticleSnippet);
   const { articles: deduped, removed } = dedupeArticles(trimmed);
-  deduped.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  const ts = (a: ResearchArticle) => { const t = Date.parse(a.publishedAt); return Number.isNaN(t) ? 0 : t; };
+  deduped.sort((a, b) => ts(b) - ts(a));
 
   return {
     articles: deduped.slice(0, 60),

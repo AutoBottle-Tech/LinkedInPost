@@ -1,5 +1,5 @@
 import { useContext } from 'react';
-import { ReviewFlowContext } from './ReviewFlowContext';
+import { ReviewFlowContext } from './reviewFlowContextObject';
 import type { ReviewFlowContextValue } from './types';
 
 export function useReviewFlow(): ReviewFlowContextValue {

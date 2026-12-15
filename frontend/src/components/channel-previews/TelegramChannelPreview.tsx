@@ -1,9 +1,13 @@
 import { CheckCheck, ImageOff } from 'lucide-react';
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { normalizePreviewImageUrl } from '../../services/imageUrls';
 import { Button } from '@/components/ui/button';
 import { cn } from '../../lib/cn';
+import { getChannelLimit } from '../../services/channelLimits';
 import type { ChannelPreviewProps } from './types';
+import { PreviewNotice } from './PreviewParts';
+import { useIsClamped } from './previewHooks';
+
 import { TG } from './platformTokens';
 import {
   messagingBubbleMaxClass,
@@ -36,20 +40,24 @@ export function TelegramChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
+  const urlsKey = urls.join('|');
+  const limit = getChannelLimit('telegram');
+  const bodyRef = useRef<HTMLDivElement>(null);
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
-  const shouldClamp =
-    !forceExpanded &&
-    (isPickCarousel || text.length > 320 || text.split('\n').length > 6);
   const bodyExpanded = forceExpanded || expanded || (isPickCarousel && pickBodyExpanded);
+  const collapsed = !forceExpanded && !bodyExpanded;
   const isSidebar = layout === 'sidebar';
   const showAsSelected = !isSidebar && selected;
   const compact = isCarousel || isSidebar;
   const lineClampLines = isSidebar ? 10 : isPickCarousel ? 6 : 8;
+  const isClamped = useIsClamped(bodyRef, collapsed, [text, lineClampLines]);
+  const shouldClamp = !forceExpanded && (isClamped || bodyExpanded);
+  const captionTooLong = urls.length > 0 && text.length > (limit.maxCaptionWithMedia ?? Infinity);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls.join('|')]);
+  }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -203,13 +211,14 @@ export function TelegramChannelPreview({
                 </div>
               ) : null}
               <div
+                ref={bodyRef}
                 className={cn(
-                  'text-sm leading-snug',
-                  !bodyExpanded && shouldClamp ? 'overflow-hidden' : undefined,
+                  'break-words text-sm leading-snug [overflow-wrap:anywhere]',
+                  collapsed ? 'overflow-hidden' : undefined,
                 )}
                 style={{
                   color: TG.text,
-                  ...( !bodyExpanded && shouldClamp
+                  ...( collapsed
                     ? {
                         display: '-webkit-box',
                         WebkitLineClamp: lineClampLines,
@@ -218,7 +227,7 @@ export function TelegramChannelPreview({
                     : {}),
                 }}
               >
-                {renderTaggedText(text, previewChannel)}
+                {renderTaggedText(text, previewChannel, { bold: true })}
               </div>
               {shouldClamp ? (
                 <button
@@ -243,6 +252,16 @@ export function TelegramChannelPreview({
             </div>
           </div>
         </div>
+        {captionTooLong ? (
+          <PreviewNotice tone="warn" className="mt-2 bg-white/90">
+            Caption is over {limit.maxCaptionWithMedia} characters. Will be sent as image + text (two messages).
+          </PreviewNotice>
+        ) : null}
+        {urls.length > limit.maxImages ? (
+          <PreviewNotice tone="warn" className="mt-2 bg-white/90">
+            Telegram sends first {limit.maxImages} images ({urls.length - limit.maxImages} will be left out).
+          </PreviewNotice>
+        ) : null}
       </div>
     </div>
   );

@@ -1,7 +1,22 @@
 import type { SheetRow } from './sheets';
+import { getChannelLimit } from './channelLimits';
 
 /** Max images per post across channels (LinkedIn 20, Telegram album 10, Instagram carousel 10). */
 export const MAX_IMAGES_PER_POST = 20;
+
+/** Channel-aware image cap (Instagram carousel 10, LinkedIn 20, ...). */
+export function getMaxImagesForChannel(channel?: string | null): number {
+  return getChannelLimit(channel).maxImages;
+}
+
+/** Returns a new array with the item at `from` moved to `to` (no-op for out-of-range indexes). */
+export function moveSelectedUrl(urls: string[], from: number, to: number): string[] {
+  if (from === to || from < 0 || to < 0 || from >= urls.length || to >= urls.length) return urls.slice();
+  const next = urls.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
 
 /** Image search / topic-based candidates shown in the media picker (worker caps requests to this). */
 export const DRAFT_IMAGE_SEARCH_CHOICE_COUNT = 8;
@@ -88,4 +103,25 @@ export function serializeRowImageUrls(urls: string[]): { selectedImageId: string
     return { selectedImageId: '', selectedImageUrlsJson: '' };
   }
   return { selectedImageId: cleaned[0], selectedImageUrlsJson: JSON.stringify(cleaned) };
+}
+
+/** Alt text per image URL (e.g. carousel slide descriptions). */
+export type ImageAltByUrl = Record<string, string>;
+
+/**
+ * Alt texts aligned by index with `urls` (same length), or `undefined` when none is set, so the
+ * publish payload stays unchanged for ordinary posts.
+ */
+export function alignAltTexts(urls: string[], altByUrl: ImageAltByUrl | null | undefined): string[] | undefined {
+  if (!altByUrl) return undefined;
+  const out = urls.map((u) => String(altByUrl[String(u || '').trim()] ?? '').replace(/\s+/g, ' ').trim());
+  return out.some(Boolean) ? out : undefined;
+}
+
+/** Keeps `altByUrl` entries for `urls` only (drops stale ones after images change). */
+export function pruneAltByUrl(altByUrl: ImageAltByUrl, urls: string[]): ImageAltByUrl {
+  const keep = new Set(urls.map((u) => String(u || '').trim()));
+  const out: ImageAltByUrl = {};
+  for (const [url, alt] of Object.entries(altByUrl)) if (keep.has(url)) out[url] = alt;
+  return out;
 }
