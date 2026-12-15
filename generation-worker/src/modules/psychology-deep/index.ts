@@ -1,3 +1,4 @@
+import { joinList } from '../_shared/safeText';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import { buildKnowledgeContext } from '../_shared/knowledgeLoader';
 import type { EnrichmentModule, ModuleContext, PsychologySignal } from '../_shared/types';
@@ -33,11 +34,11 @@ export const psychologyDeepModule: EnrichmentModule<PsychologySignal> = {
 
     const personaContext = ctx.persona
       ? `Persona: ${ctx.persona.name}
-Concerns: ${ctx.persona.concerns.join(', ')}
-Ambitions: ${ctx.persona.ambitions.join(', ')}
+Concerns: ${joinList(ctx.persona.concerns, ', ')}
+Ambitions: ${joinList(ctx.persona.ambitions, ', ')}
 Current Focus: ${ctx.persona.currentFocus}
-Pain Points: ${ctx.persona.painPoints.join(', ')}
-Decision Drivers: ${ctx.persona.decisionDrivers.join(', ')}`
+Pain Points: ${joinList(ctx.persona.painPoints, ', ')}
+Decision Drivers: ${joinList(ctx.persona.decisionDrivers, ', ')}`
       : 'Persona: general professional audience';
 
     const prompt = `You are a content psychology strategist. Using the psychology knowledge below, select the most effective psychological framing for a LinkedIn post.

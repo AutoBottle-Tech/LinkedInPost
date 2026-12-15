@@ -42,6 +42,9 @@ export class ScheduledPublishAlarm {
       intent: task.intent || 'publish',
       channel: task.channel,
       recipientId: task.recipientId,
+      userId: task.userId,
+      documentUrl: task.documentUrl,
+      documentTitle: task.documentTitle,
     } satisfies ScheduledPublishTask);
     await this.state.storage.setAlarm(scheduledAt);
 

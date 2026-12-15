@@ -11,6 +11,11 @@ const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
+// Smallest valid-looking JPEG (1x1); served for /img/*.jpg so Instagram's JPEG-only check passes.
+const JPG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+  'base64',
+);
 let seq = 1000;
 const nextId = (p) => `${p}_${++seq}`;
 const log = [];
@@ -22,9 +27,10 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks)));
   });
 }
+const MINI_PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF');
 function send(res, status, body, headers = {}) {
   const isBuf = Buffer.isBuffer(body);
-  res.writeHead(status, { 'content-type': isBuf ? 'image/png' : 'application/json', ...headers });
+  res.writeHead(status, { 'content-type': isBuf ? (body === MINI_PDF ? 'application/pdf' : body === JPG ? 'image/jpeg' : 'image/png') : 'application/json', ...headers });
   res.end(isBuf ? body : JSON.stringify(body));
 }
 
@@ -39,18 +45,24 @@ function llmReply(prompt) {
 }
 
 function route(host, path, url, method, headers, bodyBuf) {
+  if (host === 'img' && /\.jpe?g$/i.test(path)) return [200, JPG];
   let json = null;
   try { json = JSON.parse(bodyBuf.toString('utf8')); } catch { /* not json */ }
   const fail = headers['x-mock-fail'] === '1' || url.searchParams.get('x-mock-fail') === '1';
   const failFor = (name) => fail || FAIL.has(name);
 
   if (host === 'img') return [200, PNG];
+  if (host === 'pdf') return [200, MINI_PDF];
 
   if (host.endsWith('linkedin.com')) {
     if (failFor('linkedin')) return [401, { message: 'Mock: invalid access token', status: 401 }];
     if (path === '/v2/userinfo') return [200, { sub: 'mock-user', name: 'Mock User' }];
     if (path === '/v2/me') return [200, { id: 'mock-user', localizedFirstName: 'Mock', localizedLastName: 'User' }];
     if (path === '/oauth/v2/accessToken') return [200, { access_token: 'mock-li-token', expires_in: 5184000, refresh_token: 'mock-li-refresh' }];
+    if (path === '/rest/documents') {
+      const id = nextId('mockdoc');
+      return [200, { value: { uploadUrl: `http://localhost:${PORT}/upload.linkedin.mock/${id}`, document: `urn:li:document:${id}`, uploadUrlExpiresAt: Date.now() + 3600e3 } }];
+    }
     if (path === '/v2/assets') {
       const id = nextId('mockasset');
       return [200, { value: {
@@ -64,11 +76,19 @@ function route(host, path, url, method, headers, bodyBuf) {
     }
   }
   if (host === 'upload.linkedin.mock') return [201, {}];
+  if (host === 'gmail.googleapis.com') return [200, { id: nextId('gmail') }];
 
   if (host === 'graph.instagram.com' || host === 'graph.facebook.com') {
     if (failFor('instagram')) return [400, { error: { message: 'Mock: Invalid OAuth access token.', type: 'OAuthException', code: 190 } }];
     if (/\/access_token$|\/refresh_access_token$/.test(path)) return [200, { access_token: 'mock-ig-token', token_type: 'bearer', expires_in: 5184000 }];
     if (/\/me$/.test(path)) return [200, { user_id: '17841400000000000', username: 'mock_ig', id: '17841400000000000' }];
+    if (/\/messages$/.test(path)) {
+      // Simulate a closed 24h window: MOCK_WA_WINDOW_CLOSED=1 rejects every non-template message with 131047.
+      if (process.env.MOCK_WA_WINDOW_CLOSED === '1' && json?.type !== 'template') {
+        return [400, { error: { message: 'Re-engagement message', type: 'OAuthException', code: 131047 } }];
+      }
+      return [200, { messaging_product: 'whatsapp', messages: [{ id: nextId('wamid') }] }];
+    }
     if (/\/messages$/.test(path)) return [200, { messaging_product: 'whatsapp', messages: [{ id: nextId('wamid') }] }];
     if (/\/media_publish$/.test(path)) return [200, { id: nextId('igpost') }];
     if (/\/media$/.test(path)) return [200, { id: nextId('igcontainer') }];
@@ -100,12 +120,13 @@ http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const segs = url.pathname.split('/').filter(Boolean);
   if (url.pathname === '/__log') return send(res, 200, log.slice(-200));
+  if (url.pathname === '/__reset') { log.length = 0; return send(res, 200, { ok: true }); }
   if (url.pathname === '/__health') return send(res, 200, { ok: true });
   const host = (segs.shift() || '').toLowerCase();
   const path = '/' + segs.join('/');
   const body = await readBody(req);
   const [status, payload, headers] = route(host, path, url, req.method, req.headers, body);
-  log.push({ t: new Date().toISOString(), method: req.method, host, path, status });
+  log.push({ t: new Date().toISOString(), method: req.method, host, path, status, body: body.length && body.length < 4000 && !/multipart/.test(req.headers['content-type'] || '') ? body.toString('utf8') : undefined });
   console.log(`${req.method} ${host}${path} -> ${status}`);
   send(res, status, payload, headers);
 }).listen(PORT, 'localhost', () => console.log(`mock-channels listening on http://localhost:${PORT}`));

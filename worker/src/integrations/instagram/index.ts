@@ -1,7 +1,10 @@
+import { integrationBase } from '../config';
 import { assertInstagramCompatibleImages, normalizeDeliveryImageUrl } from '../media';
 
 const INSTAGRAM_GRAPH_VERSION = 'v25.0';
-const GRAPH_BASE = `https://graph.instagram.com/${INSTAGRAM_GRAPH_VERSION}`;
+function graphBase(): string {
+  return `${integrationBase('INSTAGRAM_GRAPH_BASE')}/${INSTAGRAM_GRAPH_VERSION}`;
+}
 
 export const INSTAGRAM_MAX_IMAGES = 10;
 export const INSTAGRAM_MAX_CAPTION_CHARS = 2200;
@@ -135,7 +138,7 @@ export async function publishInstagramPost(request: InstagramPublishRequest): Pr
 
   await waitForContainerReady(containerId, request.accessToken);
 
-  const response = await fetch(`${GRAPH_BASE}/${encodeURIComponent(request.instagramUserId)}/media_publish`, {
+  const response = await fetch(`${graphBase()}/${encodeURIComponent(request.instagramUserId)}/media_publish`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -163,7 +166,7 @@ async function createInstagramCarouselContainer(
 ): Promise<string> {
   const childIds = await Promise.all(
     imageUrls.map(async (imageUrl, index) => {
-      const response = await fetch(`${GRAPH_BASE}/${encodeURIComponent(request.instagramUserId)}/media`, {
+      const response = await fetch(`${graphBase()}/${encodeURIComponent(request.instagramUserId)}/media`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -187,7 +190,7 @@ async function createInstagramCarouselContainer(
     }),
   );
 
-  const parentResponse = await fetch(`${GRAPH_BASE}/${encodeURIComponent(request.instagramUserId)}/media`, {
+  const parentResponse = await fetch(`${graphBase()}/${encodeURIComponent(request.instagramUserId)}/media`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -216,7 +219,7 @@ async function createInstagramSingleImageContainer(
   imageUrl: string,
   altText?: string,
 ): Promise<string> {
-  const response = await fetch(`${GRAPH_BASE}/${encodeURIComponent(instagramUserId)}/media`, {
+  const response = await fetch(`${graphBase()}/${encodeURIComponent(instagramUserId)}/media`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -242,7 +245,7 @@ async function waitForContainerReady(containerId: string, accessToken: string, l
   const prefix = label ? `${label}: ` : '';
   for (let attempt = 0; attempt < CONTAINER_POLL_ATTEMPTS; attempt += 1) {
     const response = await fetch(
-      `${GRAPH_BASE}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`,
+      `${graphBase()}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`,
     );
     const payload = (await response.json().catch(() => null)) as InstagramContainerStatusResponse | null;
     if (!response.ok) {

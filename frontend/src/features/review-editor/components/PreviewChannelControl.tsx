@@ -15,7 +15,7 @@ export function PreviewChannelControl({ value, deliveryChannel, onChange }: Prev
     <div
       role="radiogroup"
       aria-label="Preview channel"
-      className="grid grid-cols-5 gap-0.5 rounded-xl border border-border bg-white p-0.5 shadow-sm"
+      className="flex gap-0.5 rounded-xl border border-border bg-white p-0.5 shadow-sm"
     >
       {ORDER.map((channel) => {
         const active = channel === value;
@@ -29,7 +29,7 @@ export function PreviewChannelControl({ value, deliveryChannel, onChange }: Prev
             onClick={() => onChange(channel)}
             title={channel === deliveryChannel ? `${label} (publishes here)` : label}
             className={cn(
-              'min-h-8 cursor-pointer truncate rounded-lg px-1 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+              'min-h-8 flex-auto cursor-pointer whitespace-nowrap rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
               active ? 'bg-primary text-primary-fg shadow-sm' : 'text-muted hover:bg-violet-50 hover:text-ink',
             )}
           >

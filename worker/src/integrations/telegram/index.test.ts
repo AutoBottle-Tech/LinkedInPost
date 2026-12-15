@@ -44,3 +44,19 @@ describe('sendTelegramMessage', () => {
     expect(res.messageId).toBe('1');
   });
 });
+
+describe('base url + test message', () => {
+  it('uses TELEGRAM_API_BASE and sends a labelled test message', async () => {
+    const { configureIntegrationBases } = await import('../config');
+    const { sendTelegramTestMessage } = await import('./index');
+    configureIntegrationBases({ TELEGRAM_API_BASE: 'http://mock/api.telegram.org' });
+    const f = vi.fn(async () => new Response(JSON.stringify({ ok: true, result: { message_id: 5 } })));
+    vi.stubGlobal('fetch', f);
+    const res = await sendTelegramTestMessage({ botToken: '1:x', chatId: '5' });
+    configureIntegrationBases({});
+    expect(res.messageId).toBe('5');
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://mock/api.telegram.org/bot1:x/sendMessage');
+    expect(JSON.parse(String(init.body)).text).toMatch(/^Test message from LinkedInPost/);
+  });
+});

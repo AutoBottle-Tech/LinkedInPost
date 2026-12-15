@@ -347,3 +347,13 @@ export async function sendGmailMessage(request: GmailSendRequest): Promise<{ mes
     messageId: payload?.id || null,
   };
 }
+
+/** Short clearly-labelled test email to the given address. */
+export async function sendGmailTestMessage(request: { accessToken: string; to: string; text?: string }): Promise<{ messageId: string | null }> {
+  return sendGmailMessage({
+    accessToken: request.accessToken,
+    to: request.to,
+    subject: 'Test message from LinkedInPost',
+    body: request.text?.trim() || 'Test message from LinkedInPost: your email channel is connected. You can ignore this message.',
+  });
+}

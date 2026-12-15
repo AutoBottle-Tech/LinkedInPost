@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignAltTexts, getMaxImagesForChannel, moveSelectedUrl, pruneAltByUrl } from './selectedImageUrls';
+import { altByUrlFromRow, parseAltTextsJson, alignAltTexts, getMaxImagesForChannel, moveSelectedUrl, pruneAltByUrl } from './selectedImageUrls';
 
 describe('moveSelectedUrl', () => {
   it('moves right and left', () => {
@@ -31,5 +31,17 @@ describe('alignAltTexts / pruneAltByUrl', () => {
   });
   it('prunes entries for urls no longer selected', () => {
     expect(pruneAltByUrl({ a: '1', b: '2' }, ['b'])).toEqual({ b: '2' });
+  });
+});
+
+describe('row alt texts', () => {
+  it('parses tolerant JSON', () => {
+    expect(parseAltTextsJson('["a",1,"b"]')).toEqual(['a', '', 'b']);
+    expect(parseAltTextsJson('nope')).toEqual([]);
+    expect(parseAltTextsJson(undefined)).toEqual([]);
+  });
+  it('maps stored alt texts onto the row image urls by index', () => {
+    const row = { selectedImageId: 'u1', selectedImageUrlsJson: '["u1","u2","u3"]', imageAltTextsJson: '["One","","Three"]' };
+    expect(altByUrlFromRow(row)).toEqual({ u1: 'One', u3: 'Three' });
   });
 });

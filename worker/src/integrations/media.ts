@@ -236,3 +236,22 @@ export async function assertInstagramCompatibleImages(urls: string[]): Promise<v
     }),
   );
 }
+
+export const LINKEDIN_MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
+
+/** Fetches a PDF for native LinkedIn document upload. */
+export async function fetchDocumentAsset(url: string): Promise<ArrayBuffer> {
+  const response = await fetch(url, { redirect: 'follow' });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch document for delivery: ${response.status}`);
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('pdf') && !contentType.includes('octet-stream')) {
+    throw new Error(`Document URL did not return a PDF. Received ${contentType}.`);
+  }
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > LINKEDIN_MAX_DOCUMENT_BYTES) {
+    throw new Error('PDF is larger than LinkedIn allows (100 MB).');
+  }
+  return bytes;
+}

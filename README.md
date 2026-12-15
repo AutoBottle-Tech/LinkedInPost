@@ -51,3 +51,11 @@ You can still run the Python jobs locally with a root `.env` file:
 python linkedin_bot.py draft
 python linkedin_bot.py publish
 ```
+
+## Recent additions
+
+* Carousels: per-slide alt text is stored on the topic row (`imageAltTextsJson`, worker action `saveImageAltTexts`) and used by queue, approve/schedule and scheduled publish. LinkedIn native PDF document carousels use `documentUrl`/`documentTitle` (worker action `uploadDraftDocument` uploads the PDF).
+* Worker action `sendTestMessage` (`telegram`, `whatsapp`, `gmail`) sends a labelled test message to the signed-in admin's configured destination.
+* D1 migrations `0011_carousel_plans.sql` and `0012_image_alt_texts.sql` must be applied before deploying (`npx wrangler d1 migrations apply linkedin-pipeline-db --remote`).
+* Optional env base URLs (`INSTAGRAM_GRAPH_BASE`, `LINKEDIN_API_BASE`, `TELEGRAM_API_BASE`, `WHATSAPP_GRAPH_BASE`, `GEMINI_BASE`) redirect integrations to a local mock; see [docs/qa/MOCKS.md](docs/qa/MOCKS.md) and `scripts/mock-channels.mjs`.
+* The dashboard supports dark mode; local QA steps are in [docs/qa/RUNBOOK.md](docs/qa/RUNBOOK.md).

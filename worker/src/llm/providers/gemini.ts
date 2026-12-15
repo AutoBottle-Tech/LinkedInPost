@@ -1,5 +1,6 @@
 import type { LlmModelOption, WorkerEnvForLlm } from '../types';
 import type { GeminiGenerateResponse } from '../../generation/types';
+import { integrationBase } from '../../integrations/config';
 
 export const STATIC_GEMINI_MODELS: LlmModelOption[] = [
   { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', provider: 'gemini' },
@@ -49,7 +50,7 @@ export async function listGeminiModels(env: WorkerEnvForLlm): Promise<LlmModelOp
   }
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      `${integrationBase('GEMINI_BASE')}/v1beta/models?key=${encodeURIComponent(apiKey)}`,
     );
     if (!response.ok) {
       throw new Error(`Gemini model discovery failed with status ${response.status}`);
@@ -82,7 +83,7 @@ export async function generateGeminiMultimodalJson(
     throw new Error('Missing GEMINI_API_KEY in the Worker environment.');
   }
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `${integrationBase('GEMINI_BASE')}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -145,7 +146,7 @@ export async function generateGeminiJson(
   }
 
   const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `${integrationBase('GEMINI_BASE')}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

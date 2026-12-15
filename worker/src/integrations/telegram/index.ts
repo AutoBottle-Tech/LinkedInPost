@@ -4,6 +4,8 @@ import {
   rasterBytesQualifyForTelegramPhoto,
 } from '../media';
 
+import { integrationBase } from '../config';
+
 export interface TelegramSendRequest {
   botToken: string;
   chatId: string;
@@ -122,7 +124,7 @@ async function telegramFetch(url: string, init?: RequestInit): Promise<Response>
 async function sendTelegramTextMessages(botToken: string, chatId: string, text: string): Promise<string | null> {
   let firstId: string | null = null;
   for (const chunk of chunkText(text, TELEGRAM_MESSAGE_LIMIT)) {
-    let response = await telegramFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    let response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -134,7 +136,7 @@ async function sendTelegramTextMessages(botToken: string, chatId: string, text: 
     });
     let payload = (await response.json().catch(() => null)) as TelegramApiResponse | null;
     if ((!response.ok || !payload?.ok) && /parse entities/i.test(String(payload?.description || ''))) {
-      response = await telegramFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: false }),
@@ -194,7 +196,7 @@ async function postTelegramForm(
   form: FormData,
   chatId: string,
 ): Promise<TelegramApiResponse | null> {
-  const response = await telegramFetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+  const response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/${method}`, {
     method: 'POST',
     body: form,
   });
@@ -288,7 +290,7 @@ export async function sendTelegramMessage(request: TelegramSendRequest): Promise
 
 export async function verifyTelegramChat(request: TelegramChatVerificationRequest): Promise<TelegramChatVerificationResult> {
   const params = new URLSearchParams({ chat_id: request.chatId });
-  const response = await telegramFetch(`https://api.telegram.org/bot${request.botToken}/getChat?${params.toString()}`);
+  const response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${request.botToken}/getChat?${params.toString()}`);
 
   const payload = (await response.json().catch(() => null)) as TelegramGetChatResponse | null;
   if (!response.ok || !payload?.ok || !payload.result) {
@@ -306,4 +308,10 @@ export async function verifyTelegramChat(request: TelegramChatVerificationReques
     username,
     type: String(chat.type || '').trim(),
   };
+}
+export const TEST_MESSAGE_TEXT = 'Test message from LinkedInPost: your channel is connected. You can ignore this message.';
+
+/** Sends a short, clearly labelled test message to the configured chat. */
+export async function sendTelegramTestMessage(request: { botToken: string; chatId: string; text?: string }): Promise<{ messageId: string | null }> {
+  return sendTelegramMessage({ botToken: request.botToken, chatId: request.chatId, text: request.text?.trim() || TEST_MESSAGE_TEXT });
 }
