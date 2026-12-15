@@ -25,11 +25,34 @@ def main(argv: list[str] | None = None) -> int:
     j = sub.add_parser("job", help="run a Worker-dispatched render job (reads spec and ids from env)")
     j.add_argument("--out", type=Path, default=Path("video/out"))
     j.add_argument("--tts", default=os.environ.get("VIDEO_TTS_PROVIDER") or "espeak", choices=["espeak", "silent", "openai"])
+    g = sub.add_parser("generate", help="draft a validated VideoScript from a topic using an LLM")
+    g.add_argument("--topic", required=True)
+    g.add_argument("--profile", default="reel_short", choices=["reel_short", "linkedin_b2b"])
+    g.add_argument("--angle", default="")
+    g.add_argument("--channels", default="instagram,telegram,whatsapp")
+    g.add_argument("--out", type=Path, required=True, help="where to write the script JSON")
     sub.add_parser("schema", help="print the JSON Schema for VideoScript")
     args = ap.parse_args(argv)
 
     if args.cmd == "schema":
         print(json.dumps(VideoScript.model_json_schema(), indent=2))
+        return 0
+    if args.cmd == "generate":
+        from .scriptgen import ScriptGenerationError, gemini_llm, generate_script
+
+        try:
+            script, warnings = generate_script(
+                args.topic, args.profile, llm=gemini_llm(), angle=args.angle,
+                channels=[c.strip() for c in args.channels.split(",") if c.strip()],
+            )
+        except ScriptGenerationError as exc:
+            print(f"{exc}\n" + "\n".join(exc.last_issues), file=sys.stderr)
+            return 1
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(script.model_dump_json(indent=2))
+        for w in warnings:
+            print(w)
+        print(f"wrote {args.out}")
         return 0
     if args.cmd == "validate":
         issues = validate_script(VideoScript.model_validate_json(args.script.read_text()))
