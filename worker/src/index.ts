@@ -12,7 +12,7 @@ import {
   publicJob,
   type RenderDeps,
 } from './render/handlers';
-import { listJobsForUser, sweepStaleJobs } from './render/jobs';
+import { listJobsForUser, pruneCallbackNonces, staleJobSecondsFromEnv, sweepStaleJobs } from './render/jobs';
 import { handleRenderPublish, publishRenderJobCore, type PublishDeps, type PublishInput } from './render/publish';
 import { publishInstagramReel } from './integrations/instagram/video';
 import { publishLinkedInVideo } from './integrations/linkedin/video';
@@ -131,6 +131,8 @@ export interface Env {
   WORKER_SCHEDULER_SECRET?: string;
   /** HMAC secret shared with the video render workflow (GitHub Actions) for /internal/render-callback. */
   RENDER_CALLBACK_SECRET?: string;
+  /** Minutes without progress before a queued/rendering job is failed (default 45). */
+  RENDER_STALE_MINUTES?: string;
   /** URL of the generation-worker service (e.g. https://linkedin-generation-worker.YOUR.workers.dev). */
   GENERATION_WORKER_URL?: string;
   /** Shared secret for generation-worker Bearer auth. */
@@ -707,7 +709,11 @@ export default {
   },
   scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      sweepStaleJobs(env.PIPELINE_DB, Math.floor(Date.now() / 1000))
+      sweepStaleJobs(env.PIPELINE_DB, Math.floor(Date.now() / 1000), staleJobSecondsFromEnv(env.RENDER_STALE_MINUTES))
+        .then(async (n) => {
+          await pruneCallbackNonces(env.PIPELINE_DB, Math.floor(Date.now() / 1000));
+          return n;
+        })
         .then((n) => (n ? console.log(`[cron] marked ${n} stale render job(s) failed`) : undefined))
         .catch((e) => console.error('[cron] render sweep failed:', e)),
     );
