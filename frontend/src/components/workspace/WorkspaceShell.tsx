@@ -1,3 +1,4 @@
+import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { googleLogout } from '@react-oauth/google';
 import { WorkspaceChromeProvider } from './WorkspaceChromeProvider';
@@ -82,6 +83,7 @@ export function WorkspaceShell({
 
   return (
     <WorkspaceChromeProvider>
+      <KeyboardShortcutsDialog />
       <a
         href="#workspace-main"
         className="sr-only left-4 top-4 z-[100] rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-primary-fg shadow-lg focus:fixed focus:not-sr-only"

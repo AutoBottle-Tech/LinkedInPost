@@ -42,6 +42,8 @@ import {
   FEATURE_NEWS_RESEARCH,
 } from '../../generated/features';
 import { CampaignPage } from '../../features/campaign';
+import { sendTestMessage } from '../../services/testMessage';
+import { ReviewHostContext, type ReviewHostValue } from '../../features/review/context/reviewHostContext';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../lib/topicDisplay';
 import type { TopicRescheduleCommitPayload } from '@/features/content-schedule-calendar';
 
@@ -785,6 +787,15 @@ export function Dashboard({
     </div>
   );
 
+  const reviewHost = useMemo<ReviewHostValue>(
+    () => ({
+      saveDeliveryChannel: (row, channel) => handleSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel }),
+      isChannelConnected: queueHook.isChannelConnected,
+      sendTestMessage: (channel) => sendTestMessage(idToken, channel),
+    }),
+    [handleSaveTopicDeliveryPreferences, queueHook.isChannelConnected, idToken],
+  );
+
   const isReviewRoute =
     pathNorm.startsWith(`${WORKSPACE_PATHS.topics}/`) && pathNorm !== WORKSPACE_PATHS.topics;
 
@@ -792,6 +803,7 @@ export function Dashboard({
     <div
       className={`flex w-full flex-1 flex-col ${isReviewRoute ? 'min-h-0' : ''} ${isReviewRoute ? '' : 'pb-12'}`}
     >
+      <ReviewHostContext.Provider value={reviewHost}>
       <Routes>
         <Route
           path={WORKSPACE_ROUTE_PATHS.topicEditor}
@@ -858,6 +870,7 @@ export function Dashboard({
         />
         <Route path="*" element={<Navigate to={WORKSPACE_PATHS.topics} replace />} />
       </Routes>
+      </ReviewHostContext.Provider>
 
     </div>
   );

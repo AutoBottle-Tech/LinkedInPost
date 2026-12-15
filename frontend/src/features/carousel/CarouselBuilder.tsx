@@ -1,11 +1,15 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, Check, Loader2, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, Download, FileText, Loader2, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useReviewFlow } from '../review/context/useReviewFlow';
 import { useReviewFlowEditor } from '../review/context/ReviewFlowEditorContext';
 import { friendlyError } from '../review/context/friendlyError';
 import { cn } from '@/lib/cn';
+import { BackendApi } from '@/services/backendApi';
+import { readStoredIdToken } from '@/services/authToken';
+import { downloadAll, downloadBlob, fileStem, publishLinkedInDocument, slidesToPdfBlob } from './carouselExport';
 import { useCarousel } from './useCarousel';
+import { carouselSignature } from './carouselContext';
 import { SlideCanvas } from './SlideCanvas';
 import { renderSlideToBlob, SLIDE_THEMES } from './renderSlide';
 import {
@@ -16,22 +20,27 @@ import {
 type GenState = { kind: 'idle' } | { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'notice'; message: string };
 type ApplyState = { kind: 'idle' } | { kind: 'working'; done: number; total: number } | { kind: 'error'; message: string } | { kind: 'done' };
 
+const api = new BackendApi();
+
+type ExportState = { kind: 'idle' } | { kind: 'working'; label: string } | { kind: 'error'; message: string } | { kind: 'done'; message: string };
+
 const fieldCls = 'w-full rounded-md border border-border bg-white px-2 py-1.5 text-sm text-ink focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30';
 
 export function CarouselBuilder() {
   const { sheetRow, deliveryChannel, selectedImageUrls, setSelectedImageUrls, handleUploadImageOption, setImageAltByUrl, onGenerateCarouselPlans } = useReviewFlow();
   const { editorText } = useReviewFlowEditor();
-  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex, syncStatus } = useCarousel();
+  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex, syncStatus, appliedSig, setAppliedSig } = useCarousel();
   const [gen, setGen] = useState<GenState>({ kind: 'idle' });
   const [apply, setApply] = useState<ApplyState>({ kind: 'idle' });
-  const [appliedSig, setAppliedSig] = useState('');
   const [announce, setAnnounce] = useState('');
+  const [exp, setExp] = useState<ExportState>({ kind: 'idle' });
+  const [altSaveWarning, setAltSaveWarning] = useState(false);
 
   const supported = isCarouselChannel(deliveryChannel);
   const lim = getCarouselLimits(deliveryChannel);
   const checklist = useMemo(() => validateCarousel(slides, editorText, deliveryChannel), [slides, editorText, deliveryChannel]);
   const blocked = checklistBlocks(checklist);
-  const sig = JSON.stringify([slides.map((s) => [s.headline, s.body]), aspect, themeId]);
+  const sig = carouselSignature(slides, aspect, themeId);
   const stale = appliedSig !== '' && appliedSig !== sig;
 
   if (!supported) {
@@ -94,13 +103,26 @@ export function CarouselBuilder() {
       for (let i = 0; i < slides.length; i += 1) blobs.push(await renderSlideToBlob(slides[i], i, slides.length, { aspect, theme }));
       setSelectedImageUrls([]);
       const altByUrl: Record<string, string> = {};
+      const uploaded: string[] = [];
       for (let i = 0; i < blobs.length; i += 1) {
         const url = await handleUploadImageOption(new File([blobs[i]], `carousel-slide-${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
         // Per-slide alt text travels with the image URL to publish (Instagram child alt_text, LinkedIn image altText).
         altByUrl[url] = slides[i].altText.trim() || defaultAltText(slides[i]);
+        uploaded.push(url);
         setApply({ kind: 'working', done: i + 1, total: blobs.length });
       }
       setImageAltByUrl((prev) => ({ ...prev, ...altByUrl }));
+      // Persist alt text on the row so queue, approve/schedule and scheduled publish use it too (best effort).
+      setAltSaveWarning(false);
+      const token = readStoredIdToken();
+      if (token && sheetRow.topicId) {
+        try {
+          await api.saveImageAltTexts(token, sheetRow.topicId, uploaded.map((u) => altByUrl[u] ?? ''));
+        } catch (error) {
+          console.warn('[carousel] could not save alt text on the topic', error);
+          setAltSaveWarning(true);
+        }
+      }
       setAppliedSig(sig);
       setApply({ kind: 'done' });
       setAnnounce(`${blobs.length} slide images added to the post.`);
@@ -111,6 +133,44 @@ export function CarouselBuilder() {
   };
 
   const busy = apply.kind === 'working';
+  const exportBusy = exp.kind === 'working';
+  const deckTitle = (slides[0]?.headline || sheetRow.topic || 'Carousel').trim();
+
+  const renderAll = async (label: string): Promise<Blob[]> => {
+    const theme = SLIDE_THEMES.find((t) => t.id === themeId) ?? SLIDE_THEMES[0];
+    const blobs: Blob[] = [];
+    for (let i = 0; i < slides.length; i += 1) {
+      setExp({ kind: 'working', label: `${label} (${i + 1} of ${slides.length})…` });
+      blobs.push(await renderSlideToBlob(slides[i], i, slides.length, { aspect, theme }));
+    }
+    return blobs;
+  };
+  const runExport = async (fn: () => Promise<string>) => {
+    try {
+      setExp({ kind: 'done', message: await fn() });
+    } catch (error) {
+      setExp({ kind: 'error', message: friendlyError(error, 'Could not export the slides.').details || 'Could not export the slides. Try again.' });
+    }
+  };
+  const downloadPdf = () => void runExport(async () => {
+    const pdf = await slidesToPdfBlob(await renderAll('Rendering slide'), deckTitle);
+    downloadBlob(pdf, `${fileStem(deckTitle)}.pdf`);
+    return 'PDF downloaded.';
+  });
+  const downloadImages = () => void runExport(async () => {
+    const blobs = await renderAll('Rendering slide');
+    await downloadAll(blobs, (i) => `${fileStem(deckTitle)}-${String(i + 1).padStart(2, '0')}.jpg`);
+    return `${blobs.length} images downloaded.`;
+  });
+  const publishDocument = () => void runExport(async () => {
+    const token = readStoredIdToken();
+    if (!token) throw new Error('Sign in again to publish.');
+    if (!window.confirm('Publish this carousel to LinkedIn now as a document post, using the post text as the caption?')) return 'Publishing cancelled.';
+    const pdf = await slidesToPdfBlob(await renderAll('Rendering slide'), deckTitle);
+    setExp({ kind: 'working', label: 'Uploading the PDF and publishing to LinkedIn…' });
+    await publishLinkedInDocument({ api, idToken: token, row: sheetRow, message: editorText.trim(), pdf, title: deckTitle });
+    return 'Published to LinkedIn as a document carousel.';
+  });
 
   return (
     <div className="space-y-3" data-testid="carousel-builder">
@@ -173,7 +233,7 @@ export function CarouselBuilder() {
               {SLIDE_THEMES.map((t) => (
                 <button key={t.id} type="button" role="radio" aria-checked={themeId === t.id} aria-label={t.label} title={t.label} onClick={() => setThemeId(t.id)}
                   style={{ background: `linear-gradient(135deg, ${t.bg}, ${t.bgAccent})` }}
-                  className={cn('size-7 rounded-full border border-black/10 focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:outline-none', themeId === t.id && 'ring-2 ring-primary ring-offset-2')} />
+                  className={cn('size-7 rounded-full border border-black/10 dark:border-white/40 focus-visible:ring-2 focus-visible:ring-primary/60 focus-visible:outline-none', themeId === t.id && 'ring-2 ring-primary ring-offset-2')} />
               ))}
             </div>
           </div>
@@ -237,7 +297,29 @@ export function CarouselBuilder() {
             </Button>
             {apply.kind === 'error' ? <p role="alert" className="text-xs text-red-700">{apply.message}</p> : null}
             {apply.kind === 'done' && !stale ? <p className="text-xs font-semibold text-emerald-700">{selectedImageUrls.length} slide images are attached. You can publish now.</p> : null}
+            {altSaveWarning ? <p className="text-xs text-amber-700">Slide descriptions are used for this publish, but could not be saved on the topic for queued or scheduled posts.</p> : null}
             {stale ? <p className="text-xs text-amber-700">You changed the slides after attaching them. Update the post images before publishing.</p> : null}
+          </div>
+
+          <div className="space-y-1.5 rounded-xl border border-border bg-white p-3" data-testid="carousel-export">
+            <h4 className="text-xs font-semibold text-ink">Export</h4>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="secondary" disabled={blocked || exportBusy || busy} onClick={downloadPdf}>
+                <FileText className="mr-1 size-3.5" aria-hidden /> Download PDF
+              </Button>
+              <Button type="button" size="sm" variant="secondary" disabled={blocked || exportBusy || busy} onClick={downloadImages}>
+                <Download className="mr-1 size-3.5" aria-hidden /> Download all slides as images
+              </Button>
+              {deliveryChannel === 'linkedin' ? (
+                <Button type="button" size="sm" disabled={blocked || exportBusy || busy || !editorText.trim()} onClick={publishDocument}
+                  title="Publishes the slides as a swipeable PDF document on LinkedIn, with your post text as the caption">
+                  Publish as LinkedIn document
+                </Button>
+              ) : null}
+            </div>
+            {exp.kind === 'working' ? <p role="status" className="flex items-center gap-1.5 text-xs text-muted"><Loader2 className="size-3.5 animate-spin" aria-hidden /> {exp.label}</p> : null}
+            {exp.kind === 'error' ? <p role="alert" className="text-xs text-red-700">{exp.message}</p> : null}
+            {exp.kind === 'done' ? <p role="status" className="text-xs font-semibold text-emerald-700">{exp.message}</p> : null}
           </div>
         </>
       )}

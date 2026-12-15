@@ -1,3 +1,4 @@
+import { joinList } from '../_shared/safeText';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import { buildKnowledgeContext } from '../_shared/knowledgeLoader';
 import type { EnrichmentModule, ModuleContext, TrendingSignal } from '../_shared/types';
@@ -61,7 +62,7 @@ export const trendingModule: EnrichmentModule<TrendingSignal> = {
 
     // Phase 2: LLM analysis of research + knowledge base
     const personaContext = ctx.persona
-      ? `Persona: ${ctx.persona.name}. Habits: ${ctx.persona.habits.slice(0, 2).join(', ')}. Language: ${ctx.persona.language}.`
+      ? `Persona: ${ctx.persona.name}. Habits: ${joinList(ctx.persona.habits, ', ', 2)}. Language: ${ctx.persona.language}.`
       : '';
 
     const knowledge = buildKnowledgeContext({

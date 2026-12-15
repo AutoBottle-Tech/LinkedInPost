@@ -19,6 +19,14 @@ export interface CarouselState {
   setActiveIndex: (i: number) => void;
   /** Cross-device sync state of the slide plans (saved on the topic row). */
   syncStatus: CarouselSyncStatus;
+  /** Signature of the slides last attached as post images ('' = never this session). */
+  appliedSig: string;
+  setAppliedSig: (sig: string) => void;
+}
+
+/** Signature of the slide content that gets rendered into post images. */
+export function carouselSignature(slides: { headline: string; body: string }[], aspect: string, themeId: string): string {
+  return JSON.stringify([slides.map((s) => [s.headline, s.body]), aspect, themeId]);
 }
 
 export const CarouselContext = createContext<CarouselState | null>(null);

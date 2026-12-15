@@ -1,3 +1,4 @@
+import { joinList } from './safeText';
 import type { LlmRef } from '../../llmFromWorker';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import type { Env, RequirementReport } from '../../types';
@@ -102,7 +103,7 @@ SCORING RUBRICS:
 ${rubrics}
 
 TARGET PERSONA: ${bundle.persona.name}
-Persona concerns: ${bundle.persona.concerns.slice(0, 3).join(', ')}
+Persona concerns: ${joinList(bundle.persona.concerns, ', ', 3)}
 Target emotion: ${bundle.emotion.primaryEmotion} (intensity ${bundle.emotion.intensity}/10)
 Emotional arc: ${bundle.emotion.arc}
 
@@ -153,6 +154,43 @@ Return JSON:
 }
 
 // ---------------------------------------------------------------------------
+// Stage 3: diversity
+// ---------------------------------------------------------------------------
+
+/**
+ * Pick `topN` variants (input assumed best-first) so that the result spans as
+ * many distinct emphasis groups, then hook types, as possible. Each pass takes
+ * the best remaining variant whose emphasis group and hook type are both new;
+ * then relaxes to a new group only, a new hook type only, and finally to rank
+ * order. Final order is by original rank.
+ */
+export function pickDiverse<T extends { emphasisGroup?: string; hookType?: string }>(ranked: T[], topN: number): T[] {
+  if (ranked.length <= 1 || topN <= 0) return ranked.slice(0, Math.max(0, topN));
+  const norm = (x?: string) => (x ?? '').trim().toLowerCase();
+  const chosen = new Set<number>();
+  const groups = new Set<string>();
+  const hooks = new Set<string>();
+  const take = (i: number) => {
+    chosen.add(i);
+    groups.add(norm(ranked[i].emphasisGroup));
+    hooks.add(norm(ranked[i].hookType));
+  };
+  const passes: Array<(v: T) => boolean> = [
+    (v) => !groups.has(norm(v.emphasisGroup)) && !hooks.has(norm(v.hookType)),
+    (v) => !groups.has(norm(v.emphasisGroup)),
+    (v) => !hooks.has(norm(v.hookType)),
+    () => true,
+  ];
+  take(0);
+  for (const ok of passes) {
+    for (let i = 0; i < ranked.length && chosen.size < topN; i++) {
+      if (!chosen.has(i) && ok(ranked[i])) take(i);
+    }
+  }
+  return [...chosen].sort((a, b) => a - b).map((i) => ranked[i]);
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -178,7 +216,7 @@ export async function selectTopVariants(
 
   // Stage 2: LLM judge (if available)
   if (!hasAnyLlmProvider(env)) {
-    return filtered.slice(0, topN).map((v) => ({
+    return pickDiverse(filtered, topN).map((v) => ({
       ...v,
       scores: defaultScores('No LLM available; using rule-filtered order'),
     }));
@@ -186,9 +224,9 @@ export async function selectTopVariants(
 
   try {
     const scored = await llmJudge(filtered, bundle, env, llmRef);
-    return scored.slice(0, topN);
+    return pickDiverse(scored, topN);
   } catch {
-    return filtered.slice(0, topN).map((v) => ({
+    return pickDiverse(filtered, topN).map((v) => ({
       ...v,
       scores: defaultScores('LLM judge failed; using rule-filtered order'),
     }));

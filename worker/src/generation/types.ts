@@ -54,6 +54,8 @@ export interface SheetRow {
   patternRationale?: string;
   /** JSON array of CarouselPlanEntry (generation-worker carousel planner output). Empty when none. */
   carouselPlansJson?: string;
+  /** JSON array of alt-text strings aligned to the selected image URLs. Empty when none. */
+  imageAltTextsJson?: string;
 }
 
 export interface PostTemplate {

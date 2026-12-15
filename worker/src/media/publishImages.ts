@@ -20,10 +20,18 @@ function cleanAlt(value: unknown): string {
  */
 export function resolvePublishImages(
   payload: Record<string, unknown>,
-  row: { selectedImageId?: string; selectedImageUrlsJson?: string },
+  row: { selectedImageId?: string; selectedImageUrlsJson?: string; imageAltTextsJson?: string },
 ): PublishImages {
   const raw = payload.imageUrls;
-  const rawAlts = Array.isArray(payload.altTexts) ? payload.altTexts : [];
+  const hasPayloadAlts = Array.isArray(payload.altTexts);
+  const rawAlts: unknown[] = hasPayloadAlts ? (payload.altTexts as unknown[]) : [];
+  const rowUrls = parseRowImageUrls(row);
+  const rowAlts = parseRowAltTexts(row.imageAltTextsJson);
+  // When the caller sends image URLs but no alt texts, fall back to the alt text saved on the row for the same URL.
+  const rowAltFor = (url: string): string => {
+    const idx = rowUrls.indexOf(url);
+    return idx >= 0 ? cleanAlt(rowAlts[idx]) : '';
+  };
   if (Array.isArray(raw) && raw.length > 0) {
     const urls: string[] = [];
     const altTexts: string[] = [];
@@ -33,7 +41,7 @@ export function resolvePublishImages(
       if (u && !seen.has(u)) {
         seen.add(u);
         urls.push(u);
-        altTexts.push(cleanAlt(rawAlts[i]));
+        altTexts.push(hasPayloadAlts ? cleanAlt(rawAlts[i]) : rowAltFor(u));
       }
     });
     if (urls.length > 0) {
@@ -41,9 +49,28 @@ export function resolvePublishImages(
     }
   }
   const one = String(payload.imageUrl || '').trim();
-  if (one) return { urls: [one], altTexts: [cleanAlt(rawAlts[0])] };
-  const urls = parseRowImageUrls(row);
-  return { urls, altTexts: urls.map(() => '') };
+  if (one) return { urls: [one], altTexts: [hasPayloadAlts ? cleanAlt(rawAlts[0]) : rowAltFor(one)] };
+  return { urls: rowUrls, altTexts: rowUrls.map((_, i) => cleanAlt(rowAlts[i])) };
+}
+
+/** Parses the row's `imageAltTextsJson` (JSON string array); malformed or empty input yields []. */
+export function parseRowAltTexts(json: string | undefined): string[] {
+  const raw = String(json || '').trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.map((x) => cleanAlt(x)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Serializes alt texts aligned to `urlCount` images; '' when none are set. */
+export function serializeAltTexts(altTexts: unknown, urlCount?: number): string {
+  const list = Array.isArray(altTexts) ? altTexts.map((x) => cleanAlt(x)) : [];
+  const aligned = urlCount === undefined ? list : list.slice(0, urlCount);
+  while (urlCount !== undefined && aligned.length < urlCount) aligned.push('');
+  return aligned.some((a) => a) ? JSON.stringify(aligned) : '';
 }
 
 /** True when at least one alt text is set. */

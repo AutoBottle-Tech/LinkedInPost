@@ -87,3 +87,18 @@ Ids reference the raw audit. Duplicates merged (e.g. below-fold footer: editor-r
 - Sync carousel aspect/theme server-side (needs plan schema field).
 - Route-level code splitting (main/dashboard chunks > 500 kB).
 - Native LinkedIn PDF document carousel; in-app campaign "Generate week plan"; dark mode.
+
+## Run report 4 (final gate, 2026-12-15)
+
+**Done:** per-image alt text persisted on the row (migration 0012, `saveImageAltTexts`) and used by queue/approve/schedule/scheduled publish; `sendTestMessage` action; LinkedIn native PDF document carousel (`documentUrl`, `uploadDraftDocument`); env-driven API base URLs plus `scripts/mock-channels.mjs`; dark mode; carousel attach warning in the publish checklist; double-click publish guard; clearer 401/5xx error mapping; layout fixes (preview channel switcher, topics filter row, theme swatches).
+
+**Gate results (all PASS):** frontend `tsc -b`, `npm run lint` (0 errors), `npm run build` (chunk-size warning only), vitest 58/58; worker typecheck + vitest 71/71; generation-worker typecheck (with `--typeRoots ../node_modules,../node_modules/@types`) + vitest 16/16; pytest 18/18. `frontend/scripts/smoke-e2e.mjs`: ALL PASS at 1440 and 390 on the second run; the first run had one transient 10 s click timeout in the 1440 carousel step (passed on rerun, 390 passed both times). Treat as a flaky step, not a regression.
+
+**QA lens results:**
+- Carousel journey: fixed the hidden "Use these slides as post images" trap with a non-blocking checklist warning (appliedSig now lives in CarouselProvider). Remaining: no auto-attach on publish; warning reappears after reload; attach button sits low in the Media tab; single delivery channel per topic.
+- Visual/responsive: fixed truncated preview channel labels, topics filter row scroll hint at 390, dark swatch border. Remaining: fixes not re-screenshotted; sticky publish footer is about 140 px on mobile; low-contrast disabled controls in dark mode.
+- Error/edge states: fixed double-click on Publish/Approve and 401/5xx messages. Remaining: backend-down/empty/10-slide/RTL states not exercised in browser; Retry after partial publish needs idempotency keys; queue/calendar publish lack ref guards.
+
+**Remaining:** real-credential verification of all channels; alt text and test-message end to end; OAuth token/userinfo calls not yet env-base driven; one-click "attach and publish"; code splitting for the 1.3 MB chunk.
+
+**Next:** (1) apply migrations 0011 and 0012 on remote; (2) real-credential publish smoke (single, IG carousel, LinkedIn PDF carousel with alt text); (3) auto-attach slides on publish; (4) delivery-channel multi-select; (5) idempotency keys for publish retries; (6) fix generation-worker tsconfig typeRoots; (7) route-level code splitting.

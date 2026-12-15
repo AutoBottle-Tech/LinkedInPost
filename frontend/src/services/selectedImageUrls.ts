@@ -125,3 +125,27 @@ export function pruneAltByUrl(altByUrl: ImageAltByUrl, urls: string[]): ImageAlt
   for (const [url, alt] of Object.entries(altByUrl)) if (keep.has(url)) out[url] = alt;
   return out;
 }
+
+/** Parses `row.imageAltTextsJson` (JSON array of strings); tolerant of bad input. */
+export function parseAltTextsJson(json: string | null | undefined): string[] {
+  const raw = String(json ?? '').trim();
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map((v) => (typeof v === 'string' ? v : '')) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Alt text per URL from the row's stored array (aligned to `parseRowImageUrls`), skipping blanks. */
+export function altByUrlFromRow(row: { selectedImageId?: string; selectedImageUrlsJson?: string; imageAltTextsJson?: string }): ImageAltByUrl {
+  const urls = parseRowImageUrls(row);
+  const alts = parseAltTextsJson(row.imageAltTextsJson);
+  const out: ImageAltByUrl = {};
+  urls.forEach((u, i) => {
+    const a = (alts[i] ?? '').trim();
+    if (a) out[u] = a;
+  });
+  return out;
+}

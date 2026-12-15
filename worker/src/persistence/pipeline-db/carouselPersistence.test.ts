@@ -27,8 +27,24 @@ describe('carousel plans persistence', () => {
     const next = await store.saveCarouselPlans('', row, json);
     expect(next.carouselPlansJson).toBe(json);
     expect(sql).toContain('carousel_plans_json');
-    expect(bound).toHaveLength(36);
+    expect(bound).toHaveLength(37);
     expect(bound[35]).toBe(json);
     expect(sheetRowToPipelineColumns('', next).carousel_plans_json).toBe(json);
+  });
+});
+
+describe('addTopicToD1 bindings', () => {
+  it('binds exactly as many params as the INSERT placeholders (37)', async () => {
+    let bound: unknown[] = [];
+    let sql = '';
+    const db = {
+      prepare(q: string) {
+        sql = q;
+        return { bind(...a: unknown[]) { bound = a; return { run: async () => ({}) }; } };
+      },
+    } as never;
+    await new PipelineStore(db, 'u1').addTopicToD1('t', '2026-01-01', 'id1');
+    const max = Math.max(...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])));
+    expect(bound).toHaveLength(max);
   });
 });

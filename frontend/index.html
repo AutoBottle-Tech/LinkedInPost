@@ -7,6 +7,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <!-- Helps Google Identity Services / OAuth popups communicate with the opener when COOP is in play. -->
     <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin-allow-popups" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Apply the saved/system theme before first paint (no flash). Keep in sync with src/components/workspace/theme.ts. -->
+    <script>
+      (function () {
+        try {
+          var p = localStorage.getItem('linkedinpost-theme');
+          var dark = p === 'dark' || ((p !== 'light') && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (dark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.colorScheme = 'dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
     <title>Channel Bot Dashboard</title>
   </head>
   <body>

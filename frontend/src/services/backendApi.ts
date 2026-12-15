@@ -36,6 +36,9 @@ export interface PublishContentRequest {
   imageUrls?: string[];
   /** Optional per-image alt text aligned by index with `imageUrls`; blank entries use the derived fallback. */
   altTexts?: string[];
+  /** LinkedIn only: public URL of a PDF to publish as a native document carousel (takes precedence over images). */
+  documentUrl?: string;
+  documentTitle?: string;
 }
 
 export interface PublishContentResult {
@@ -113,6 +116,10 @@ export interface DraftImageListResult {
 
 export interface DraftImageUploadResult {
   imageUrl: string;
+}
+
+export interface DraftDocumentUploadResult {
+  documentUrl: string;
 }
 
 export interface DraftImagePromoteResult {
@@ -509,12 +516,21 @@ export class BackendApi {
     try {
       parsed = (await response.json()) as ApiEnvelope<T>;
     } catch {
+      if (response.status === 401) {
+        throw new Error('Unauthorized: your session expired. Please sign in again.');
+      }
+      if (response.status >= 500) {
+        throw new Error(`The backend is temporarily unavailable (status ${response.status}). Please try again in a moment.`);
+      }
       throw new Error(
         'The backend returned HTML or another non-JSON response. The configured URL is likely serving a static site instead of the Cloudflare Worker API.',
       );
     }
 
     if (!response.ok || !parsed.ok || parsed.data === undefined) {
+      if (response.status === 401 && !parsed.error) {
+        throw new Error('Unauthorized: your session expired. Please sign in again.');
+      }
       throw new Error(parsed.error || `Request failed with status ${response.status}.`);
     }
 
@@ -877,6 +893,22 @@ export class BackendApi {
     });
   }
 
+  /** Persists per-image alt text (aligned to the row's selected image URLs). */
+  async saveImageAltTexts(idToken: string, topicId: string, altTexts: string[]): Promise<SheetRow> {
+    return this.post<SheetRow>('saveImageAltTexts', idToken, { topicId, altTexts });
+  }
+
+  /** Uploads a generated PDF (LinkedIn document carousel) and returns its public URL. */
+  async uploadDraftDocument(idToken: string, file: Blob, fileName: string, topicId: string): Promise<DraftDocumentUploadResult> {
+    const dataUrl = await readFileAsDataUrl(file);
+    return this.post<DraftDocumentUploadResult>('uploadDraftDocument', idToken, {
+      fileName,
+      contentType: 'application/pdf',
+      dataUrl,
+      topicId,
+    });
+  }
+
   async downloadDraftImage(idToken: string, imageUrl: string, fileName: string): Promise<Blob> {
     return this.postForBlob('downloadDraftImage', idToken, {
       url: imageUrl,
@@ -995,13 +1027,13 @@ export class BackendApi {
   }
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`Failed to read ${file.name || 'the selected file'}.`));
+    reader.onerror = () => reject(new Error(`Failed to read ${(file as File).name || 'the selected file'}.`));
     reader.onload = () => {
       if (typeof reader.result !== 'string') {
-        reject(new Error(`Failed to read ${file.name || 'the selected file'}.`));
+        reject(new Error(`Failed to read ${(file as File).name || 'the selected file'}.`));
         return;
       }
 
