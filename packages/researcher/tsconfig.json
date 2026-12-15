@@ -8,5 +8,8 @@
     "noEmit": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  // Tests deliberately import the main worker's researcher copy (drift guard), which needs Workers + Node types this
+  // package does not carry. vitest runs them; the package source itself stays strictly typechecked.
+  "exclude": ["src/**/*.test.ts"]
 }

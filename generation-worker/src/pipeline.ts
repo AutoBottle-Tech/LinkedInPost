@@ -1,5 +1,5 @@
 import { runNewsResearch, trimForPrompt } from '@linkedinpost/researcher';
-import type { ResearchArticleRef } from '@linkedinpost/researcher';
+import type { NewsResearchStored, ResearchArticleRef } from '@linkedinpost/researcher';
 import { buildRequirementReport } from './players/requirementReport';
 import { loadBundledRepository } from './players/patternRepository';
 import { findPattern } from './players/patternFinder';
@@ -117,7 +117,7 @@ export async function runPipeline(
     const { windowStart, windowEnd, adjusted } = resolveResearchWindow(req.newsWindowStart, req.newsWindowEnd);
     if (adjusted) warnings.push(`Invalid research window; using ${windowStart} to ${windowEnd}.`);
     try {
-      const result = await runNewsResearch(env, req.newsResearchConfig, {
+      const result = await runNewsResearch(env, req.newsResearchConfig as unknown as NewsResearchStored, {
         topicId: runId,
         topic: report.topic,
         date: windowEnd,

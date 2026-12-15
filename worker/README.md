@@ -30,8 +30,7 @@ For the end-to-end local recipe (dev auth bypass, local D1, generation worker, f
 ## Install dependencies
 
 ```bash
-cd worker
-npm install
+npm install            # from the repo root: worker is an npm workspace and installs from the root lockfile
 ```
 
 The setup script runs this installation step automatically before any Worker-related bootstrap action.
@@ -156,9 +155,11 @@ The production URL must return JSON from `GET /`. If it returns HTML, that hostn
 
 ## Backend behavior
 
-* The Worker verifies the Google ID token on every request.
+* The Worker verifies the Google ID token on every request (Google `tokeninfo`, fail-closed audience check). Successful lookups are cached in memory for at most 60 s (never beyond the token's own `exp`, keyed by a SHA-256 of audience + token; failures are never cached).
 * Pipeline data (topics, drafts, approvals, published posts) lives in D1, scoped per user.
-* Shared dashboard config is one JSON document in KV (`shared-config`), updated read-modify-write. Concurrent admin saves can lose an update; see [../SETUP.md](../SETUP.md#shared-kv-config-lost-update-risk).
+* Shared dashboard config is one JSON document in the D1 table `shared_config` (migration `0012`), written with an optimistic compare-and-set on a `version` column and retried on conflict (`src/config-store.ts`), so concurrent admin saves / OAuth connects no longer lose updates. A legacy KV `shared-config` blob is still read until the first write seeds the D1 row; KV is never written again. Env-provided secrets (e.g. `LINKEDIN_ACCESS_TOKEN`) are never copied into the document.
+* Scheduling: `/internal/schedule-linkedin-publish` and the in-app `publishContent` action take an optional IANA `timeZone`. With it, `scheduledTime` / the row's Post Time are LOCAL wall time in that zone (DST-safe via `Intl`; a nonexistent spring-forward time shifts forward, an ambiguous fall-back time takes the first occurrence; unknown zone -> 400 `VALIDATION_ERROR`). Without it they are UTC, as before. The response carries `scheduledAtUtc`, and the alarm compares the resolved UTC instant (not the raw string) to decide whether the row was rescheduled.
+* D1-only rows (tenants without a connected Sheet) report `rowIndex: 0` / `topicRowIndex: 0` ("no sheet row"); a made-up index would be trusted by Sheets deletes and by `linkedin_bot.py`.
 * Per-user OAuth tokens live encrypted in D1 (`social_integrations`); the shared KV document holds only the legacy admin tokens, also encrypted.
 * Instagram, LinkedIn, and WhatsApp popup auth codes are exchanged by the Worker and the resulting channel tokens are stored encrypted.
 * Telegram bot tokens entered in the dashboard are encrypted before the Worker stores them.

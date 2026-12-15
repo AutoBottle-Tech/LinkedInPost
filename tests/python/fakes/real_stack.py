@@ -21,7 +21,7 @@ import urllib.request
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-STACK_SCRIPT = ROOT / 'tests' / 'python' / 'fakes' / 'stack_driver.mjs'  # wraps scripts/fake-upstream/stack.mjs
+STACK_SCRIPT = ROOT / 'scripts' / 'fake-upstream' / 'stack.mjs'
 WRANGLER = ROOT / 'node_modules' / 'wrangler' / 'bin' / 'wrangler.js'
 
 # Must match scripts/fake-upstream/stack.mjs
@@ -38,7 +38,7 @@ def prerequisites_missing() -> str | None:
         return 'node is not installed'
     if not WRANGLER.exists():
         return 'wrangler is not installed (run `npm ci` in the repo root)'
-    if not STACK_SCRIPT.exists() or not (ROOT / 'scripts' / 'fake-upstream' / 'stack.mjs').exists():
+    if not STACK_SCRIPT.exists():
         return 'scripts/fake-upstream/stack.mjs is missing'
     return None
 

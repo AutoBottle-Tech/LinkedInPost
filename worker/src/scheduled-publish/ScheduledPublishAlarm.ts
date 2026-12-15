@@ -1,11 +1,34 @@
 import { executeScheduledPublish, type Env } from '../index';
-import { buildScheduledPublishTaskName, parseScheduledTimeToTimestamp } from './time';
+import {
+  buildScheduledPublishTaskName,
+  canonicalizeTimeZone,
+  parseScheduledTimeToTimestamp,
+  resolveTaskInstantMs,
+  toUtcIso,
+} from './time';
 import type { CancelScheduledPublishPayload, ScheduledPublishTask } from './types';
 
 const TASK_STORAGE_KEY = 'scheduled-linkedin-task';
 const ATTEMPTS_STORAGE_KEY = 'scheduled-linkedin-attempts';
 /** Max times the alarm may throw (and be retried by the runtime) for transient pre-publish errors. */
 export const MAX_ALARM_ATTEMPTS = 3;
+
+/**
+ * A cancel targets the armed task when it quotes the same schedule string, or - when it names a time zone -
+ * resolves to the same UTC instant. Anything else must not clear a newer schedule.
+ */
+function cancelMatchesArmedTask(stored: ScheduledPublishTask, scheduledTime: string, timeZone: unknown): boolean {
+  if (stored.scheduledTime.trim() === scheduledTime) {
+    return true;
+  }
+  const zone = typeof timeZone === 'string' ? canonicalizeTimeZone(timeZone) : null;
+  if (!zone) {
+    return false;
+  }
+  const requested = parseScheduledTimeToTimestamp(scheduledTime, zone);
+  const armed = resolveTaskInstantMs(stored);
+  return requested !== null && armed !== null && requested === armed;
+}
 
 export class ScheduledPublishAlarm {
   private state: DurableObjectState;
@@ -32,16 +55,24 @@ export class ScheduledPublishAlarm {
 
   private async handleArm(request: Request): Promise<Response> {
     const task = await request.json<ScheduledPublishTask>();
-    const scheduledAt = parseScheduledTimeToTimestamp(task.scheduledTime);
-    if (!task.topicId?.trim() || !scheduledAt) {
+    const rawZone = typeof task.timeZone === 'string' ? task.timeZone.trim() : '';
+    const timeZone = rawZone ? canonicalizeTimeZone(rawZone) : undefined;
+    if (rawZone && !timeZone) {
+      return Response.json({ success: false, error: `Unknown timeZone "${rawZone.slice(0, 64)}".` }, { status: 400 });
+    }
+    const scheduledAt = parseScheduledTimeToTimestamp(String(task.scheduledTime || ''), timeZone ?? undefined);
+    if (!task.topicId?.trim() || scheduledAt === null) {
       return new Response('Invalid scheduled task payload.', { status: 400 });
     }
+    const scheduledAtUtc = toUtcIso(scheduledAt);
 
     await this.state.storage.put(TASK_STORAGE_KEY, {
       topicId: task.topicId.trim(),
       topic: String(task.topic || '').trim(),
       date: String(task.date || '').trim(),
       scheduledTime: task.scheduledTime.trim(),
+      ...(timeZone ? { timeZone } : {}),
+      scheduledAtUtc,
       intent: task.intent || 'publish',
       channel: task.channel,
       recipientId: task.recipientId,
@@ -54,6 +85,8 @@ export class ScheduledPublishAlarm {
       success: true,
       taskName: buildScheduledPublishTaskName(task.topicId, task.channel),
       scheduledTime: task.scheduledTime.trim(),
+      scheduledAtUtc,
+      ...(timeZone ? { timeZone } : {}),
     });
   }
 
@@ -71,7 +104,7 @@ export class ScheduledPublishAlarm {
       return Response.json({ success: true, cancelled: false });
     }
 
-    if (stored.scheduledTime.trim() !== scheduledTime) {
+    if (!cancelMatchesArmedTask(stored, scheduledTime, body.timeZone)) {
       return Response.json(
         { success: false, error: 'Scheduled time does not match the armed task. Refresh and try again.' },
         { status: 409 },

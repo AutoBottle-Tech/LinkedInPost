@@ -45,12 +45,14 @@ Prerequisites: Node.js 20+, npm, Python 3.10+ (`pip install -r requirements-dev.
 
 | Command | What it runs | Needs |
 |---|---|---|
-| `npm install` | installs all workspaces (frontend, worker, generation-worker, packages) | network to npm only |
+| `npm install` (repo root) **and** `npm install --prefix frontend` | the root install covers the worker, generation-worker and `packages/*` workspaces; the **frontend is not a workspace** and has its own `package.json`, lockfile and `node_modules` (CI uses `npm ci` for both) | network to npm only |
+| `npm run verify` | **everything that can run offline, in order, stopping at the first failure**: typecheck, ESLint (zero warnings), generated-feature-flags check, vitest, `py_compile` + ruff, pytest (all of `tests/python`, including the real-Worker alarm test), `npm run e2e`, `npm run e2e:real`, `npm run e2e:bot-images`. Same checks as CI. `-- --list` shows the step names; `-- --only e2e,tests`, `-- --skip e2e-real` (or `VERIFY_SKIP=e2e-real,python`) select steps; `-- --keep-going` runs all steps and reports every failure | all of the above plus Playwright Chromium; no network, no secrets |
 | `npm run check` | typecheck (worker, generation worker, packages, frontend), ESLint, then `npm test` | nothing |
 | `npm test` | vitest unit and integration tests (worker, generation worker, frontend, packages; no network) | nothing |
 | `npm run test:py` (or `python3 -m pytest -q`) | Python tests: runs `linkedin_bot.py` as a subprocess against in-memory fakes of the Worker, Sheets, Docs, GCS, LinkedIn and SerpApi | `pip install -r requirements-dev.txt` |
-| `npm run e2e` | headless Chromium against the **real frontend** and an in-memory **mock worker** (`frontend/scripts/mock-worker.mjs`). Fast, UI-only; includes failure injection (rate limits, invalid JSON, timeouts, malformed responses) | Playwright browsers |
-| `npm run e2e:real` | headless Chromium against the **real frontend, real worker and real generation worker** (`wrangler dev --local`, local D1/KV/Durable Object, dev bypass auth) wired to the fake upstreams. Asserts on what the fake LinkedIn received, which pipeline stages the fake LLM saw, and what landed in local D1. Takes several minutes because it includes an alarm-driven scheduled publish; `E2E_SKIP_SCHEDULE=1` skips that part | Playwright browsers, no network |
+| `npm run e2e` | headless Chromium against the **real frontend** and an in-memory **mock worker** (`frontend/scripts/mock-worker.mjs`). Fast, UI-only. Cases: first run (onboarding skip, "Create your first post" CTA, draft opens in the editor, generation failure keeps the topic), every route at 1440 and 390 px, the core loop (topic, 4 variants, save, approve, publish) and the failure injection suite (401 and re-login, expired LinkedIn token, rate limits, invalid JSON, timeouts, malformed responses) | Playwright browsers (`npx playwright install chromium`; `playwright` is a root devDependency) |
+| `npm run e2e:real` | headless Chromium against the **real frontend, real worker and real generation worker** (`wrangler dev --local`, local D1/KV/Durable Object, dev bypass auth) wired to the fake upstreams. Runs the same first-run and failure cases as `npm run e2e` (the first-run case resets the real `users.onboarding_completed` flag in local D1), then the core loop, image publishing and the alarm-driven scheduled publish. Asserts on what the fake LinkedIn received, which pipeline stages the fake LLM saw, and what landed in local D1. Takes several minutes because it includes a real Durable Object alarm; `E2E_SKIP_SCHEDULE=1` skips that part | Playwright browsers, no network |
+| `npm run e2e:bot-images` | the REAL Python bot's LinkedIn image path (download, `registerUpload`, PUT bytes, `ugcPosts` / `rest/posts` multiImage) against the fake LinkedIn | `pip install -r requirements.txt` |
 | `node scripts/fake-upstream/stack.mjs` | boots the same real stack as `e2e:real` and keeps it running so you can use it by hand (see below) | nothing |
 | `node scripts/fake-upstream/server.mjs` | only the fake upstreams on `:9100` (`FAKE_UPSTREAM_PORT` to change) | nothing |
 | `./linked check` | verifies tools and files; exits 1 only when a hard requirement is missing (a missing `worker/.dev.vars` is just a warning) | nothing |
@@ -218,7 +220,7 @@ These were reproduced against the fakes and are open in code outside the documen
 
 | Gap | Effect | What to do |
 |---|---|---|
-| The generation worker accepts every request when `WORKER_SHARED_SECRET` is unset (`checkAuth` in `generation-worker/src/index.ts`) | A deployment that forgot the secret is open to anyone who finds the URL, who can then spend your LLM quota | Smoke test step 3 must print `401`; set the secret with `wrangler secret put WORKER_SHARED_SECRET` otherwise. `setup.py` generates it for you |
+| ~~The generation worker accepted every request when `WORKER_SHARED_SECRET` was unset~~ **Fixed**: it now fails closed (`503 AUTH_NOT_CONFIGURED`) unless `ALLOW_UNAUTHENTICATED_DEV=true` is set explicitly (local only) | A deployment that forgot the secret is now unusable instead of open | Smoke test step 3 must print `401` (secret set, no credentials sent); a `503` means the secret is missing, `200` means someone set `ALLOW_UNAUTHENTICATED_DEV=true` on a deployed worker. `setup.py` generates the secret for you |
 | `publishContent` has no server-side guard against two simultaneous requests for the same Approved row | Two concurrent calls (a double click that gets past the button's disabled state, or a script) each post to LinkedIn: reproduced, `posts delta 2` on the fake. Scheduled publishes are claimed atomically and do not have this problem | Publish once and wait for the row to say Published; use **Republish** only when you want a second post. Check LinkedIn after any network error before retrying |
 | `worker/.dev.vars.example` tells you to make `GITHUB_TOKEN_ENCRYPTION_KEY` with `openssl rand -hex 32` | The Worker requires base64 of 32 bytes, so every action that saves or reads a token fails with a configuration error | Use `openssl rand -base64 32` (as this document says) |
 | `frontend/.env.development` says the bypass secret lives in `worker/wrangler.jsonc` `env.local.vars` | It does not; the Worker reads it from `worker/.dev.vars` | Put `DEV_GOOGLE_AUTH_BYPASS_SECRET` in `worker/.dev.vars` |
@@ -232,6 +234,33 @@ The fakes prove that our code builds valid requests and handles the response sha
 
 Put one LLM key in `worker/.dev.vars` and `generation-worker/.dev.vars` and drop the `*_BASE_URL` lines. `python setup.py --cloudflare` writes both files for you from your `.env`. Real LinkedIn publishing needs the OAuth app and redirect URI described under [Connections (OAuth)](#connections-oauth).
 
+## Scheduling and time zones
+
+A post's **Post Time** is the wall-clock string `YYYY-MM-DD HH:mm`. Three components read it, and they must agree on which instant it means:
+
+| Component | How it interprets Post Time |
+|---|---|
+| Worker, in-app **Schedule** (`publishContent` action) and `POST /internal/schedule-linkedin-publish` | **UTC by default.** With the optional IANA `timeZone` field (for example `Europe/Berlin`) it is **local wall time in that zone**, converted to a UTC instant with `Intl` (DST-safe, no offset tables) |
+| Durable Object alarm (one per scheduled post, fires within a minute of the time) | Compares the **armed UTC instant** (`scheduledAt`), not the raw string, with the row's current Post Time resolved the same way. A row is skipped as "rescheduled" only when its resolved instant differs from the armed one, so a zone-aware schedule is not cancelled by the string `2026-03-29 02:30` being read as UTC |
+| Legacy Python bot (`linkedin_bot.py publish`, hourly) | `PUBLISH_TIMEZONE` (IANA name, default `UTC`). It also sends that zone as `timeZone` when it hands an off-hour post to the Worker alarm, so both sides resolve the same instant |
+
+The `timeZone` contract:
+
+* **Optional.** Omit it (or send an empty string) and nothing changes: the time is UTC, exactly as before.
+* **Invalid zone**: HTTP 400 `VALIDATION_ERROR` ("Unknown timeZone ..."). A non-string value is also a 400.
+* **DST**: a local time that does not exist (spring-forward gap, for example Berlin `2026-03-29 02:30`) shifts **forward** by the size of the gap (`03:30 CEST`, which is `01:30Z`). An ambiguous local time (fall-back overlap, Berlin `2026-10-25 02:30`) resolves to the **first** occurrence (`02:30 CEST`, `00:30Z`).
+* **Response** of the schedule call includes `scheduledAtUtc` (ISO 8601, the instant that was armed) and echoes `timeZone` when one was given. The stored task keeps `timeZone`, so the alarm resolves the row's Post Time the same way when it fires.
+* Impossible dates (`2026-02-30 10:00`) and malformed strings are rejected the same way with or without a zone.
+
+```bash
+# Arm a post for 09:30 Berlin time on 2026-07-01 (= 07:30Z); the answer carries "scheduledAtUtc":"2026-07-01T07:30:00.000Z"
+curl -s -X POST <worker>/internal/schedule-linkedin-publish \
+  -H 'Content-Type: application/json' -H "X-Scheduler-Secret: $WORKER_SCHEDULER_SECRET" \
+  -d '{"topicId":"<id>","scheduledTime":"2026-07-01 09:30","timeZone":"Europe/Berlin","channel":"linkedin"}'
+```
+
+Set `PUBLISH_TIMEZONE` as a GitHub Actions **variable** (`vars.PUBLISH_TIMEZONE`, read by [linkedin_bot.yml](.github/workflows/linkedin_bot.yml)) or in `.env` for local runs. A `PUBLISH_TIMEZONE` that is a fixed offset without an IANA name cannot be sent to the Worker, so the bot leaves those posts to the hourly run instead of arming a possibly wrong alarm. Rehearse this offline with `pytest tests/python/test_e2e_timezone.py tests/python/test_real_worker.py` (frozen clock, fake Worker and the real Worker with a real alarm).
+
 ## Environment variable reference
 
 Audited against every variable the code reads (`env.*` in `worker/src`, `generation-worker/src` and `packages/*`, `os.environ` in the Python files, `process.env` and `import.meta.env` in the frontend). "Where" is where it must be set: **W** = main Worker (`worker/.dev.vars` locally, `wrangler secret put` or `wrangler.jsonc` vars when deployed), **G** = generation worker, **P** = legacy Python bot (GitHub Actions secrets), **S** = `.env` read by `setup.py`, **F** = frontend build.
@@ -242,7 +271,7 @@ Audited against every variable the code reads (`env.*` in `worker/src`, `generat
 |---|---|---|---|
 | `GEMINI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY` | W, G, S | one of them | LLM providers; at least one on the generation worker or generation fails |
 | `GENERATION_WORKER_URL` | W | when no service binding | Base URL of the generation worker (the `GENERATION_WORKER` service binding is used first when present) |
-| `GENERATION_WORKER_SECRET` / `WORKER_SHARED_SECRET` | W / G | yes (deployed) | Bearer secret; they must be equal. Generation worker is open if unset |
+| `GENERATION_WORKER_SECRET` / `WORKER_SHARED_SECRET` | W / G | yes (deployed) | Bearer secret; they must be equal. If the generation worker has no secret it fails closed (`503 AUTH_NOT_CONFIGURED`) unless `ALLOW_UNAUTHENTICATED_DEV=true` (local only) |
 | `GITHUB_TOKEN_ENCRYPTION_KEY` | W, S | yes | Base64 of 32 bytes; encrypts all stored tokens. Changing it forces every user to reconnect |
 | `WORKER_SCHEDULER_SECRET` | W, P, S | yes | `X-Scheduler-Secret` for `/internal/*` and Durable Object alarm callbacks |
 | `GOOGLE_CLIENT_ID` | W, S | yes (deployed) | Audience checked against Google ID tokens; unset means every authenticated action fails with `AUTH_NOT_CONFIGURED` |
@@ -252,6 +281,11 @@ Audited against every variable the code reads (`env.*` in `worker/src`, `generat
 | `ENVIRONMENT` | W | recommended | `production` hard-disables the dev bypass |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | W | only for the Sheets mirror | Service account JSON. Called `GOOGLE_CREDENTIALS_JSON` in `.env`, GitHub secrets and the Python bot |
 | `GOOGLE_CLOUD_STORAGE_BUCKET`, `DELETE_UNUSED_GENERATED_IMAGES` | W, P, S | optional | Draft image bucket and cleanup after publish |
+| `GOOGLE_TOKENINFO_URL` | W | optional (testing/proxy) | Google ID-token verification endpoint; default `https://oauth2.googleapis.com/tokeninfo`. The fake upstream serves `/tokeninfo` so the real sign-in path runs offline |
+| `ALLOW_UNAUTHENTICATED_DEV` | G | local only | The exact string `true` lets the generation worker serve requests **without** `WORKER_SHARED_SECRET`. Without the secret and without this flag every request is refused with `503 AUTH_NOT_CONFIGURED` (fail closed). Never set it on a deployed worker |
+| `ALLOWED_ORIGINS` | G | optional | Comma-separated browser origins the generation worker answers with CORS headers (`*` = any). Unset means none: the main Worker calls it server-to-server, which needs no CORS |
+| `ALLOW_LOCAL_IMAGE_URLS` | W | testing only | `true` lets the Worker fetch images from loopback `http://` URLs, which the production SSRF guard blocks. Only `scripts/fake-upstream/stack.mjs` sets it |
+| `PUBLISH_TIMEZONE` | P | optional | IANA zone for Post Time in the Python bot (default `UTC`); see [Scheduling and time zones](#scheduling-and-time-zones) |
 
 ### Networks and integrations (optional)
 
@@ -277,6 +311,20 @@ Audited against every variable the code reads (`env.*` in `worker/src`, `generat
 | `PIXAZO_API_KEY`, `SEEDANCE_API_KEY` | G, S | Image generation providers (Gemini key is reused for Gemini images) |
 | `NEWS_SNAPSHOT_MAX_PER_TOPIC`, `NEWS_SNAPSHOT_MAX_AGE_DAYS` | W | Retention for stored news runs (default 10 per topic, max 500; no age limit unless the age variable is set) |
 | `LLM_REQUEST_TIMEOUT_MS` | W, G | Per-attempt LLM timeout in ms (default 45000, minimum 100). Both workers use the same gateway, so set it on both. A generation makes many sequential calls, so a hung provider takes several times this value to fail (with 1500 ms a hung fake LLM fails a draft after about 7 s); the main Worker gives up on the generation worker after 120 s with `GENERATION_TIMEOUT` |
+
+### Bindings (not environment variables, but read as `env.*` by the Workers)
+
+| Binding | Worker | What it is |
+|---|---|---|
+| `PIPELINE_DB` | main Worker | D1 `linkedin-pipeline-db` (topics, users, tenants, shared config) |
+| `CONFIG_KV` | main Worker | KV namespace; legacy home of the shared config and other small settings |
+| `SCHEDULED_LINKEDIN_PUBLISH` | main Worker | Durable Object class `ScheduledPublishAlarm`, one instance per scheduled post |
+| `GENERATION_WORKER` | main Worker | Service binding to the generation worker (falls back to `GENERATION_WORKER_URL`) |
+| `GEN_DB` | generation worker | D1 `linkedin-gen-worker-db` (patterns, runs, feedback) |
+
+### Test-harness variables (never read by the deployed code)
+
+`E2E_ARTIFACTS_DIR`, `E2E_HEADED`, `E2E_SKIP_SCHEDULE` (see the commands table), `VERIFY_SKIP` (comma-separated `npm run verify` steps to skip), `FAKE_UPSTREAM_PORT`, `MOCK_WORKER_PORT` (mock worker port, default 8787), `REAL_STACK_URLS=<worker-url>,<fake-upstream-url>` (make `tests/python/test_real_worker.py` reuse an already running `stack.mjs` instead of booting its own), `GOOGLE_API_KEY` (alternative to `GEMINI_API_KEY` for the optional model-list fetch in the frontend `prebuild` step; without a key the built-in fallback list is used), `VITE_BASE_PATH`, `GITHUB_SHA`, `GITHUB_RUN_NUMBER`.
 
 ### Dev bypass (local only)
 
@@ -311,25 +359,36 @@ Unset means the real provider host. All are trimmed and a trailing slash is igno
 
 `CLOUDFLARE_API_TOKEN`, `GOOGLE_SHARE_EMAIL`, `GITHUB_REPO`, `GITHUB_PAGES_ORIGIN`, `VITE_GOOGLE_CLIENT_ID`, `VITE_WORKER_URL`. See [.env.example](.env.example).
 
-## Shared KV config: lost-update risk
+## Shared workspace config (D1, compare-and-set)
 
-Per-user data (topics, drafts, approvals, users, per-user tokens and settings) lives in D1 and is not affected by this. The Worker's **shared** configuration, however, is a single JSON document stored under the KV key `shared-config` in `CONFIG_KV`: workspace-level generation rules and history, the model allowlists and LLM routing, news and content-review settings, the default channel, Telegram and WhatsApp recipients, and the encrypted legacy admin channel tokens.
+Per-user data (topics, drafts, approvals, users, per-user tokens and settings) lives in D1. The Worker's **shared** configuration is one JSON document: workspace-level generation rules and history, the model allowlists and LLM routing, news and content-review settings, the default channel, Telegram and WhatsApp recipients, and the encrypted legacy admin channel tokens.
 
-Every writer follows the same pattern: read the whole document, change some fields, write the whole document back (`saveConfig`, the admin OAuth callbacks for LinkedIn, Instagram and Gmail, disconnect actions, token refresh). Cloudflare KV has no compare-and-set, reads can be served from an edge cache for up to about a minute, and a single key accepts about one write per second. So:
-
-* Two admins saving settings at nearly the same time, or an admin saving settings while an admin OAuth callback completes, can silently drop one of the two changes (last write wins).
-* A request reads the document at its start and writes at its end, so a slow request can overwrite a change that landed in between.
-* A save followed immediately by a read in another location can show the old value for a short time.
+It used to be a read-modify-write blob in KV (`shared-config` in `CONFIG_KV`), which has no compare-and-set, so concurrent admin saves or an OAuth callback racing a save could silently drop one change. It now lives in the D1 table `shared_config` (migration `0012_shared_config.sql`, see `worker/src/config-store.ts`). Every writer reads `(value, version)`, mutates a copy and writes with `UPDATE ... WHERE version = <read version>`; on a conflict it re-reads and retries, so concurrent edits to different fields both survive. Rollout needs no data copy: while the table has no row the Worker still reads the legacy KV blob, the first successful write seeds the D1 row from it, and KV is never written again. Keep the `CONFIG_KV` binding until every deployment has written once.
 
 What to do:
 
-* Keep the number of admins small and make shared-settings changes one at a time. Treat Settings as a low-frequency operation.
+* Apply migration `0012` before deploying the Worker that needs it (the apply order below does this).
 * After saving, reload Settings and confirm the value stuck; after an admin reconnects LinkedIn, Instagram or Gmail, confirm the Connections page still shows the other channels as connected.
-* Do not run `saveConfig`-style changes during an OAuth connect.
-* If a token or setting "disappeared", re-save it; the encrypted tokens are written whole, so a lost update never corrupts them, it only reverts them.
-* Do not rotate `GITHUB_TOKEN_ENCRYPTION_KEY` casually: ciphertexts in both KV and D1 stop decrypting and users see "reconnect" prompts.
+* Do not rotate `GITHUB_TOKEN_ENCRYPTION_KEY` casually: ciphertexts in both D1 and the legacy KV blob stop decrypting and users see "reconnect" prompts.
 
-The durable fix is to move this document into D1 (row-per-setting with an `updated_at` check) or behind a single Durable Object; it is not done yet, so treat the above as the operating rule until it is.
+## Dependency audit
+
+`npm audit` is run at the repo root and in `frontend/` (the two lockfiles that CI installs from). Non-breaking fixes (`npm audit fix`, no `--force`) are applied; the root additionally pins patched versions of three transitive dependencies of `wrangler`/`miniflare` through `overrides` in the root `package.json` (`undici ^7.30.5`, `ws ^8.23.2`, `sharp ^0.35.6`), because the pinned `wrangler` still depends on the vulnerable releases. The overrides are verified by `npm run e2e:real` and the Python real-Worker tests (which exercise `wrangler dev --local`); remove them once `wrangler` ships fixed ranges.
+
+What is left, and why it is accepted (all of it is development tooling; none of it is bundled into the deployed Workers or the frontend):
+
+| Package | Advisory | Why it is not fixed |
+|---|---|---|
+| `vitest` 3.x, `@vitest/mocker`, `tinypool` (root) | Vitest mock path traversal / code injection, Tinypool prototype-pollution gadget (rated critical because an attacker who controls the worker options can run code) | The fix is `vitest` 5 (two majors), which is a breaking test-runner migration. The advisories need attacker-controlled test files or worker options; this repo only runs its own tests locally and in CI, never untrusted input. Revisit when migrating to Vitest 5 |
+| `esbuild` 0.27.3 to 0.28.0 (root, via `wrangler`) | Arbitrary file read by the esbuild **dev server on Windows** | Fix is a breaking `esbuild` minor on a pre-1.0 line. Nothing here runs esbuild's dev server (Vite and `wrangler` do their own serving) and CI is Linux |
+| `zod` < 4.6.6 (root, `worker`, `generation-worker`, `packages/*`, `frontend`) | Memory exhaustion validating oversized constrained collections | The fix is `zod` 4, a breaking API change across the validation layer of every package, and `miniflare` pins `zod` 3 itself. The only exposure is schema validation of request bodies on a Worker that is already bounded by Cloudflare's request size limits. Plan a dedicated `zod` 4 migration |
+| `worker/package-lock.json` | stale, not used | `worker` is an npm workspace, so npm installs from the **root** lockfile; the file in `worker/` is ignored by `npm ci` and by CI. It is kept only because deleting tracked files is outside routine dependency maintenance |
+
+Re-check with `npm audit` (root) and `cd frontend && npm audit` after any dependency change. Dependabot (see [.github/dependabot.yml](.github/dependabot.yml)) opens grouped weekly PRs for npm, pip and the pinned GitHub Actions.
+
+## CI
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs, with no repository secrets: `actionlint` (workflow lint), `node` (typecheck, ESLint with `--max-warnings 0`, vitest), `python` (compile, ruff, feature flags up to date, pytest unit and offline end-to-end), `e2e-mock` (`npm run e2e`) and `e2e-real` (`npm run e2e:real`, `npm run e2e:bot-images` and the real-Worker pytest, with wrangler and Playwright caches, per-step timeouts, a final process-cleanup step and screenshots plus backend logs uploaded as artifacts). Third-party actions are pinned to full commit SHAs. `npm run verify` is the local equivalent of all of it.
 
 ## Feature toggles
 
@@ -372,9 +431,9 @@ python setup.py                       # (default) Google Sheet/Doc/bucket helper
 Always apply the main database first, then the generation database. Migrations are numbered and idempotent per database; wrangler records which have run.
 
 ```bash
-# 1. API Worker database (0001 ... 0011: pipeline, topic ids, delivery model, content review,
+# 1. API Worker database (0001 ... 0012: pipeline, topic ids, delivery model, content review,
 #    template assignments, llm settings, multi-tenant, llm usage, user tenant settings,
-#    user-primary pipeline, user-scoped settings)
+#    user-primary pipeline, user-scoped settings, shared config)
 cd worker && npx wrangler d1 migrations apply linkedin-pipeline-db --remote
 
 # 2. Generation worker database (0001_gen_init)
@@ -396,7 +455,7 @@ Telegram needs no OAuth app: paste a bot token and chat IDs on the Connections o
 
 ### Frontend (GitHub Pages)
 
-Enable Pages with GitHub Actions as the source and set the repository secrets `VITE_GOOGLE_CLIENT_ID` and `VITE_WORKER_URL`. [deploy-pages.yml](.github/workflows/deploy-pages.yml) runs `npm ci` at the repo root and `npm run build -w frontend` on pushes that touch `frontend/`, `packages/`, `features.yaml` or the lockfile.
+Enable Pages with GitHub Actions as the source and set the repository secrets `VITE_GOOGLE_CLIENT_ID` and `VITE_WORKER_URL`. [deploy-pages.yml](.github/workflows/deploy-pages.yml) runs `npm ci` at the repo root (for the `@repo/llm-core` workspace package), `npm ci` in `frontend/` (its own lockfile) and `npm run build` in `frontend/` (the `prebuild` hook regenerates the feature flags with Python and PyYAML) on pushes that touch `frontend/`, `packages/`, `features.yaml` or the lockfile.
 
 If the Worker URL returns HTML (a page containing `src/main.tsx`), it points at a static deployment, not the API; do not use it as `VITE_WORKER_URL`.
 
@@ -411,7 +470,7 @@ Behavior worth knowing:
 * Unknown action: exit 2. Any failed post, malformed Post Time or D1 write failure: exit 1.
 * Published status is written to D1 immediately after LinkedIn returns 201, before logging and cleanup.
 * Post Time on the hour is published by the first hourly run at or after that time; off-hour times within the next hour are scheduled with the Worker's minute-level scheduler; empty means publish now.
-* Text only: the image registerUpload flow is not implemented here.
+* Images: a selected image is uploaded through the LinkedIn registerUpload flow (one image: `ugcPosts`; two or more: `rest/posts` multiImage), checked offline by `npm run e2e:bot-images`.
 
 Try it safely:
 
@@ -423,13 +482,13 @@ DRY_RUN=1 DRY_RUN_MERGED_ROWS=rows.json python linkedin_bot.py publish
 
 ## First-deploy smoke test with real secrets
 
-Everything above is verified offline against fakes. Steps 1 to 3 and the core of step 9 (four variants from each provider) can be rehearsed first against the local stack from [section C](#c-your-own-devvars-pointed-at-the-fakes-linked-dev): `curl <worker>/` returns the JSON envelope with your allowed origin; a second Worker started with `--var ENVIRONMENT:production` answers `INVALID_TOKEN` to the bypass secret; and `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8788/v1/patterns` prints `401` (it prints `200` if you start the generation worker with an empty `WORKER_SHARED_SECRET`, which is the failure step 3 exists to catch). Do this once after the first `python setup.py --all` (and after rotating any provider key or changing a provider API version). Use a throwaway topic and a LinkedIn account you are willing to post from. `<worker>` is the main Worker URL and `<gen>` the generation worker URL.
+Everything above is verified offline against fakes. Steps 1 to 3 and the core of step 9 (four variants from each provider) can be rehearsed first against the local stack from [section C](#c-your-own-devvars-pointed-at-the-fakes-linked-dev): `curl <worker>/` returns the JSON envelope with your allowed origin; a second Worker started with `--var ENVIRONMENT:production` answers `INVALID_TOKEN` to the bypass secret; and `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8788/v1/patterns` prints `401` (it prints `200` if you start the generation worker with an empty `WORKER_SHARED_SECRET`, which is the failure step 3 exists to catch). Run `npm run verify` first so you know the code itself is green. Do this once after the first `python setup.py --all` (and after rotating any provider key or changing a provider API version). Use a throwaway topic and a LinkedIn account you are willing to post from. `<worker>` is the main Worker URL and `<gen>` the generation worker URL.
 
 Configuration and security
 
 1. `curl -s <worker>/` returns JSON (not HTML containing `src/main.tsx`) and the response carries your Pages origin in `Access-Control-Allow-Origin` when you send `Origin: https://<you>.github.io`.
 2. `ENVIRONMENT=production` is set, and `DEV_GOOGLE_AUTH_BYPASS_SECRET` is **not** set on the deployed Worker: `curl -s -X POST <worker> -H 'Content-Type: application/json' -d '{"action":"bootstrap","idToken":"anything","payload":{}}'` must answer `INVALID_TOKEN`, and so must the value of your local `DEV_GOOGLE_AUTH_BYPASS_SECRET` sent as `idToken` (that is how you prove the bypass is off).
-3. The generation worker rejects unauthenticated calls: `curl -s -o /dev/null -w '%{http_code}' <gen>/v1/patterns` must print `401`. If it prints `200`, `WORKER_SHARED_SECRET` is not set on the generation worker and anyone can spend your LLM quota; set it (`wrangler secret put WORKER_SHARED_SECRET`) before continuing.
+3. The generation worker rejects unauthenticated calls: `curl -s -o /dev/null -w '%{http_code}' <gen>/v1/patterns` must print `401`, and the same call with `-H "Authorization: Bearer $WORKER_SHARED_SECRET"` must print `200`. A `503` means `WORKER_SHARED_SECRET` is not set on the generation worker (it fails closed; set it with `wrangler secret put WORKER_SHARED_SECRET`). A `200` without credentials means `ALLOW_UNAUTHENTICATED_DEV=true` is set on the deployed worker and anyone can spend your LLM quota: remove it before continuing.
 4. `ADMIN_EMAILS` and `ALLOWED_EMAILS` are your real values, not the `replace-me-admin@example.invalid` placeholder. A second Google account outside `ALLOWED_EMAILS` (when you set it) is rejected at sign-in.
 5. `GITHUB_TOKEN_ENCRYPTION_KEY` is base64 of 32 bytes and is backed up in your password manager (losing it forces every user to reconnect).
 
@@ -442,11 +501,12 @@ Core loop with real providers
 10. Generate or pick an image; it renders in the editor and survives a reload.
 11. Approve a variant and **publish now**. The post appears on LinkedIn with the right text (and image). The row shows Published. Do not click twice: the API does not guard against two simultaneous requests (see [Known gaps](#known-gaps-found-by-running-the-real-stack)); a Published row is posted again only through **Republish**.
 12. Schedule a post 3 to 5 minutes out (an off-hour time, which uses the Durable Object alarm). It publishes by itself within a minute of the time, and the row flips to Published without opening the dashboard.
+    * Time zone: arm one through `/internal/schedule-linkedin-publish` with `"timeZone":"<your IANA zone>"` and a local time 5 minutes out; the response's `scheduledAtUtc` must be that moment in UTC, and the post must go out at that moment, not hours early or late (the UTC default would be off by your offset). Send an unknown zone and expect `400 VALIDATION_ERROR`. See [Scheduling and time zones](#scheduling-and-time-zones).
 13. Schedule a post exactly on the hour; confirm the hourly `linkedin_bot` GitHub Actions run publishes it (the Worker's own cron, `0 3 * * *`, only prunes old news snapshots). Skip this step if you do not use the legacy bot and only schedule off-hour times.
 14. Optional networks, one at a time: Instagram (image post), Gmail (test email to yourself), Telegram, WhatsApp.
 15. Legacy bot only: run the `linkedin_bot` workflow manually with `DRY_RUN=1` first, then once for real.
 
-Shared-config sanity (see [Shared KV config](#shared-kv-config-lost-update-risk))
+Shared-config sanity (see [Shared workspace config](#shared-workspace-config-d1-compare-and-set))
 
 16. Save a Settings change, reload, and confirm it stuck. Reconnect LinkedIn and confirm Settings values and the other channels did not revert.
 
@@ -456,7 +516,7 @@ Rollback: re-deploy the previous Worker version (`wrangler rollback`); do not tr
 
 Quick local confirmation that nothing regressed:
 
-* `npm run check`, `npm run test:py` and `npm run e2e` pass; `npm run e2e:real` passes before a release
+* `npm run verify` passes (it runs `npm run check`, the Python suites, `npm run e2e`, `npm run e2e:real` and `npm run e2e:bot-images`); before a release also run the [first-deploy smoke test](#first-deploy-smoke-test-with-real-secrets) with real secrets
 * `GET <worker-url>/` returns JSON, not HTML
 * An allowed user can sign in; a user outside `ALLOWED_EMAILS` (when set) is rejected
 * Connections page shows LinkedIn as connected after the OAuth popup

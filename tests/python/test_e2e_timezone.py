@@ -49,7 +49,8 @@ class TestUtc:
         res, posted, sched = run(run_bot, world, 'UTC', '2026-06-15 10:30')
         assert res.rc == 0, res.out
         assert not posted and world.d1_rows['t1']['status'] == 'Approved'
-        assert sched == [{'topic': 'scheduled topic', 'date': DATE, 'scheduledTime': '2026-06-15 10:30', 'topicId': 't1'}]
+        assert sched == [{'topic': 'scheduled topic', 'date': DATE, 'scheduledTime': '2026-06-15 10:30', 'topicId': 't1', 'timeZone': 'UTC'}]
+        assert '2026-06-15T10:30:00.000Z' in res.out
         [call] = world.calls('worker', path_contains='schedule-linkedin-publish')
         assert call.headers['x-scheduler-secret'] == world.SECRET
 
@@ -90,17 +91,72 @@ class TestOtherTimezones:
         res, posted, _ = run(run_bot, world, 'Europe/Berlin', '2026-06-15 13:00')
         assert res.rc == 0 and not posted
 
-    @pytest.mark.parametrize('tz, post_time', [
-        ('Europe/Berlin', '2026-06-15 12:30'),
-        ('America/New_York', '2026-06-15 06:30'),
-        ('Asia/Kolkata', '2026-06-15 16:00'),
+    @pytest.mark.parametrize('tz, post_time, utc', [
+        ('Europe/Berlin', '2026-06-15 12:30', '2026-06-15T10:30:00.000Z'),
+        ('America/New_York', '2026-06-15 06:30', '2026-06-15T10:30:00.000Z'),
+        ('Asia/Kolkata', '2026-06-15 16:00', '2026-06-15T10:30:00.000Z'),
+        ('Asia/Kolkata', '2026-06-15 16:05', '2026-06-15T10:35:00.000Z'),
     ])
-    def test_no_worker_handoff_when_the_worker_would_read_the_time_as_utc(self, world, run_bot, tz, post_time):
-        """The Worker arms alarms from the string as UTC. Handing a New York 06:30 to it would fire at 06:30 UTC,
-        i.e. hours in the past, and post immediately. In non-UTC zones the hourly run picks the slot up instead."""
+    def test_off_hour_slot_is_handed_to_the_worker_with_its_iana_zone(self, world, run_bot, tz, post_time, utc):
+        """The bot sends the LOCAL wall time + the IANA zone; the Worker converts to the UTC instant and arms the alarm."""
         res, posted, sched = run(run_bot, world, tz, post_time)
         assert res.rc == 0, res.out
-        assert not sched and not posted and world.d1_rows['t1']['status'] == 'Approved'
+        assert not posted and world.d1_rows['t1']['status'] == 'Approved'
+        assert sched == [{'topic': 'scheduled topic', 'date': DATE, 'scheduledTime': post_time, 'topicId': 't1', 'timeZone': tz}]
+        assert utc in res.out and 'WARNING' not in res.out
+
+    @pytest.mark.parametrize('tz, post_time', [
+        ('Europe/Berlin', '2026-06-15 13:00'),        # local top of the hour == UTC hour: the hourly cron publishes it
+        ('Europe/Berlin', '2026-06-15 13:30'),        # more than an hour away
+        ('America/New_York', '2026-06-15 08:00'),
+    ])
+    def test_no_handoff_for_hour_aligned_or_distant_slots(self, world, run_bot, tz, post_time):
+        res, posted, sched = run(run_bot, world, tz, post_time)
+        assert res.rc == 0 and not sched and not posted
+
+    def test_worker_that_arms_a_different_instant_is_flagged(self, world, run_bot):
+        world.fault('worker', 200, {'success': True, 'scheduledAtUtc': '2026-06-15T12:30:00.000Z'}, path_contains='schedule-linkedin-publish', times=None)
+        res, posted, sched = run(run_bot, world, 'Europe/Berlin', '2026-06-15 12:30')
+        assert res.rc == 0 and not posted and 'WARNING' in res.out and '2026-06-15T10:30:00' in res.out
+
+    def test_worker_that_predates_the_time_zone_contract_is_flagged(self, world, run_bot):
+        world.fault('worker', 200, {'success': True}, path_contains='schedule-linkedin-publish', times=None)
+        res, posted, _ = run(run_bot, world, 'America/New_York', '2026-06-15 06:30')
+        assert res.rc == 0 and not posted and 'did not echo scheduledAtUtc' in res.out
+
+    def test_fixed_offset_zone_without_iana_name_falls_back_to_the_hourly_run(self, world, run_bot):
+        # only reachable through the library API (PUBLISH_TIMEZONE must be IANA), but must stay safe
+        def patch(bot):
+            bot.publish_now = lambda: SUMMER_NOON_UTC.astimezone(dt.timezone(dt.timedelta(hours=2)))
+        seed(world, '2026-06-15 12:30')
+        res = run_bot('publish', patch=patch)
+        assert res.rc == 0 and not world.worker_schedules and not world.linkedin_posts and 'no IANA name' in res.out
+
+    def test_alarm_that_already_claimed_the_row_is_not_posted_again(self, world, run_bot):
+        """Hourly run reads the row as Approved, then the Worker alarm claims+publishes it before the bot posts."""
+        seed(world, '2026-06-15 10:30')
+        calls = {'n': 0}
+
+        def patch(bot):
+            bot.publish_now = lambda: dt.datetime(2026, 6, 15, 10, 31, tzinfo=dt.timezone.utc)
+            real = bot.linkedin_d1.worker_get_merged_rows
+
+            def racy():
+                rows = real()
+                calls['n'] += 1
+                if calls['n'] == 2:  # the re-check right before posting: the alarm published in between
+                    world.d1_rows['t1'] = {**world.d1_rows['t1'], 'status': 'Published'}
+                    rows = real()
+                return rows
+            bot.linkedin_d1.worker_get_merged_rows = racy
+        res = run_bot('publish', patch=patch)
+        assert res.rc == 0, res.out
+        assert calls['n'] == 2 and not world.linkedin_posts and 'alarm got there first' in res.out
+
+    def test_hour_aligned_due_row_is_posted_without_the_extra_recheck(self, world, run_bot):
+        res, posted, _ = run(run_bot, world, 'UTC', '2026-06-15 09:00')
+        assert res.rc == 0 and posted
+        assert len(world.calls('worker', path_contains='merged-rows')) == 1
 
     def test_new_york_row_due_in_local_time_is_published(self, world, run_bot):
         res, posted, _ = run(run_bot, world, 'America/New_York', '2026-06-15 05:59')

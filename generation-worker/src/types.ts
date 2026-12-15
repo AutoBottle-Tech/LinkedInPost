@@ -5,7 +5,12 @@ export interface Env {
   GEN_DB: D1Database;
   GEMINI_API_KEY?: string;
   XAI_API_KEY?: string;
+  /** Bearer secret every request must present. Required: when unset the worker refuses all requests (fail closed). */
   WORKER_SHARED_SECRET?: string;
+  /** Local dev only: the exact string `true` lets requests through when WORKER_SHARED_SECRET is unset. Never set in production. */
+  ALLOW_UNAUTHENTICATED_DEV?: string;
+  /** Comma-separated browser origins allowed by CORS (`*` allows all). Unset = no CORS headers (service-to-service only). */
+  ALLOWED_ORIGINS?: string;
   NEWSAPI_KEY?: string;
   GNEWS_API_KEY?: string;
   NEWSDATA_API_KEY?: string;
@@ -75,7 +80,10 @@ export const RequirementReportSchema = z.object({
   cta: z.string().default(''),
   topic: z.string().default(''),
   contentSummary: z.string().default(''),
+  /** The only URL the review step lets a variant link to (see players/review.ts). */
   optionalUrl: z.string().optional(),
+  /** Built-in persona id (e.g. `startup-founder`); wins over fuzzy matching on `audience` (see modules/persona). */
+  personaId: z.string().optional(),
   constraints: z.string().default(''),
 });
 
@@ -83,16 +91,40 @@ export type RequirementReport = z.infer<typeof RequirementReportSchema>;
 
 // -- ComposableAssets -------------------------------------------------------
 export const ComposableAssetsSchema = z.object({
-  brandContext: z.string().default(''),
-  globalRules: z.string().default(''),
-  fewShotExamples: z.string().default(''),
-  reviewChecklist: z.array(z.string()).default([]),
-  authorProfile: z.string().default(''),
+  brandContext: z.string().max(8000).default(''),
+  globalRules: z.string().max(8000).default(''),
+  fewShotExamples: z.string().max(16000).default(''),
+  reviewChecklist: z.array(z.string().max(500)).max(50).default([]),
+  authorProfile: z.string().max(8000).default(''),
 });
 
 export type ComposableAssets = z.infer<typeof ComposableAssetsSchema>;
 
 // -- Generation request/response --------------------------------------------
+/**
+ * News research config as sent by the main worker. Lenient (the researcher normalises it) but bounded so a
+ * request cannot smuggle an arbitrarily large or deeply nested blob through.
+ */
+export const NewsResearchConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    apis: z.record(z.string().max(40), z.boolean()).optional(),
+    rssFeeds: z
+      .array(
+        z
+          .object({
+            id: z.string().max(200),
+            url: z.string().max(2048),
+            label: z.string().max(200).optional(),
+            enabled: z.boolean(),
+          })
+          .passthrough(),
+      )
+      .max(40)
+      .optional(),
+  })
+  .passthrough();
+
 const LlmOverrideSchema = z.object({
   provider: z.enum(['gemini', 'grok', 'openrouter']),
   model: z.string().min(1).max(200),
@@ -113,7 +145,7 @@ export const GenerateRequestSchema = z.object({
   constraints: z.string().max(2000).default(''),
   newsWindowStart: z.string().max(40).optional(),
   newsWindowEnd: z.string().max(40).optional(),
-  newsResearchConfig: z.any().optional(),
+  newsResearchConfig: NewsResearchConfigSchema.optional(),
   composableAssets: ComposableAssetsSchema.optional(),
   preferPatternId: z.string().max(100).optional(),
   /** Optional override; otherwise first model from provider catalog (same as dashboard listLlmModels). */
@@ -122,12 +154,13 @@ export const GenerateRequestSchema = z.object({
    * Optional per-module model overrides, keyed by module name (e.g. 'persona', 'emotion', 'copywriting',
    * 'creator', 'selector'). Modules without an entry use `llm` / the catalog default.
    */
-  llmByModule: z.record(z.string().max(60), LlmOverrideSchema).optional(),
+  llmByModule: z.record(z.string().max(60), LlmOverrideSchema).refine((r) => Object.keys(r).length <= 20, 'at most 20 module overrides').optional(),
   skipImages: z.boolean().optional(),
+  /** Built-in persona id (e.g. `startup-founder`). Wired into the persona enrichment module via RequirementReport. */
   personaId: z.string().max(100).optional(),
   imageGen: z.object({
     provider: z.enum(['pixazo', 'gemini', 'seedance']).default('pixazo'),
-    model: z.string().optional(),
+    model: z.string().max(200).optional(),
   }).optional(),
 });
 
@@ -212,7 +245,7 @@ export interface GenerateResponse {
 // -- Feedback ---------------------------------------------------------------
 export const FeedbackRequestSchema = z.object({
   runId: z.string().min(1).max(100),
-  selectedVariantIndex: z.number().int().min(0).optional(),
+  selectedVariantIndex: z.number().int().min(0).max(1000).optional(),
   finalText: z.string().max(20000).default(''),
   selectedImageId: z.string().max(200).default(''),
   notes: z.string().max(5000).default(''),

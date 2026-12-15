@@ -1,5 +1,7 @@
 name: CI
 
+# Everything here runs OFFLINE: no repository secrets, no Cloudflare/Google/LinkedIn account. The real Workers run under
+# `wrangler dev --local` against the fake upstreams in scripts/fake-upstream. `npm run verify` runs the same checks locally.
 on:
   pull_request:
   push:
@@ -13,42 +15,76 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  NODE_VERSION: "20"
+  PYTHON_VERSION: "3.11"
+  # Wrangler: no telemetry, no update checks, never try to log in.
+  WRANGLER_SEND_METRICS: "false"
+  CI: "1"
+
+# Third-party actions are pinned to a full commit SHA (the tag is in the comment); Dependabot keeps them current
+# (.github/dependabot.yml).
 jobs:
+  # Lints the workflow files themselves (syntax, expressions, shell steps). Locally: pip install actionlint-py && actionlint
+  actionlint:
+    name: Lint GitHub workflows (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install actionlint
+        run: pip install actionlint-py==1.7.12.25
+
+      - name: actionlint
+        run: actionlint -color
+
   node:
-    name: Typecheck, lint, test (Node)
+    name: Typecheck, lint, unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
 
-      - name: Install dependencies
+      # The frontend is not an npm workspace: it has its own lockfile and node_modules.
+      - name: Install dependencies (repo root)
         run: npm ci
 
-      - name: Typecheck
+      - name: Install dependencies (frontend)
+        run: npm ci
+        working-directory: frontend
+
+      - name: Typecheck (worker, generation worker, packages, frontend)
         run: npm run typecheck
 
-      - name: Lint
+      - name: Lint (ESLint, zero warnings allowed)
         run: npm run lint
 
-      - name: Unit tests
+      - name: Unit and integration tests (vitest)
         run: npm test
 
   python:
-    name: Python (compile + lint + pytest + offline e2e)
+    name: Python (compile, ruff, pytest, offline e2e)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: '3.11'
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
@@ -61,7 +97,7 @@ jobs:
         run: python -m py_compile linkedin_bot.py linkedin_d1.py scheduler/cloudflare_publish_scheduler.py setup.py scripts/generate_features.py
 
       - name: Lint (ruff)
-        run: ruff check linkedin_bot.py linkedin_d1.py scheduler tests/python
+        run: ruff check .
 
       - name: Verify generated feature flags are up to date
         run: |
@@ -76,24 +112,81 @@ jobs:
       - name: pytest (offline end-to-end against fake upstreams)
         run: pytest -q 'tests/python/test_e2e_*.py'
 
-  # The Python bot against the REAL Worker (`wrangler dev --local`: local D1 migrations, Durable Object alarms, dev bypass
-  # auth) and generation-worker, with every upstream replaced by scripts/fake-upstream. No secrets, no network.
-  python-real-worker:
-    name: Python bot vs real Worker (wrangler dev --local)
+  # Real frontend (Vite, dev auth bypass) + Chromium against the in-memory mock worker. Fast; covers UI and failure states.
+  e2e-mock:
+    name: Browser e2e (mock worker)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      E2E_ARTIFACTS_DIR: ${{ github.workspace }}/e2e-artifacts/mock
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
 
-      - uses: actions/setup-python@v5
+      - name: Install dependencies (repo root)
+        run: npm ci
+
+      - name: Install dependencies (frontend)
+        run: npm ci
+        working-directory: frontend
+
+      - name: Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          python-version: '3.11'
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: e2e (mock worker)
+        run: npm run e2e
+        timeout-minutes: 10
+
+      - name: Stop leftover servers
+        if: always()
+        run: pkill -f 'vite' || true
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-mock-artifacts
+          path: e2e-artifacts/mock
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The REAL worker + generation worker (`wrangler dev --local`: local D1/KV/Durable Objects, dev bypass auth) with every
+  # upstream replaced by scripts/fake-upstream, driven by the real frontend in Chromium and by the real Python bot.
+  # Separate job: it takes several minutes (it includes a real Durable Object alarm) and needs the wrangler/workerd binaries.
+  e2e-real:
+    name: Real stack e2e (wrangler dev --local, fake upstreams)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      E2E_ARTIFACTS_DIR: ${{ github.workspace }}/e2e-artifacts/real
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: |
             requirements.txt
@@ -102,7 +195,59 @@ jobs:
       - name: Install dependencies
         run: |
           npm ci
+          npm ci --prefix frontend
           pip install -r requirements-dev.txt
 
-      - name: pytest (real Worker contract, draft, publish, minute-level alarm hand-off)
+      # `npm ci` already restores wrangler and the workerd binary from the npm cache; this caches wrangler's own
+      # per-user state (esbuild bundles, compatibility-date data) between runs.
+      - name: Wrangler cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.config/.wrangler
+            ~/.cache/.wrangler
+            worker/node_modules/.cache/wrangler
+            generation-worker/node_modules/.cache/wrangler
+            node_modules/.cache/wrangler
+          key: wrangler-${{ runner.os }}-${{ hashFiles('package-lock.json', 'worker/wrangler.jsonc', 'generation-worker/wrangler.jsonc') }}
+          restore-keys: |
+            wrangler-${{ runner.os }}-
+
+      - name: Playwright browser cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: e2e:real (frontend + real worker + generation worker, includes an alarm-driven scheduled publish)
+        run: npm run e2e:real
+        timeout-minutes: 15
+
+      - name: e2e:bot-images (Python bot image upload against the fake LinkedIn)
+        run: npm run e2e:bot-images
+        timeout-minutes: 5
+
+      - name: pytest (Python bot vs real Worker, incl. the Durable Object alarm hand-off)
         run: pytest -q tests/python/test_real_worker.py
+        timeout-minutes: 15
+
+      # Each runner step stops its own wrangler/workerd/vite process groups; this is the safety net for a step that
+      # timed out or was cancelled, so nothing keeps the job (and its ports) alive.
+      - name: Stop leftover wrangler / workerd / vite processes
+        if: always()
+        run: |
+          pkill -f 'wrangler' || true
+          pkill -f 'workerd' || true
+          pkill -f 'vite' || true
+
+      - name: Upload screenshots and backend logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-real-artifacts
+          path: e2e-artifacts/real
+          retention-days: 7
+          if-no-files-found: ignore

@@ -10,6 +10,7 @@
  */
 import { createReporter, loadPlaywright, topicEditorPath, waitUntil } from './helpers.mjs'
 import { realBackend, runNegativeCases } from './negative.mjs'
+import { runOnboardingCases } from './onboarding.mjs'
 
 const VIEWPORT = { name: 'desktop', width: 1440, height: 900 }
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`
@@ -54,8 +55,13 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
   }
 
   try {
+    // 0) First run, through the UI against the real worker: a brand new user (onboarding_completed=0, no topics) skips
+    // onboarding, uses the "Create your first post" CTA (real generation pipeline) and, on a generation failure, lands in the
+    // topic's empty editor with the topic kept. Leaves the workspace empty and onboarded.
+    await runOnboardingCases({ backend: realBackend({ stack, baseUrl }), baseUrl, rep })
+
     // The real worker reports onboardingCompleted=false for a brand new user, which (correctly) blocks the UI behind
-    // the onboarding modal. Finish it through the API like a user would.
+    // the onboarding modal. Finish it through the API like a user would (idempotent after the UI flow above).
     const onboard = await stack.rpc('completeOnboarding', {})
     if (!onboard.ok) fail(`completeOnboarding failed: ${JSON.stringify(onboard)}`)
     const boot = await stack.rpc('bootstrap')

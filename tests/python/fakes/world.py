@@ -17,6 +17,7 @@ Faults are injected per service with ``world.fault(service, ...)``.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import threading
@@ -26,6 +27,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 SERVICES = ('sheets', 'docs', 'token', 'gcs', 'img', 'serpapi', 'linkedin', 'worker')
 
@@ -645,6 +647,15 @@ class FakeWorld:
             st = str((body or {}).get('scheduledTime') or '')
             if not re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$', st):
                 return Resp(400, {'ok': False, 'error': 'scheduledTime must look like "YYYY-MM-DD HH:mm".', 'code': 'VALIDATION_ERROR'})
+            zone_raw = (body or {}).get('timeZone')
+            at_utc = dt.datetime.strptime(st, '%Y-%m-%d %H:%M').replace(tzinfo=dt.timezone.utc)
+            if zone_raw not in (None, ''):
+                try:
+                    zone = ZoneInfo(str(zone_raw))
+                except Exception:
+                    return Resp(400, {'ok': False, 'error': f'Unknown timeZone "{zone_raw}".', 'code': 'VALIDATION_ERROR'})
+                at_utc = dt.datetime.strptime(st, '%Y-%m-%d %H:%M').replace(tzinfo=zone, fold=0).astimezone(dt.timezone.utc)
             self.worker_schedules.append(body)
-            return Resp(200, {'success': True, 'taskName': f"{body.get('topicId')}::linkedin", 'scheduledTime': st})
+            return Resp(200, {'success': True, 'taskName': f"{body.get('topicId')}::linkedin", 'scheduledTime': st,
+                              'scheduledAtUtc': at_utc.strftime('%Y-%m-%dT%H:%M:%S.000Z'), **({'timeZone': zone_raw} if zone_raw else {})})
         return Resp(404, {'ok': False, 'error': 'Not found.', 'code': 'NOT_FOUND'})

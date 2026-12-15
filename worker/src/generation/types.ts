@@ -1,8 +1,15 @@
 export type ManagedSheetName = 'Topics' | 'Draft' | 'Post';
 
 export interface SheetRow {
+  /**
+   * 1-based row in the Google Sheet tab named by `sourceSheet`. `0` is the deliberate "no sheet row" sentinel for
+   * D1-only rows (tenants without a connected Sheet, and the D1 fallback when Sheets is unreachable): there is no
+   * sheet row to point at, and a fabricated index would be trusted as real by `SheetsGateway.deleteRow` and by
+   * linkedin_bot.py (`topicRowIndex > 0` short-circuits its Topics lookup). Consumers must treat 0 as unknown.
+   */
   rowIndex: number;
   sourceSheet: ManagedSheetName;
+  /** Row in the Topics tab; `0`/undefined for D1-only rows (see `rowIndex`). */
   topicRowIndex?: number;
   /** Stable UUID assigned at topic creation time. Used as GCS image path prefix, routes, and D1 primary key. */
   topicId: string;

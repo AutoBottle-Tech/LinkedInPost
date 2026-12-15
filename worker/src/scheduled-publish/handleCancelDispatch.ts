@@ -1,4 +1,5 @@
 import { ForbiddenError, ValidationError } from '../errors';
+import { resolveTimeZoneInput } from './time';
 import { cancelScheduledPublish } from './durablePublishScheduler';
 import type { ScheduledPublishSchedulerEnv } from './durablePublishScheduler';
 
@@ -13,8 +14,9 @@ export async function handleCancelScheduledPublishDispatch(
   if (!topicId || !scheduledTime) {
     throw new ValidationError('Missing topicId or scheduledTime to cancel scheduled publish.');
   }
+  const timeZone = resolveTimeZoneInput(payload.timeZone);
   const userId = typeof payload.userId === 'string' && payload.userId.trim() ? payload.userId.trim() : undefined;
-  const response = await cancelScheduledPublish(env, { topicId, scheduledTime, channel, userId });
+  const response = await cancelScheduledPublish(env, { topicId, scheduledTime, timeZone, channel, userId });
   const body = (await response.json()) as { success?: boolean; cancelled?: boolean; error?: string };
   if (!response.ok) {
     const message = body.error || `Could not cancel scheduled publish (${response.status}).`;

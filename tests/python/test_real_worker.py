@@ -14,6 +14,7 @@ import datetime as dt
 import importlib
 import time
 import types
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -141,6 +142,30 @@ class TestInternalContract:
         unknown, body = stack.internal('schedule-linkedin-publish', {'scheduledTime': '2030-01-01 10:30'})
         assert unknown == 400 and 'topicId' in body['error']
 
+    @pytest.mark.parametrize('tz, local, utc', [
+        ('America/New_York', '2030-07-15 06:30', '2030-07-15T10:30:00.000Z'),
+        ('America/New_York', '2030-01-15 06:30', '2030-01-15T11:30:00.000Z'),
+        ('Asia/Kolkata', '2030-07-15 16:00', '2030-07-15T10:30:00.000Z'),
+        ('Europe/Berlin', '2030-07-15 12:30', '2030-07-15T10:30:00.000Z'),
+        ('Europe/Berlin', '2030-03-31 02:30', '2030-03-31T01:30:00.000Z'),   # spring-forward gap shifts forward
+        ('Europe/Berlin', '2030-10-27 02:15', '2030-10-27T00:15:00.000Z'),   # fall-back repeat: first occurrence
+        ('UTC', '2030-07-15 10:30', '2030-07-15T10:30:00.000Z'),
+        (None, '2030-07-15 10:30', '2030-07-15T10:30:00.000Z'),              # no zone: unchanged UTC behaviour
+    ])
+    def test_schedule_endpoint_resolves_the_time_zone_to_a_utc_instant(self, stack, tz, local, utc):
+        row = sheet_row(post_time=local)
+        assert stack.upsert(row)[0] == 200
+        payload = {'topic': row['topic'], 'date': DATE, 'scheduledTime': local, 'topicId': row['topicId'], **({'timeZone': tz} if tz else {})}
+        status, body = stack.internal('schedule-linkedin-publish', payload)
+        assert status == 200, body
+        assert body['scheduledAtUtc'] == utc and body['scheduledTime'] == local
+
+    def test_schedule_endpoint_rejects_an_unknown_time_zone(self, stack):
+        row = sheet_row(post_time='2030-07-15 10:30')
+        assert stack.upsert(row)[0] == 200
+        status, body = stack.internal('schedule-linkedin-publish', {'topic': row['topic'], 'date': DATE, 'scheduledTime': '2030-07-15 10:30', 'topicId': row['topicId'], 'timeZone': 'Mars/Olympus_Mons'})
+        assert status == 400 and 'timeZone' in str(body), body
+
 
 # ---------------------------------------------------------------------------------------------------------------------
 # bot draft -> real generation pipeline
@@ -237,31 +262,68 @@ class TestPublishAgainstRealWorker:
         assert row['selectedText'] in str(posts[0])
 
 
+def wait_published(stack, topic_id, timeout=240):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if stack.rows()[topic_id]['status'] == 'Published':
+            break
+        time.sleep(3)
+    return stack.rows()[topic_id]
+
+
 class TestTimezoneAgainstRealWorker:
-    def test_post_time_in_a_non_utc_zone_is_published_exactly_once_and_never_early(self, rw, world):
-        """The Worker reads Post Time as UTC; the bot reads it in PUBLISH_TIMEZONE. No hand-off may be made for such a
-        zone (the Worker would fire hours early/late), and the row must still go out once its LOCAL time is reached."""
+    @pytest.mark.parametrize('tz', ['Europe/Berlin', 'Asia/Kolkata'])
+    def test_future_off_hour_local_slot_arms_the_utc_alarm_and_publishes_exactly_once(self, rw, world, tz):
+        """PUBLISH_TIMEZONE slot -> bot hands the LOCAL wall time + IANA zone to the Worker -> the Durable Object alarm
+        fires at the right UTC instant (never early) -> the Worker posts once -> later hourly runs never post it again."""
+        zone = ZoneInfo(tz)
         stack, run = rw
-        berlin = dt.datetime.now(dt.timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Berlin')).replace(second=0, microsecond=0)
-        future = (berlin + dt.timedelta(minutes=30))
-        if future.minute == 0:
-            future += dt.timedelta(minutes=1)
-        row = sheet_row(topic=uid('Berlin topic'), post_time=future.strftime('%Y-%m-%d %H:%M'))
+        now_utc = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
+        slot_utc = now_utc + dt.timedelta(minutes=2)
+        if slot_utc.minute == 0:  # a UTC hour boundary is the hourly cron's job, not the alarm's
+            slot_utc += dt.timedelta(minutes=1)
+        slot_local = slot_utc.astimezone(zone)
+        row = sheet_row(topic=uid(f'{tz} topic'), post_time=slot_local.strftime('%Y-%m-%d %H:%M'))
         seed_topic(world, row)
         assert stack.upsert(row)[0] == 200
-        res = run('publish', env={'PUBLISH_TIMEZONE': 'Europe/Berlin'})
-        assert res.rc == 0, res.out
-        assert not world.linkedin_posts and stack.rows()[row['topicId']]['status'] == 'Approved'
-        assert 'Scheduled Cloudflare' not in res.out, 'the bot must not arm a UTC alarm for a Berlin wall-clock time'
-        assert 'Not due yet' in res.out and 'only understands UTC' in res.out
 
+        res = run('publish', env={'PUBLISH_TIMEZONE': tz})
+        assert res.rc == 0, res.out
+        assert 'Scheduled Cloudflare minute-level publish' in res.out
+        assert slot_utc.strftime('%Y-%m-%dT%H:%M:00.000Z') in res.out, res.out
+        assert 'WARNING' not in res.out
+        assert not world.linkedin_posts and stack.rows()[row['topicId']]['status'] == 'Approved', 'the bot must not post a future slot itself'
+
+        # An hourly run in between must neither post early nor disturb the armed alarm.
+        assert run('publish', env={'PUBLISH_TIMEZONE': tz}).rc == 0
+        assert not world.linkedin_posts and not stack.fake_state()['linkedin']['posts']
+
+        got = wait_published(stack, row['topicId'])
+        assert got['status'] == 'Published', got
+        assert dt.datetime.now(dt.timezone.utc) >= slot_utc, 'the alarm fired before the slot'
+        posts = stack.fake_state()['linkedin']['posts']
+        assert len(posts) == 1 and row['selectedText'] in str(posts[0]), posts
+
+        # The hourly run after the alarm sees a Published row and posts nothing more.
+        res = run('publish', env={'PUBLISH_TIMEZONE': tz})
+        assert res.rc == 0, res.out
+        assert len(stack.fake_state()['linkedin']['posts']) == 1 and not world.linkedin_posts
+
+    def test_due_local_slot_is_published_by_the_hourly_run_and_future_hour_slot_is_not(self, rw, world):
+        stack, run = rw
+        berlin = dt.datetime.now(dt.timezone.utc).astimezone(ZoneInfo('Europe/Berlin')).replace(second=0, microsecond=0)
         past = (berlin - dt.timedelta(minutes=5)).strftime('%Y-%m-%d %H:%M')
-        row2 = sheet_row(topic=uid('Berlin due topic'), post_time=past)
-        seed_topic(world, row2)
-        assert stack.upsert(row2)[0] == 200
+        due = sheet_row(topic=uid('Berlin due topic'), topic_id=uid('tid-due'), post_time=past)
+        top_of_next_hour = (berlin + dt.timedelta(hours=1)).replace(minute=0)
+        later = sheet_row(topic=uid('Berlin next-hour topic'), topic_id=uid('tid-later'), post_time=top_of_next_hour.strftime('%Y-%m-%d %H:%M'))
+        for r in (due, later):
+            seed_topic(world, r)
+            assert stack.upsert(r)[0] == 200
         res = run('publish', env={'PUBLISH_TIMEZONE': 'Europe/Berlin'})
         assert res.rc == 0, res.out
-        assert stack.rows()[row2['topicId']]['status'] == 'Published'
+        assert stack.rows()[due['topicId']]['status'] == 'Published', res.out
+        assert stack.rows()[later['topicId']]['status'] == 'Approved' and 'Scheduled Cloudflare' not in res.out
+        assert [p['text'] for p in world.linkedin_posts] == [due['selectedText']]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

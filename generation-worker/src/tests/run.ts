@@ -323,9 +323,17 @@ async function main(): Promise<void> {
 
   await test('HTTP layer', async () => {
     const runs = new Set<string>();
-    const e = env({ GEN_DB: fakeDb({ runs }) });
+    const SECRET = 'suite-secret';
+    const auth = { Authorization: `Bearer ${SECRET}` };
+    const e = env({ GEN_DB: fakeDb({ runs }), WORKER_SHARED_SECRET: SECRET });
     const post = (path: string, body: unknown) =>
-      worker.fetch(new Request(`https://x.test${path}`, { method: 'POST', body: JSON.stringify(body) }), e);
+      worker.fetch(new Request(`https://x.test${path}`, { method: 'POST', headers: auth, body: JSON.stringify(body) }), e);
+
+    // Fail closed: no secret configured -> 503; wrong/missing secret -> 401.
+    const closed = await worker.fetch(new Request('https://x.test/v1/patterns'), { GEN_DB: fakeDb() } as Env);
+    check('no secret configured -> 503 (fail closed)', closed.status === 503);
+    const denied = await worker.fetch(new Request('https://x.test/v1/patterns'), e);
+    check('missing bearer -> 401', denied.status === 401);
 
     const unknown = await post('/v1/feedback', { runId: 'nope' });
     const ub = (await unknown.json()) as { error: string; requestId: string };
@@ -343,12 +351,12 @@ async function main(): Promise<void> {
     const bb = (await bad.json()) as { error: string };
     check('validation 400 readable', bad.status === 400 && /topic/.test(bb.error) && !bb.error.includes('ZodError'), bb);
 
-    const invalidJson = await worker.fetch(new Request('https://x.test/v1/generate', { method: 'POST', body: '{nope' }), e);
+    const invalidJson = await worker.fetch(new Request('https://x.test/v1/generate', { method: 'POST', headers: auth, body: '{nope' }), e);
     check('invalid json 400', invalidJson.status === 400);
 
     const noKey = await worker.fetch(
-      new Request('https://x.test/v1/generate', { method: 'POST', body: JSON.stringify({ topic: 'hello' }) }),
-      { GEN_DB: fakeDb() } as Env,
+      new Request('https://x.test/v1/generate', { method: 'POST', headers: auth, body: JSON.stringify({ topic: 'hello' }) }),
+      { GEN_DB: fakeDb(), WORKER_SHARED_SECRET: SECRET } as Env,
     );
     const nb = (await noKey.json()) as { error: string; requestId: string };
     check('server error sanitized with request id', noKey.status === 500 && Boolean(nb.requestId) && !/\n\s+at /.test(nb.error), nb);

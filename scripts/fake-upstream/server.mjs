@@ -99,6 +99,19 @@ export function answerPrompt(prompt, ctx = {}) {
   const topic = topicOf(prompt)
   const p = String(prompt)
 
+  if (p.includes('expert LinkedIn ghostwriter')) {
+    // /internal/github-automation-generate-variants (what `linkedin_bot.py draft` sends): flat variant1..4 + image queries.
+    const t = clean(/about the topic: "((?:[^"\\]|\\.)*)"/.exec(p)?.[1]?.replace(/\\(.)/g, '$1')) || topic
+    const bare = t.replace(/[.?!]+$/, '')
+    const [q1, q2, q3] = [`${bare} team office`.split(' ').slice(0, 5).join(' '), 'team meeting whiteboard', 'laptop desk workspace']
+    return { kind: 'ghostwriter-variants', json: {
+      variant1: `Story: last quarter our team tried ${bare} and it changed how we work.\n\nWhat surprised us most was how small the first step was.\n\n#linkedin`,
+      variant2: `Data point: teams that get ${bare} right report fewer handoffs and faster cycle times.\n\nThree numbers worth tracking this month.\n\n#linkedin`,
+      variant3: `${sentenceCase(bare)}: stop overcomplicating it.\n\nStart small. Measure. Repeat.\n\n#linkedin`,
+      variant4: `What is the one thing you would change about ${bare} in your team tomorrow?\n\nI will go first in the comments.\n\n#linkedin`,
+      imageSearchQuery1: q1, imageSearchQuery2: q2, imageSearchQuery3: q3,
+    } }
+  }
   if (p.includes('You are generating four distinct LinkedIn draft options')) {
     const draft = /Draft:\n([\s\S]*?)(?:\n\nExternal news context|$)/.exec(p)?.[1] || ''
     const base = clean(draft.split('\n')[0]) || topic

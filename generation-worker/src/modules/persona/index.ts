@@ -28,6 +28,11 @@ const PERSONA_LIBRARY: PersonaEntry[] = [
 // Fuzzy Match
 // ---------------------------------------------------------------------------
 
+export function findPersonaById(id: string): PersonaEntry | null {
+  const wanted = id.trim().toLowerCase();
+  return PERSONA_LIBRARY.find((e) => e.id === wanted) ?? null;
+}
+
 function fuzzyMatch(audience: string): PersonaEntry | null {
   const normalized = audience.toLowerCase().trim();
   if (!normalized) return null;
@@ -216,6 +221,10 @@ export const personaModule: EnrichmentModule<PersonaSignal> = {
 
   async enrich(ctx: ModuleContext): Promise<PersonaSignal> {
     const audience = ctx.report.audience ?? '';
+
+    // 0. Explicit persona id from the request (exact library id) wins over fuzzy matching on the audience text.
+    const byId = ctx.report.personaId ? findPersonaById(ctx.report.personaId) : null;
+    if (byId) return parsePersonaFromMarkdown(byId.content, byId.id);
 
     // 1. Fuzzy match against pre-built library
     const matched = fuzzyMatch(audience);

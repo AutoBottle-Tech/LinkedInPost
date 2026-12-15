@@ -4,11 +4,12 @@ Vite + React + TypeScript + Tailwind. Static build, deployed to GitHub Pages by 
 
 ## Run
 
-From the repo root (npm workspaces):
+The frontend is **not** an npm workspace: it has its own lockfile and `node_modules`, but it imports the `@repo/llm-core` workspace package, so install both:
 
 ```bash
-npm install
-cd frontend && npm run dev     # http://localhost:5174 (strict port)
+npm install                    # repo root: workspace packages (@repo/llm-core, ...), wrangler, vitest, playwright
+cd frontend && npm install     # the frontend's own dependencies
+npm run dev                    # http://localhost:5174 (strict port)
 ```
 
 `.env.development` points at the local Worker (`http://localhost:8787`) and enables the dev auth bypass; its secret (`local-dev-google-auth-bypass-linkedinpost`) must equal `DEV_GOOGLE_AUTH_BYPASS_SECRET` in `worker/.dev.vars` (a comment in `.env.development` that points at `wrangler.jsonc` is stale; the Worker reads `.dev.vars`). For other environments copy `.env.example` to `.env`. Production builds need only `VITE_GOOGLE_CLIENT_ID` and `VITE_WORKER_URL`; never put secrets in `VITE_*` variables.
@@ -18,10 +19,11 @@ cd frontend && npm run dev     # http://localhost:5174 (strict port)
 | Script | Purpose |
 |---|---|
 | `npm run dev` | Vite dev server |
-| `npm run build` (or `npm run build -w frontend` from the root) | typecheck and production build |
+| `npm run build` | typecheck and production build (the `prebuild` hook regenerates the feature flags with python3 + PyYAML) |
 | `npm run lint` | ESLint (also `npm run lint` at the repo root) |
-| `npm run e2e` (repo root) | Playwright flow against an in-memory mock worker (`scripts/mock-worker.mjs`), no backend needed |
-| `npm run e2e:real` (repo root) | Playwright flow against the real local Worker and generation worker plus fake upstreams (`scripts/run-e2e-real.mjs`) |
+| `npm run e2e` (repo root) | Playwright flow against an in-memory mock worker (`scripts/mock-worker.mjs`), no backend needed. Cases live in `e2e/` (`onboarding.mjs` first run, `smoke.mjs` routes and core loop, `negative.mjs` failure injection) |
+| `npm run e2e:real` (repo root) | The same first-run and failure cases plus the core loop, image publishing and an alarm-driven scheduled publish against the real local Worker and generation worker and fake upstreams (`scripts/run-e2e-real.mjs`, `e2e/real.mjs`) |
+| `npm run verify` (repo root) | Runs every offline check in order (typecheck, lint, tests, Python, all e2e suites) and stops at the first failure (`scripts/verify.mjs`) |
 
 ## Layout
 

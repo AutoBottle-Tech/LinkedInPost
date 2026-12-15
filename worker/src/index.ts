@@ -32,6 +32,8 @@ import {
   armScheduledPublish,
   handleCancelScheduledPublishDispatch,
   parseScheduledTimeToTimestamp,
+  resolveTimeZoneInput,
+  resolveTaskInstantMs,
   type ScheduledPublishTask,
 } from './scheduled-publish';
 
@@ -47,6 +49,7 @@ import {
   pruneOldNewsSnapshots,
 } from './persistence/pipeline-db';
 import { buildServices } from './services';
+import { readSharedConfig, updateSharedConfig } from './config-store';
 import { requireTopicId } from './persistence/pipeline-db/mappers';
 import { searchNewsResearch } from './researcher/search';
 import { getNewsProviderKeyStatus, normalizeNewsResearchStored } from './researcher/config';
@@ -543,8 +546,68 @@ interface GoogleTokenInfo {
   email?: string;
   email_verified?: string | boolean;
   aud?: string;
+  /** Expiry as epoch seconds (Google returns it as a string). */
+  exp?: string | number;
   name?: string;
   picture?: string;
+}
+
+/**
+ * Short-lived in-memory cache of SUCCESSFUL Google tokeninfo lookups, so a burst of RPCs from one browser tab does
+ * not make one outbound tokeninfo call each. Safety properties:
+ *  - keyed by SHA-256(audience | tokeninfo URL | token): the raw token is never a map key, and a different
+ *    configured audience never shares entries;
+ *  - only responses that already passed the audience + verified-email checks are stored (failures are never cached);
+ *  - the TTL is at most 60s and never outlives the token's own `exp`;
+ *  - the audience / email / allowlist checks still run on every hit (fail-closed does not depend on the cache).
+ */
+const TOKENINFO_CACHE_MAX_TTL_MS = 60_000;
+const TOKENINFO_CACHE_MAX_ENTRIES = 500;
+const tokenInfoCache = new Map<string, { info: GoogleTokenInfo; expiresAt: number }>();
+
+export function clearTokenInfoCache(): void {
+  tokenInfoCache.clear();
+}
+
+async function tokenInfoCacheKey(parts: string[]): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(parts.join('\n')));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function readTokenInfoCache(key: string, now: number): GoogleTokenInfo | null {
+  const hit = tokenInfoCache.get(key);
+  if (!hit) {
+    return null;
+  }
+  if (hit.expiresAt <= now) {
+    tokenInfoCache.delete(key);
+    return null;
+  }
+  return hit.info;
+}
+
+function writeTokenInfoCache(key: string, info: GoogleTokenInfo, now: number): void {
+  const expMs = Number(info.exp) * 1000;
+  if (!Number.isFinite(expMs)) {
+    return; // no usable expiry: do not cache
+  }
+  const ttl = Math.min(TOKENINFO_CACHE_MAX_TTL_MS, expMs - now);
+  if (ttl <= 0) {
+    return;
+  }
+  if (tokenInfoCache.size >= TOKENINFO_CACHE_MAX_ENTRIES) {
+    for (const [k, v] of tokenInfoCache) {
+      if (v.expiresAt <= now) {
+        tokenInfoCache.delete(k);
+      }
+    }
+    while (tokenInfoCache.size >= TOKENINFO_CACHE_MAX_ENTRIES) {
+      const oldest = tokenInfoCache.keys().next().value;
+      if (oldest === undefined) break;
+      tokenInfoCache.delete(oldest);
+    }
+  }
+  tokenInfoCache.set(key, { info, expiresAt: now + ttl });
 }
 
 interface GmailTokenResponse {
@@ -582,7 +645,6 @@ interface SerpApiSearchResponse {
   error?: string;
 }
 
-const CONFIG_KEY = 'shared-config';
 const GITHUB_TOKEN_REAUTH_MESSAGE = 'The stored GitHub token can no longer be decrypted. This usually means GITHUB_TOKEN_ENCRYPTION_KEY changed after the token was saved. Ask an admin to open Settings and save the GitHub token again.';
 const INSTAGRAM_TOKEN_REAUTH_MESSAGE = 'The stored Instagram access token can no longer be decrypted. Ask an admin to open Settings and save the token again.';
 const LINKEDIN_TOKEN_REAUTH_MESSAGE = 'The stored LinkedIn access token can no longer be decrypted. Ask an admin to open Settings and save the token again.';
@@ -774,7 +836,7 @@ async function resolveInternalUserId(request: Request, env: Env, bodyUserId?: un
     return explicit;
   }
   try {
-    const kv = await env.CONFIG_KV.get<StoredConfig>(CONFIG_KEY, 'json');
+    const kv = (await readSharedConfig<StoredConfig>(env)).config;
     const sid = String(kv?.spreadsheetId || '').trim();
     if (sid) {
       const owner = await env.PIPELINE_DB
@@ -811,11 +873,13 @@ async function handleScheduledLinkedInPublishRequest(request: Request, env: Env)
   const topic = String(payload.topic || '').trim();
   const date = String(payload.date || '').trim();
   const channel = String(payload.channel || 'linkedin').trim() || 'linkedin';
+  // Optional IANA zone: when present scheduledTime is LOCAL wall time in it; an unknown zone is a 400.
+  const timeZone = resolveTimeZoneInput(payload.timeZone);
 
   if (!scheduledTime) {
     throw new ValidationError('Missing scheduledTime in scheduling payload.');
   }
-  if (parseScheduledTimeToTimestamp(scheduledTime) === null) {
+  if (parseScheduledTimeToTimestamp(scheduledTime, timeZone) === null) {
     throw new ValidationError('scheduledTime must look like "YYYY-MM-DD HH:mm".');
   }
 
@@ -842,6 +906,7 @@ async function handleScheduledLinkedInPublishRequest(request: Request, env: Env)
     topic,
     date,
     scheduledTime,
+    ...(timeZone ? { timeZone } : {}),
     intent: payload.intent || 'publish',
     channel: payload.channel,
     recipientId: payload.recipientId,
@@ -1742,27 +1807,33 @@ async function verifySession(idToken: string | undefined, env: Env, request?: Re
     throw new ConfigError('Server auth is not configured: GOOGLE_CLIENT_ID is missing.', 'AUTH_NOT_CONFIGURED');
   }
 
-  let response: Response;
-  try {
-    response = await fetch(`${upstreamBase(env.GOOGLE_TOKENINFO_URL, 'https://oauth2.googleapis.com/tokeninfo')}?id_token=${encodeURIComponent(idToken)}`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (error) {
-    console.error('[verifySession] tokeninfo request failed', error instanceof Error ? error.message : String(error));
-    throw new ServiceUnavailableError('Could not reach Google to verify your sign-in. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
-  }
-  if (response.status >= 500 || response.status === 429) {
-    throw new ServiceUnavailableError('Google sign-in verification is temporarily unavailable. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
-  }
-  if (!response.ok) {
-    throw new AuthError('Unauthorized: invalid or expired Google token.', 'INVALID_TOKEN');
-  }
+  const tokenInfoUrl = upstreamBase(env.GOOGLE_TOKENINFO_URL, 'https://oauth2.googleapis.com/tokeninfo');
+  const cacheKey = await tokenInfoCacheKey([expectedAudience, tokenInfoUrl, idToken]);
+  let tokenInfo: GoogleTokenInfo | null = readTokenInfoCache(cacheKey, Date.now());
+  const fromCache = tokenInfo !== null;
 
-  let tokenInfo: GoogleTokenInfo;
-  try {
-    tokenInfo = (await response.json()) as GoogleTokenInfo;
-  } catch {
-    throw new ServiceUnavailableError('Google returned an unreadable sign-in verification response.', 'AUTH_UPSTREAM_UNAVAILABLE');
+  if (!tokenInfo) {
+    let response: Response;
+    try {
+      response = await fetch(`${tokenInfoUrl}?id_token=${encodeURIComponent(idToken)}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (error) {
+      console.error('[verifySession] tokeninfo request failed', error instanceof Error ? error.message : String(error));
+      throw new ServiceUnavailableError('Could not reach Google to verify your sign-in. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
+    }
+    if (response.status >= 500 || response.status === 429) {
+      throw new ServiceUnavailableError('Google sign-in verification is temporarily unavailable. Try again in a moment.', 'AUTH_UPSTREAM_UNAVAILABLE');
+    }
+    if (!response.ok) {
+      throw new AuthError('Unauthorized: invalid or expired Google token.', 'INVALID_TOKEN');
+    }
+
+    try {
+      tokenInfo = (await response.json()) as GoogleTokenInfo;
+    } catch {
+      throw new ServiceUnavailableError('Google returned an unreadable sign-in verification response.', 'AUTH_UPSTREAM_UNAVAILABLE');
+    }
   }
   const email = String(tokenInfo.email || '').toLowerCase();
   const emailVerified = String(tokenInfo.email_verified || '').toLowerCase() === 'true';
@@ -1773,6 +1844,10 @@ async function verifySession(idToken: string | undefined, env: Env, request?: Re
 
   if (tokenInfo.aud !== expectedAudience) {
     throw new AuthError('Unauthorized: Google token audience does not match this app.', 'AUDIENCE_MISMATCH');
+  }
+  if (!fromCache) {
+    // Only a response that passed the audience + verified-email checks is ever cached.
+    writeTokenInfoCache(cacheKey, tokenInfo, Date.now());
   }
 
   // ALLOWED_EMAILS is optional: if set, acts as an allowlist; if empty, any Google account can log in.
@@ -1794,12 +1869,57 @@ async function verifySession(idToken: string | undefined, env: Env, request?: Re
   };
 }
 
+/** Merged (shared document + env + per-user D1) view the request handlers work with. Never write it back. */
 async function loadStoredConfig(
   env: Env,
   userId?: string,
   ctx?: { isAdmin?: boolean },
 ): Promise<StoredConfig> {
-  const config = await env.CONFIG_KV.get<StoredConfig>(CONFIG_KEY, 'json');
+  const { config } = await readSharedConfig<StoredConfig>(env);
+  return mergeStoredConfig(env, config, userId, ctx);
+}
+
+/**
+ * Fields of the merged view that come from env vars (secrets) or per-user D1 rows. They must never be copied
+ * into the shared document, so every write goes through {@link updateConfig}, which strips them.
+ */
+const NON_PERSISTED_CONFIG_FIELDS = [
+  'instagramAccessToken',
+  'linkedinAccessToken',
+  'telegramBotToken',
+  'whatsappAccessToken',
+  'userRules',
+  'userWhoAmI',
+] as const satisfies ReadonlyArray<keyof StoredConfig>;
+
+/**
+ * Compare-and-set update of the shared config document (D1 row, retried on conflict). `mutate` gets the RAW stored
+ * document (not the merged view) so env-provided secrets are never persisted, and may run more than once.
+ * Returns null from `mutate` to skip the write.
+ */
+async function updateConfig(
+  env: Env,
+  mutate: (raw: Partial<StoredConfig>) => Promise<Partial<StoredConfig> | null | undefined> | Partial<StoredConfig> | null | undefined,
+): Promise<Partial<StoredConfig>> {
+  return updateSharedConfig<StoredConfig>(env, async (raw) => {
+    const next = await mutate(raw);
+    if (!next) {
+      return next;
+    }
+    const scrubbed: Partial<StoredConfig> = { ...next };
+    for (const field of NON_PERSISTED_CONFIG_FIELDS) {
+      delete scrubbed[field];
+    }
+    return scrubbed;
+  });
+}
+
+async function mergeStoredConfig(
+  env: Env,
+  config: Partial<StoredConfig> | null | undefined,
+  userId?: string,
+  ctx?: { isAdmin?: boolean },
+): Promise<StoredConfig> {
   const defaultChannel = config?.defaultChannel === 'whatsapp'
     ? 'whatsapp'
     : config?.defaultChannel === 'telegram'
@@ -2899,15 +3019,12 @@ async function persistLinkedInConnection(
   });
 
   if (isAdminEmail(env, userEmail)) {
-    const current = await loadStoredConfig(env);
-    const nextConfig: StoredConfig = {
-      ...current,
-      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'linkedin'),
+    await updateConfig(env, (raw) => ({
+      ...raw,
+      disconnectedAuthProviders: withoutDisconnectedAuthProvider(normalizeDisconnectedAuthProviders(raw.disconnectedAuthProviders), 'linkedin'),
       linkedinPersonUrn: personUrn,
       linkedinAccessTokenCiphertext: accessTokenEnc,
-      linkedinAccessToken: undefined,
-    };
-    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+    }));
   }
 }
 
@@ -2934,30 +3051,25 @@ async function persistInstagramConnection(
   });
 
   if (isAdminEmail(env, userEmail)) {
-    const current = await loadStoredConfig(env);
-    const nextConfig: StoredConfig = {
-      ...current,
-      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'instagram'),
+    await updateConfig(env, (raw) => ({
+      ...raw,
+      disconnectedAuthProviders: withoutDisconnectedAuthProvider(normalizeDisconnectedAuthProviders(raw.disconnectedAuthProviders), 'instagram'),
       instagramUserId,
       instagramUsername,
       instagramAccessTokenCiphertext: accessTokenEnc,
-      instagramAccessToken: undefined,
-    };
-    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+    }));
   }
 }
 
 async function persistWhatsAppConnection(env: Env, accessToken: string, phoneNumberId: string): Promise<BotConfig> {
-  const current = await loadStoredConfig(env);
-  const nextConfig: StoredConfig = {
-    ...current,
-    disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'whatsapp'),
+  const whatsappAccessTokenCiphertext = await encryptSecret(accessToken, requireSecretEncryptionKey(env));
+  await updateConfig(env, (raw) => ({
+    ...raw,
+    disconnectedAuthProviders: withoutDisconnectedAuthProvider(normalizeDisconnectedAuthProviders(raw.disconnectedAuthProviders), 'whatsapp'),
     whatsappPhoneNumberId: phoneNumberId,
-    whatsappAccessTokenCiphertext: await encryptSecret(accessToken, requireSecretEncryptionKey(env)),
-    whatsappAccessToken: undefined,
-  };
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return toPublicConfig(nextConfig, env);
+    whatsappAccessTokenCiphertext,
+  }));
+  return toPublicConfig(await loadStoredConfig(env), env);
 }
 
 async function persistGmailConnection(
@@ -2992,19 +3104,21 @@ async function persistGmailConnection(
   });
 
   if (isAdminEmail(env, userEmail)) {
-    const current = await loadStoredConfig(env);
-    const nextConfig: StoredConfig = {
-      ...current,
-      disconnectedAuthProviders: withoutDisconnectedAuthProvider(current.disconnectedAuthProviders || [], 'gmail'),
-      gmailEmailAddress: gmailAddress,
-      gmailAccessTokenCiphertext: accessTokenEnc,
-      gmailAccessToken: undefined,
-    };
-    if (refreshToken) {
-      nextConfig.gmailRefreshTokenCiphertext = await encryptSecret(refreshToken, encKey);
-      nextConfig.gmailRefreshToken = undefined;
-    }
-    await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+    const refreshTokenCiphertext = refreshToken ? await encryptSecret(refreshToken, encKey) : undefined;
+    await updateConfig(env, (raw) => {
+      const next: Partial<StoredConfig> = {
+        ...raw,
+        disconnectedAuthProviders: withoutDisconnectedAuthProvider(normalizeDisconnectedAuthProviders(raw.disconnectedAuthProviders), 'gmail'),
+        gmailEmailAddress: gmailAddress,
+        gmailAccessTokenCiphertext: accessTokenEnc,
+        gmailAccessToken: undefined,
+      };
+      if (refreshTokenCiphertext) {
+        next.gmailRefreshTokenCiphertext = refreshTokenCiphertext;
+        next.gmailRefreshToken = undefined;
+      }
+      return next;
+    });
   }
 }
 
@@ -3031,40 +3145,34 @@ async function disconnectChannelAuth(
     return buildPublicConfigForUser(env, current, session.userId);
   }
 
-  const nextConfig: StoredConfig = {
-    ...current,
-    disconnectedAuthProviders: withDisconnectedAuthProvider(current.disconnectedAuthProviders || [], provider),
-  };
-
-  if (provider === 'instagram') {
-    nextConfig.instagramUserId = '';
-    nextConfig.instagramUsername = '';
-    nextConfig.instagramAccessTokenCiphertext = undefined;
-    nextConfig.instagramAccessToken = undefined;
-  }
-
-  if (provider === 'linkedin') {
-    nextConfig.linkedinPersonUrn = '';
-    nextConfig.linkedinAccessTokenCiphertext = undefined;
-    nextConfig.linkedinAccessToken = undefined;
-  }
-
-  if (provider === 'gmail') {
-    nextConfig.gmailEmailAddress = '';
-    nextConfig.gmailAccessTokenCiphertext = undefined;
-    nextConfig.gmailAccessToken = undefined;
-    nextConfig.gmailRefreshTokenCiphertext = undefined;
-    nextConfig.gmailRefreshToken = undefined;
-  }
-
-  if (provider === 'whatsapp') {
-    nextConfig.whatsappPhoneNumberId = '';
-    nextConfig.whatsappAccessTokenCiphertext = undefined;
-    nextConfig.whatsappAccessToken = undefined;
-  }
-
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  return buildPublicConfigForUser(env, nextConfig, session.userId);
+  await updateConfig(env, (raw) => {
+    const next: Partial<StoredConfig> = {
+      ...raw,
+      disconnectedAuthProviders: withDisconnectedAuthProvider(normalizeDisconnectedAuthProviders(raw.disconnectedAuthProviders), provider),
+    };
+    if (provider === 'instagram') {
+      next.instagramUserId = '';
+      next.instagramUsername = '';
+      next.instagramAccessTokenCiphertext = undefined;
+    }
+    if (provider === 'linkedin') {
+      next.linkedinPersonUrn = '';
+      next.linkedinAccessTokenCiphertext = undefined;
+    }
+    if (provider === 'gmail') {
+      next.gmailEmailAddress = '';
+      next.gmailAccessTokenCiphertext = undefined;
+      next.gmailAccessToken = undefined;
+      next.gmailRefreshTokenCiphertext = undefined;
+      next.gmailRefreshToken = undefined;
+    }
+    if (provider === 'whatsapp') {
+      next.whatsappPhoneNumberId = '';
+      next.whatsappAccessTokenCiphertext = undefined;
+    }
+    return next;
+  });
+  return buildPublicConfigForUser(env, await loadStoredConfig(env, session.userId, { isAdmin: session.isAdmin }), session.userId);
 }
 
 
@@ -3082,11 +3190,7 @@ async function resolveTelegramBotToken(env: Env, config: StoredConfig): Promise<
       );
     } catch (error) {
       if (error instanceof Error && error.message === TELEGRAM_TOKEN_REAUTH_MESSAGE) {
-        const nextConfig: StoredConfig = {
-          ...config,
-          telegramBotTokenCiphertext: undefined,
-        };
-        await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+        await updateConfig(env, (raw) => (raw.telegramBotTokenCiphertext === config.telegramBotTokenCiphertext ? { ...raw, telegramBotTokenCiphertext: undefined } : null));
       }
       throw error;
     }
@@ -3332,7 +3436,22 @@ async function computeNextLlmStored(
   return { primary, fallback, allowedGrokModels: grokAllowed, allowedOpenrouterModels: openrouterAllowed };
 }
 
-async function saveConfig(env: Env, current: StoredConfig, update: BotConfigUpdate, session: VerifiedSession): Promise<BotConfig> {
+/**
+ * Admin settings save. The whole read-merge-write runs inside {@link updateConfig}'s compare-and-set loop, so it
+ * is computed from the document as it is at write time: a concurrent save/OAuth connect of other fields is
+ * retried over instead of being overwritten.
+ */
+async function saveConfig(env: Env, _loaded: StoredConfig, update: BotConfigUpdate, session: VerifiedSession): Promise<BotConfig> {
+  const stored = await updateConfig(env, async (raw) => {
+    const current = await mergeStoredConfig(env, raw, session.userId, { isAdmin: session.isAdmin });
+    return buildNextStoredConfig(env, current, update, session);
+  });
+  const nextConfig = stored as StoredConfig;
+  await setUserSpreadsheetId(env.PIPELINE_DB, session.userId, String(nextConfig.spreadsheetId || '').trim());
+  return buildPublicConfigForUser(env, await loadStoredConfig(env, session.userId, { isAdmin: session.isAdmin }), session.userId);
+}
+
+async function buildNextStoredConfig(env: Env, current: StoredConfig, update: BotConfigUpdate, session: VerifiedSession): Promise<StoredConfig> {
   let nextHistory = [...(current.generationRulesHistory || [])];
   if (typeof update.generationRules === 'string') {
     const trimmedNew = update.generationRules.trim();
@@ -3445,9 +3564,7 @@ async function saveConfig(env: Env, current: StoredConfig, update: BotConfigUpda
     nextConfig.disconnectedAuthProviders = withoutDisconnectedAuthProvider(nextConfig.disconnectedAuthProviders || [], 'whatsapp');
   }
 
-  await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
-  await setUserSpreadsheetId(env.PIPELINE_DB, session.userId, String(nextConfig.spreadsheetId || '').trim());
-  return buildPublicConfigForUser(env, nextConfig, session.userId);
+  return nextConfig;
 }
 
 async function triggerGithubAction(
@@ -3477,11 +3594,7 @@ async function triggerGithubAction(
     githubToken = await decryptSecret(config.githubTokenCiphertext, requireSecretEncryptionKey(env), GITHUB_TOKEN_REAUTH_MESSAGE);
   } catch (error) {
     if (error instanceof Error && error.message === GITHUB_TOKEN_REAUTH_MESSAGE) {
-      const nextConfig: StoredConfig = {
-        ...config,
-        githubTokenCiphertext: undefined,
-      };
-      await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+      await updateConfig(env, (raw) => (raw.githubTokenCiphertext === config.githubTokenCiphertext ? { ...raw, githubTokenCiphertext: undefined } : null));
     }
     throw error;
   }
@@ -3601,7 +3714,10 @@ export async function executeScheduledPublish(env: Env, task: ScheduledPublishTa
   if (intent === 'republish' && normalizedStatus !== 'published') {
     return skip(`row status is "${row.status}", expected Published`);
   }
-  if (String(row.postTime || '').trim() !== task.scheduledTime.trim()) {
+  // Compare INSTANTS, not strings: the row's Post Time is read in the zone the task was armed with.
+  const armedInstant = resolveTaskInstantMs(task);
+  const rowInstant = parseScheduledTimeToTimestamp(String(row.postTime || ''), task.timeZone);
+  if (armedInstant === null || rowInstant === null || rowInstant !== armedInstant) {
     return skip('row was rescheduled after this alarm was armed');
   }
 
@@ -3697,7 +3813,7 @@ async function decryptSharedCredential(
     return await decryptSecret(cipher, requireSecretEncryptionKey(env), reauthMessage);
   } catch (error) {
     if (error instanceof SecretDecryptError) {
-      await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify({ ...config, [cipherField]: undefined }));
+      await updateConfig(env, (raw) => (raw[cipherField] === cipher ? { ...raw, [cipherField]: undefined } : null));
       throw new ReauthRequiredError(provider);
     }
     throw error;
@@ -3881,6 +3997,10 @@ async function publishContent(
   deliveryMode: 'queued' | 'sent';
   mediaMode: 'image' | 'text';
   scheduledTime?: string;
+  /** UTC instant (ISO-8601) the post was armed for; present when `deliveryMode` is 'queued'. */
+  scheduledAtUtc?: string;
+  /** Canonical zone `scheduledTime` is local to, when the caller supplied one. */
+  timeZone?: string;
   /** Present when the post went out but saving the result locally did not fully succeed. */
   warning?: string;
 }> {
@@ -3945,7 +4065,9 @@ async function publishContent(
     throw new ValidationError('Approved content text is empty. Approve or edit the draft before sending it.');
   }
 
-  const scheduledAt = parseScheduledTimeToTimestamp(row.postTime || '');
+  // Optional IANA zone: the row's Post Time is then LOCAL wall time in it (unset = UTC, as before).
+  const timeZone = resolveTimeZoneInput(payload.timeZone);
+  const scheduledAt = parseScheduledTimeToTimestamp(row.postTime || '', timeZone);
   if (!payload.isScheduledExecution && scheduledAt && scheduledAt > Date.now() + 60000) {
     // Fail now (not at alarm time) when the channel cannot publish for this user anyway.
     if (channel === 'linkedin') {
@@ -3964,6 +4086,7 @@ async function publishContent(
       topic: row.topic,
       date: row.date,
       scheduledTime: row.postTime!,
+      ...(timeZone ? { timeZone } : {}),
       intent,
       channel,
       recipientId: recipientId || undefined,
@@ -3981,6 +4104,8 @@ async function publishContent(
       deliveryMode: 'queued',
       mediaMode: imageUrls.length > 0 ? 'image' : 'text',
       scheduledTime: row.postTime!.trim(),
+      scheduledAtUtc: new Date(scheduledAt).toISOString(),
+      ...(timeZone ? { timeZone } : {}),
     };
   }
 
@@ -4120,12 +4245,8 @@ async function publishContent(
           GMAIL_TOKEN_REAUTH_MESSAGE,
         );
         newAccessToken = (await refreshGmailAccessToken(env, sharedRefresh)).accessToken;
-        const nextConfig: StoredConfig = {
-          ...config,
-          gmailAccessTokenCiphertext: await encryptSecret(newAccessToken, requireSecretEncryptionKey(env)),
-          gmailAccessToken: undefined,
-        };
-        await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+        const gmailAccessTokenCiphertext = await encryptSecret(newAccessToken, requireSecretEncryptionKey(env));
+        await updateConfig(env, (raw) => ({ ...raw, gmailAccessTokenCiphertext, gmailAccessToken: undefined }));
       }
       try {
         sendResult = await sendGmailMessage({ ...gmailRequest, accessToken: newAccessToken });
@@ -4170,11 +4291,7 @@ async function publishContent(
       );
     } catch (error) {
       if (error instanceof SecretDecryptError) {
-        const nextConfig: StoredConfig = {
-          ...config,
-          whatsappAccessTokenCiphertext: undefined,
-        };
-        await env.CONFIG_KV.put(CONFIG_KEY, JSON.stringify(nextConfig));
+        await updateConfig(env, (raw) => (raw.whatsappAccessTokenCiphertext === config.whatsappAccessTokenCiphertext ? { ...raw, whatsappAccessTokenCiphertext: undefined } : null));
       }
       throw error;
     }

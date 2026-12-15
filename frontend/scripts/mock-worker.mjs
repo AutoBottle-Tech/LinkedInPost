@@ -20,6 +20,8 @@ const GOOD = (n, topic) => `${topic}: lesson ${n} most teams miss\n\nHere is the
 export function createMockWorker({ validToken } = {}) {
   const rows = []
   const calls = []
+  /** Mutable server-side user state (the real worker keeps `onboarding_completed` on the users row). */
+  const state = { onboardingCompleted: true }
   const unknownActions = new Set()
   /**
    * Fault injection for the negative e2e cases: `faults[action] = { status, body }` makes that action answer with exactly
@@ -44,11 +46,11 @@ export function createMockWorker({ validToken } = {}) {
 
   const handlers = {
     bootstrap: () => ({
-      email: 'dev-bypass@local.invalid', isAdmin: true, onboardingCompleted: true, integrations: [],
+      email: 'dev-bypass@local.invalid', isAdmin: true, onboardingCompleted: state.onboardingCompleted, integrations: [],
       config: { spreadsheetId: '', googleModel: 'gemini-2.0-flash', allowedGoogleModels: ['gemini-2.0-flash'], defaultChannel: 'linkedin', hasLinkedInAccessToken: true, hasGenerationWorker: true, linkedinAuthAvailable: true, linkedinPersonUrn: 'urn:li:person:TEST' },
     }),
     getRows: () => rows,
-    completeOnboarding: () => ({ success: true }),
+    completeOnboarding: () => { state.onboardingCompleted = true; return { success: true } },
     callGenerationWorker: (p) => ({
       runId: 'mock-run', primaryPatternId: 'week-in-review', variants: [1, 2, 3, 4].map((n) => ({ id: `g${n}`, text: GOOD(n, p?.topic || 'Topic') })),
       warnings: [], imageCandidates: [], perVariantImageCandidates: [],
@@ -89,7 +91,7 @@ export function createMockWorker({ validToken } = {}) {
       } catch (e) { send(400, { ok: false, error: e.message, code: 'MOCK_ERROR' }) }
     })
   })
-  return { server, rows, calls, unknownActions, faults, clearFaults, seed }
+  return { server, rows, calls, unknownActions, faults, clearFaults, seed, state }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

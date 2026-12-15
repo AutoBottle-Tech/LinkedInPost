@@ -51,6 +51,12 @@ export function realBackend({ stack }) {
     },
     clear: async () => { await stack.control({ llm: 'ok', linkedin: 'ok', github: 'ok', serpapi: 'ok', llmDelayMs: 0 }) },
     rowStatus: (topic) => stack.d1(`SELECT status FROM pipeline_state WHERE topic = ${q(topic)}`)[0]?.status,
+    /** Back to a brand-new account: no topics, onboarding not completed (the real `users.onboarding_completed` flag). */
+    resetWorkspace({ onboardingCompleted = false } = {}) {
+      stack.d1('DELETE FROM pipeline_state')
+      stack.d1(`UPDATE users SET onboarding_completed = ${onboardingCompleted ? 1 : 0}`)
+    },
+    rowCount: () => Number(stack.d1('SELECT count(*) AS c FROM pipeline_state')[0].c),
     publishedCount: () => stack.fake.state.linkedin.posts.length,
     /** The real worker validates the Google token through the (fake) tokeninfo endpoint. */
     authIsReal: true,
@@ -84,6 +90,11 @@ export function mockBackend({ mock }) {
     },
     clear: async () => { mock.clearFaults() },
     rowStatus: (topic) => mock.rows.find((r) => r.topic === topic)?.status,
+    resetWorkspace({ onboardingCompleted = false } = {}) {
+      mock.rows.length = 0
+      mock.state.onboardingCompleted = onboardingCompleted
+    },
+    rowCount: () => mock.rows.length,
     publishedCount: () => mock.rows.filter((r) => r.status === 'Published').length,
     authIsReal: true,
     generationTimeoutMs: 15_000,

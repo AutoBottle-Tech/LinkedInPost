@@ -5,6 +5,7 @@
  */
 import { createReporter, loadPlaywright } from './helpers.mjs'
 import { mockBackend, runNegativeCases } from './negative.mjs'
+import { runOnboardingCases } from './onboarding.mjs'
 
 const ROUTES = ['/topics', '/campaign', '/rules', '/usage', '/connections', '/settings', '/terms', '/privacy-policy']
 const VIEWPORTS = [{ name: 'desktop', width: 1440, height: 900 }, { name: 'mobile', width: 390, height: 844 }]
@@ -15,6 +16,9 @@ export async function runSmoke({ baseUrl, mock, workerOrigin, artifactsDir, head
   const { failures, warnings, fail, pass, newPage, shot, visible, step } = rep
 
   try {
+    // 0) First run: onboarding skip -> "Create your first post" CTA -> editor draft; generation failure stays on Topics.
+    await runOnboardingCases({ backend: mockBackend({ mock }), baseUrl, rep })
+
     // 1) Routes render at both widths (route-level error boundary must not show; page must have content).
     for (const vp of VIEWPORTS) {
       const label = `routes@${vp.width}`

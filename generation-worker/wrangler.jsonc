@@ -19,6 +19,13 @@
       "invocation_logs": true
     }
   },
+  // Secrets (never put these in "vars"): `wrangler secret put WORKER_SHARED_SECRET` (REQUIRED: without it every request is
+  // refused with 503, the worker fails closed), plus GEMINI_API_KEY / XAI_API_KEY / OPENROUTER_API_KEY / news + image keys.
+  // Optional plain vars:
+  //   ALLOWED_ORIGINS            comma-separated browser origins for CORS ("*" = all). Unset = no CORS headers; the main
+  //                              worker calls this one server-to-server (service binding or fetch), which needs none.
+  //   ALLOW_UNAUTHENTICATED_DEV  the exact string "true" lets requests through WITHOUT WORKER_SHARED_SECRET. Local dev
+  //                              only (generation-worker/.dev.vars); never set it on a deployed worker.
   "vars": {},
   "rules": [
     {

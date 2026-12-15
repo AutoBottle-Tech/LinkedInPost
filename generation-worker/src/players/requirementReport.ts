@@ -13,6 +13,7 @@ export function buildRequirementReport(req: GenerateRequest): RequirementReport 
     topic: req.topic,
     contentSummary: '',
     optionalUrl: req.optionalUrl,
+    personaId: req.personaId,
     constraints: req.constraints || '',
   };
 }

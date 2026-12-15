@@ -40,7 +40,9 @@ If step 5 does nothing, the generation worker is not deployed or has no LLM key;
 No Cloudflare, Google or LLM account is needed to develop or to verify the core loop. Local fake upstream servers ([scripts/fake-upstream/](scripts/fake-upstream/)) stand in for Gemini, xAI Grok, OpenRouter, LinkedIn, GitHub, SerpApi and the news APIs, and the real Worker, generation worker and Python bot run against them.
 
 ```bash
-npm install            # repo root, installs every workspace
+npm install            # repo root: worker, generation-worker and packages/* workspaces
+npm install --prefix frontend   # the frontend has its own lockfile (not a workspace)
+npm run verify         # EVERYTHING offline, in order, fail-fast (what CI runs); see SETUP.md
 npm run check          # typecheck + lint + unit tests (no network)
 npm test               # unit and integration tests only
 npm run test:py        # pytest: the Python bot and scheduler against in-memory fakes (pip install -r requirements-dev.txt)
@@ -60,19 +62,22 @@ You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY
 
 | Command | Purpose |
 |---|---|
+| `npm run verify` | all offline checks in order, stopping at the first failure: typecheck, lint, unit tests, Python (ruff + pytest), `e2e`, `e2e:real`, `e2e:bot-images` (`-- --list`, `--only`, `--skip`) |
 | `npm run check` | typecheck + lint + unit tests |
 | `npm run typecheck` / `npm run lint` / `npm test` | individual checks |
 | `npm run test:py` | Python tests (`pytest -q`) |
 | `npm run e2e` | browser end-to-end run against the mock worker |
 | `npm run e2e:real` | browser end-to-end run against the real local backend and fake upstreams (several minutes; `E2E_SKIP_SCHEDULE=1` skips the alarm-driven scheduled publish) |
+| `npm run e2e:bot-images` | the Python bot's LinkedIn image upload path against the fake LinkedIn |
 | `./linked [dev\|check\|migrate\|features]` | local dev helper |
 | `python setup.py --all` | provision and deploy Cloudflare + GitHub secrets |
 | `DRY_RUN=1 python linkedin_bot.py publish` | print what the legacy bot would do without posting |
 
 ## Known limits
 
-* Shared workspace settings (`shared-config` in KV) are one JSON document written read-modify-write; concurrent admin saves can lose an update. See [SETUP.md](SETUP.md#shared-kv-config-lost-update-risk).
-* The generation worker accepts every request when `WORKER_SHARED_SECRET` is unset, and `publishContent` does not guard against two simultaneous requests for one row. Both are listed with their workarounds in [SETUP.md](SETUP.md#known-gaps-found-by-running-the-real-stack).
+* `publishContent` does not guard against two simultaneous requests for one Approved row (publish once and wait for the row to say Published). It is listed with its workaround in [SETUP.md](SETUP.md#known-gaps-found-by-running-the-real-stack).
+* A post's Post Time is UTC unless the schedule call carries an IANA `timeZone` (the legacy bot sends its `PUBLISH_TIMEZONE`); see [SETUP.md](SETUP.md#scheduling-and-time-zones).
+* Remaining `npm audit` findings are development-tooling only and are listed with their justification in [SETUP.md](SETUP.md#dependency-audit).
 * Offline fakes prove our request building and error handling, not that the real providers accept the requests today; run the [first-deploy smoke test](SETUP.md#first-deploy-smoke-test-with-real-secrets) after deploying with real secrets.
 
 ## Legacy Python bot
@@ -81,8 +86,8 @@ You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY
 
 * Unknown actions exit with status 2; any failed post makes the run exit 1.
 * A post is marked Published in D1 immediately after LinkedIn returns 201, before any logging or cleanup, so a retry cannot double-post.
-* Post Time (`YYYY-MM-DD HH:MM`) is read in `PUBLISH_TIMEZONE` (default `UTC`). A time that has passed is published on the next run; off-hour times within the next hour are handed to the Worker scheduler.
-* This path posts **text only**. Images are attached by the Worker/dashboard publishing path; the bot logs a warning if an image is selected.
+* Post Time (`YYYY-MM-DD HH:MM`) is read in `PUBLISH_TIMEZONE` (an IANA name, default `UTC`). A time that has passed is published on the next run; off-hour times within the next hour are handed to the Worker scheduler together with that zone, so the alarm fires at the same instant the bot computed (DST-safe).
+* A selected image is uploaded to LinkedIn through the registerUpload flow (single image or multi-image post).
 * `DRY_RUN=1` skips LinkedIn, Worker scheduling and D1/sheet writes. For offline runs set `DRY_RUN_MERGED_ROWS=path/to/rows.json` (a JSON array of merged rows) instead of calling the Worker.
 
 ## Documentation

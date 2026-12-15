@@ -1690,15 +1690,34 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                 if is_dry_run():
                     print(f"[DRY_RUN] would schedule Cloudflare minute-level publish for '{topic}' at {post_time_str}.")
                 else:
-                    schedule_linkedin_publish_with_worker(
+                    armed = schedule_linkedin_publish_with_worker(
                         WORKER_URL,
                         WORKER_SCHEDULER_SECRET,
                         topic,
                         date_str,
                         post_time_str,
                         topic_id=tid or None,
-                    )
-                    print(f"Scheduled Cloudflare minute-level publish for topic '{topic}' at {post_time_str}.")
+                        time_zone=timing.time_zone,
+                    ) or {}
+                    when = f"{post_time_str} {timing.time_zone}" if timing.time_zone else post_time_str
+                    at_utc = armed.get('scheduledAtUtc')
+                    print(f"Scheduled Cloudflare minute-level publish for topic '{topic}' at {when}" + (f" (= {at_utc})." if at_utc else "."))
+                    if at_utc and timing.scheduled_at_utc is not None:
+                        try:
+                            worker_instant = datetime.datetime.fromisoformat(str(at_utc).replace('Z', '+00:00'))
+                        except ValueError:
+                            worker_instant = None
+                        if worker_instant is not None and worker_instant != timing.scheduled_at_utc:
+                            print(
+                                f"WARNING: the Worker armed '{topic}' for {at_utc} but the bot resolves {when} to "
+                                f"{timing.scheduled_at_utc.isoformat()}; the alarm skips rows whose instant differs, "
+                                "so the hourly run stays the safety net."
+                            )
+                    elif timing.time_zone and timing.time_zone != 'UTC' and not at_utc:
+                        print(
+                            f"WARNING: the Worker did not echo scheduledAtUtc for '{topic}'; it may predate the timeZone contract "
+                            "and have read the time as UTC. Deploy the current Worker."
+                        )
             except Exception as err:
                 print(f"ERROR: could not schedule '{topic}': {err}")
                 failures += 1
@@ -1726,6 +1745,22 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
             continue
 
         selected_urls = selected_image_urls_from_row(row)
+
+        # --- 1b. alarm/hourly-run idempotency ---
+        # A slot that is not on a UTC hour boundary may have a Worker alarm armed for it (by an earlier run). That alarm
+        # claims the row ('Publishing') before posting, so just before posting ourselves re-read the row: if the alarm got
+        # there first, step aside instead of posting a second time.
+        if timing.scheduled_at_utc is not None and (timing.scheduled_at_utc.minute or timing.scheduled_at_utc.second):
+            try:
+                fresh = next((r for r in linkedin_d1.worker_get_merged_rows() if (r.get('topicId') or '').strip() == tid_final), None)
+            except Exception as err:
+                print(f"ERROR: not posting '{topic}': could not re-check its status first ({err}); the next run retries.")
+                failures += 1
+                continue
+            fresh_status = ((fresh or {}).get('status') or '').strip().lower()
+            if fresh is None or fresh_status != 'approved':
+                print(f"'{topic}' is now {fresh_status or 'gone'} in D1 (the Worker alarm got there first); not posting it again.")
+                continue
 
         # --- 2. post ---
         print(f"Time to post topic: {topic}")

@@ -29,7 +29,8 @@ export function normalizeRowStatus(value: unknown): RowStatus {
 }
 
 /**
- * postTime accepts '' (unscheduled), 'YYYY-MM-DD' (date only) or 'YYYY-MM-DD HH:mm' (UTC wall time).
+ * postTime accepts '' (unscheduled), 'YYYY-MM-DD' (date only) or 'YYYY-MM-DD HH:mm' (wall time: UTC, or local
+ * to the request's optional IANA `timeZone`).
  * Anything else is rejected so a malformed value can never silently break scheduling.
  */
 export function validatePostTime(value: unknown): string {
