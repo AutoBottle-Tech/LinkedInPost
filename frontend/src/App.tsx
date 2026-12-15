@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Routes, Route, Navigate } from 'react-router-dom'
 import { LogOut, Share2, Sparkles, TableProperties } from 'lucide-react'
 import { googleLogout } from '@react-oauth/google'
 import { GoogleLoginButton } from './components/GoogleLoginButton'
 import { Button } from '@/components/ui/button'
-import { Dashboard } from './components/dashboard'
+const Dashboard = lazy(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
@@ -123,6 +123,7 @@ function WorkspaceSession({
       }}
     >
       <PageErrorBoundary resetKey={location.pathname}>
+      <Suspense fallback={<div className="p-8 text-sm text-muted-foreground" role="status">Loading workspace…</div>}>
       <Dashboard
         idToken={idToken}
         session={session}
@@ -139,6 +140,7 @@ function WorkspaceSession({
         }}
         onAuthExpired={onAuthExpired}
       />
+      </Suspense>
       </PageErrorBoundary>
     </WorkspaceShell>
   )
