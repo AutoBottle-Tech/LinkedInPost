@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Dashboard } from './components/dashboard'
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { useAlert } from './components/useAlert'
 import { WorkspaceShell } from './components/workspace/WorkspaceShell'
 import { type WorkspaceNavPage } from './components/workspace/AppSidebar'
 import { BackendApi, isAuthErrorMessage, type AppSession, type SocialIntegration } from './services/backendApi'
@@ -53,6 +54,20 @@ function readInitialIdToken(): string | null {
   }
 }
 
+const WORKSPACE_NAV_PATHS: Record<WorkspaceNavPage, string> = {
+  topics: WORKSPACE_PATHS.topics,
+  settings: WORKSPACE_PATHS.settings,
+  rules: WORKSPACE_PATHS.rules,
+  campaign: WORKSPACE_PATHS.campaign,
+  usage: WORKSPACE_PATHS.usage,
+  connections: WORKSPACE_PATHS.connections,
+}
+const WORKSPACE_PAGE_TITLES: Partial<Record<WorkspaceNavPage, string>> = {
+  usage: 'Usage',
+  connections: 'Connections',
+}
+const CALENDAR_PATH = '/calendar'
+
 type LlmProviderCatalog = Array<{ id: LlmProviderId; name: string; models: GoogleModelOption[] }>;
 
 function WorkspaceSession({
@@ -86,21 +101,32 @@ function WorkspaceSession({
 }) {
   const location = useLocation()
   const path = normalizeWorkspacePathname(location.pathname)
-  const workspacePage: WorkspaceNavPage = path.startsWith(WORKSPACE_PATHS.settings)
-    ? 'settings'
-    : path.startsWith(WORKSPACE_PATHS.rules)
-      ? 'rules'
-      : path.startsWith(WORKSPACE_PATHS.campaign)
-        ? 'campaign'
-        : path.startsWith(WORKSPACE_PATHS.usage)
-          ? 'usage'
-          : 'topics'
+  const workspacePage: WorkspaceNavPage =
+    (Object.keys(WORKSPACE_NAV_PATHS) as WorkspaceNavPage[]).find(
+      (page) => page !== 'topics' && path.startsWith(WORKSPACE_NAV_PATHS[page]),
+    ) ?? 'topics'
+  const { showToast } = useAlert()
+  const navigate = useNavigate()
+  const isKnownPath =
+    path === '/' ||
+    Object.values(WORKSPACE_NAV_PATHS).some((p) => path === p || path.startsWith(`${p}/`)) ||
+    path === CALENDAR_PATH
   const lockMainScroll = isWorkspaceTopicReviewPath(location.pathname)
   const autoCollapseMainSidebar = isTopicEditorWorkspacePath(location.pathname)
 
   useEffect(() => {
-    document.title = getWorkspaceDocumentTitle(location.pathname)
-  }, [location.pathname])
+    const base = getWorkspaceDocumentTitle(location.pathname)
+    const extra = WORKSPACE_PAGE_TITLES[workspacePage]
+    document.title = base === 'Channel Bot' && extra ? `${extra} — Channel Bot` : base
+  }, [location.pathname, workspacePage])
+
+  useEffect(() => {
+    if (path === CALENDAR_PATH) {
+      navigate(`${WORKSPACE_PATHS.topics}?view=calendar`, { replace: true })
+    } else if (!isKnownPath) {
+      showToast({ message: `Page not found: ${path}. Showing Topics instead.`, tone: 'info' })
+    }
+  }, [path, isKnownPath, navigate, showToast])
 
   return (
     <WorkspaceShell
@@ -236,7 +262,6 @@ function App() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   useEffect(() => {
     if (!idToken) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSession(null)
       setLoading(false)
       return

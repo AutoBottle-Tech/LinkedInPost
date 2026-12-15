@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, MoreHorizontal, ShieldCheck, X } from 'lucide-react';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import { DraftEditor } from '../../editor/DraftEditor';
 import { useReviewFlow } from '../../review/context/useReviewFlow';
@@ -12,6 +12,11 @@ import type { ContentReviewReport as ContentReviewReportData } from '@/features/
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { useAlert } from '@/components/useAlert';
+import { friendlyError } from '../../review/context/friendlyError';
+import { getCounterInfo, getPublishReadiness } from '../publishReadiness';
+import { useNavigate } from 'react-router-dom';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { cn } from '@/lib/cn';
 import { getChannelLabel } from '@/integrations/channels';
@@ -25,6 +30,13 @@ function ResizeHandle() {
       <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-violet-200/30 transition-colors group-hover:bg-violet-300" />
     </PanelResizeHandle>
   );
+}
+
+function formatRelativeSaved(savedAt: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - savedAt) / 1000));
+  if (seconds < 45) return 'Saved just now';
+  const minutes = Math.round(seconds / 60);
+  return `Saved ${minutes} min ago`;
 }
 
 export function EditorScreen() {
@@ -49,6 +61,9 @@ export function EditorScreen() {
     selectedImageUrls,
     onRunContentReview,
     onAfterContentReview,
+    previewChannel,
+    isChannelConnected,
+    lastSavedAt,
   } = useReviewFlow();
   const {
     editorText,
@@ -60,10 +75,19 @@ export function EditorScreen() {
     editorDirty,
     handleFormatting,
   } = useReviewFlowEditor();
+  const { showError } = useAlert();
+  const navigate = useNavigate();
 
   const [contentReviewOpen, setContentReviewOpen] = useState(false);
   const [contentReviewBusy, setContentReviewBusy] = useState(false);
   const [contentReviewResult, setContentReviewResult] = useState<ContentReviewReportData | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (lastSavedAt === null) return undefined;
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [lastSavedAt]);
 
   const editorHistoryResetKey = `${sheetRow.topic}:${routed?.screen ?? ''}:${routed?.editorVariantSlot ?? ''}:${editorStartMediaPanel}`;
 
@@ -82,6 +106,14 @@ export function EditorScreen() {
       setContentReviewResult(report);
       setContentReviewOpen(true);
       await onAfterContentReview?.();
+    } catch (error) {
+      const f = friendlyError(error, 'The content check did not finish.');
+      void showError({
+        title: 'Check could not run',
+        description: 'The AI check did not finish. Your post is unchanged. Try again in a moment.',
+        details: f.details,
+        actions: [{ label: 'Retry', primary: true, onClick: () => void runManualContentReview() }],
+      });
     } finally {
       setContentReviewBusy(false);
     }
@@ -95,14 +127,52 @@ export function EditorScreen() {
       deliveryChannel,
     );
 
+  // Counter follows the previewed channel (informational); gating always uses the real delivery channel.
+  const counter = getCounterInfo(previewChannel, editorText, selectedImageUrls.length);
+  const readiness = getPublishReadiness({
+    channel: deliveryChannel,
+    text: editorText,
+    imageCount: selectedImageUrls.length,
+    isChannelConnected,
+  });
+  const blockers = readiness.filter((item) => !item.ok);
+  const publishBlocked = blockers.length > 0;
+  const blockedReason = blockers.map((item) => item.reason).join(' ');
+  const lengthBlocker = blockers.find((item) => item.id === 'length');
+
+  const scheduleDate = postTime ? new Date(postTime) : null;
+  const scheduledForFuture = scheduleDate !== null && !Number.isNaN(scheduleDate.getTime()) && scheduleDate.getTime() > Date.now();
+  const scheduleLabel = scheduleDate && scheduledForFuture
+    ? scheduleDate.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : '';
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+  const publishLabel = publishSubmitting
+    ? scheduledForFuture ? 'Scheduling…' : 'Publishing…'
+    : scheduledForFuture ? `Schedule for ${scheduleLabel}` : `Publish to ${channelLabel}`;
+  const publishTitle = showScheduledBanner
+    ? 'Already scheduled for this time. Cancel above or change the schedule.'
+    : publishBlocked
+      ? blockedReason
+      : scheduledForFuture
+        ? `Queue this post for ${channelLabel} on ${scheduleLabel} (${timeZone}).`
+        : `Send to ${channelLabel} right away.`;
+
+  const counterTone =
+    counter.state === 'over' || counter.hashtagState === 'over'
+      ? 'text-red-600'
+      : counter.state === 'warn' || counter.hashtagState === 'warn'
+        ? 'text-amber-600'
+        : 'text-muted';
+
   const editorSection = (
     <section
       aria-labelledby="review-draft-editor-heading"
-      className="order-1 flex min-h-0 min-w-0 flex-col overflow-hidden border-b border-violet-200/30 px-4 py-3 xl:order-none xl:h-full xl:max-h-full xl:flex-1 xl:border-b-0"
+      className="order-1 flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden xl:shrink border-b border-violet-200/30 px-4 py-3 xl:order-none xl:h-full xl:max-h-full xl:flex-1 xl:border-b-0"
     >
       <h3 id="review-draft-editor-heading" className="sr-only">
         Draft editor
       </h3>
+      <div className="min-h-[220px] flex-1 overflow-y-auto xl:min-h-[320px]">
       <DraftEditor
         value={editorText}
         selection={selection}
@@ -114,9 +184,111 @@ export function EditorScreen() {
         onFormatting={handleFormatting}
         historyResetKey={editorHistoryResetKey}
         compact
-        className="min-h-0 xl:flex-none"
+        className="min-h-0"
       />
+      </div>
+      <div
+        className={cn('mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-semibold tabular-nums', counterTone)}
+        aria-live="polite"
+      >
+        <span data-testid="char-counter">
+          {counter.length} / {counter.max}
+          {counter.usesCaptionLimit ? ' (caption with media)' : ''}
+          {counter.hashtags !== null && counter.maxHashtags !== null
+            ? ` · ${counter.hashtags} / ${counter.maxHashtags} hashtags`
+            : ''}
+        </span>
+        {lengthBlocker ? (
+          <span role="alert" className="text-red-600">
+            {lengthBlocker.reason} Shorten it to publish.
+          </span>
+        ) : null}
+      </div>
     </section>
+  );
+
+  const secondaryActions: {
+    key: string;
+    label: string;
+    title: string;
+    onClick: () => void;
+    disabled?: boolean;
+    icon?: typeof ShieldCheck;
+  }[] = [];
+  if (showContentReview) {
+    secondaryActions.push({
+      key: 'check',
+      label: contentReviewBusy ? 'Checking…' : 'Check content',
+      title: 'Run AI checks on the current text and selected image(s). No need to save first.',
+      onClick: () => void runManualContentReview(),
+      icon: ShieldCheck,
+    });
+  }
+  if (isPublished && hasSheetVariants) {
+    secondaryActions.push({
+      key: 'save-edits',
+      label: submitting ? 'Saving…' : 'Save edits',
+      title: 'Writes your edits to a new drafted row. The published post stays until you publish that copy.',
+      onClick: () => void handleApprove(),
+    });
+  } else if (!isPublished) {
+    secondaryActions.push(
+      {
+        key: 'save-draft',
+        label: savingDraft ? 'Saving…' : 'Save draft',
+        title: 'Save your edits as a draft without approving.',
+        onClick: () => void handleSaveDraft(),
+      },
+      {
+        key: 'approve',
+        label: submitting ? 'Saving…' : 'Approve',
+        title: publishBlocked ? blockedReason : 'Mark as approved. Publish later from the queue.',
+        onClick: () => void handleApprove(),
+        disabled: publishBlocked,
+      },
+    );
+  }
+
+  const showPublishButton = !(isPublished && !hasSheetVariants);
+  const primaryButtonClass =
+    'min-h-[44px] cursor-pointer shadow-[0_6px_20px_rgba(124,58,237,0.32)] transition-all duration-200 hover:shadow-[0_10px_28px_rgba(109,40,217,0.36)] active:shadow-[0_4px_12px_rgba(109,40,217,0.28)] disabled:opacity-60 focus:ring-2 focus:ring-primary/50 focus:outline-none';
+
+  const scheduleField = (
+    <div className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto">
+      <label
+        htmlFor="review-post-time-input"
+        className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-ink/70"
+      >
+        Schedule (optional)
+        <span className="font-medium normal-case tracking-normal text-muted">· {timeZone}</span>
+      </label>
+      <div className="flex items-center gap-1">
+        <Input
+          id="review-post-time-input"
+          type="datetime-local"
+          value={postTime}
+          onChange={(event) => setPostTime(event.target.value)}
+          aria-label="Schedule post time"
+          className={cn(
+            'min-h-[44px] w-full min-w-0 rounded-xl border border-violet-200/70 bg-white px-3 py-2 text-xs font-semibold text-ink shadow-sm outline-none transition-all duration-200 hover:border-violet-300/80',
+            'focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 sm:w-[210px]',
+          )}
+        />
+        {postTime ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-lg"
+            onClick={() => setPostTime('')}
+            aria-label="Clear schedule (publish now)"
+            title="Clear schedule (publish now)"
+            className="shrink-0"
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 
   return (
@@ -167,7 +339,7 @@ export function EditorScreen() {
         )}
       </div>
 
-      <footer className="shrink-0 border-t border-violet-200/35 bg-canvas/95 px-4 py-3 backdrop-blur-sm">
+      <footer className="sticky bottom-0 z-10 shrink-0 border-t border-violet-200/35 bg-canvas/95 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md">
         {showScheduledBanner && pendingScheduledPublish ? (
           <div className="mb-3">
             <ScheduledPublishBanner
@@ -177,147 +349,119 @@ export function EditorScreen() {
             />
           </div>
         ) : null}
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <div className="flex flex-col gap-2 xl:flex-row xl:items-end xl:justify-between xl:gap-6">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5" aria-label="Publish readiness">
             {editorDirty ? (
               <Badge variant="warning" size="xs" className="normal-case font-bold shadow-sm">
-                Draft edited
+                Unsaved changes
               </Badge>
+            ) : lastSavedAt !== null ? (
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                <Check className="size-3.5" aria-hidden />
+                {formatRelativeSaved(lastSavedAt, now)}
+              </span>
             ) : null}
             {previewReadyCount > 0 ? (
               <Badge variant="neutral" size="xs" className="normal-case font-bold shadow-sm">
                 {previewReadyCount} AI preview{previewReadyCount === 1 ? '' : 's'}
               </Badge>
             ) : null}
+            {showPublishButton
+              ? blockers.map((item) => (
+                  <span
+                    key={item.id}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700"
+                    title={item.reason}
+                  >
+                    <X className="size-3.5" aria-hidden />
+                    {item.reason}
+                    {item.id === 'connected' ? (
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="inline"
+                        onClick={() => navigate('/connections')}
+                        className="ml-1 text-xs"
+                      >
+                        Go to Connections
+                      </Button>
+                    ) : null}
+                  </span>
+                ))
+              : null}
           </div>
-          <div
-            className={cn(
-              'flex shrink-0 flex-col gap-2 justify-stretch sm:flex-row sm:flex-wrap sm:items-end sm:justify-end sm:gap-3',
-              (!isPublished || (isPublished && hasSheetVariants)) && 'sm:items-center',
-            )}
-          >
-            <div className="flex w-full min-w-0 flex-col gap-1 sm:w-auto sm:max-w-[240px] sm:shrink-0">
-              <label
-                htmlFor="review-post-time-input"
-                className="text-[10px] font-bold uppercase tracking-wider text-ink/70"
-              >
-                Schedule
-              </label>
-              <Input
-                id="review-post-time-input"
-                type="datetime-local"
-                value={postTime}
-                onChange={(event) => setPostTime(event.target.value)}
-                aria-label="Schedule post time"
-                className={cn(
-                  'min-h-[44px] w-full min-w-0 rounded-xl border border-violet-200/70 bg-white px-3 py-2 text-xs font-semibold text-ink shadow-sm outline-none transition-all duration-200 hover:border-violet-300/80 hover:shadow-md',
-                  'focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-2 focus-visible:ring-offset-white/95 sm:w-[220px]',
-                )}
-              />
-            </div>
-            {showContentReview ? (
+          <div className="flex w-full shrink-0 flex-wrap items-end justify-end gap-2 sm:w-auto sm:gap-3">
+            {scheduleField}
+            {isDesktop ? (
+              secondaryActions.map((action) => (
+                <Button
+                  key={action.key}
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={action.onClick}
+                  disabled={footerBusy || action.disabled}
+                  title={action.title}
+                  className="min-h-[44px] min-w-[8rem] border-primary/25 shadow-sm"
+                >
+                  {action.icon ? <action.icon className="mr-1.5 h-4 w-4 shrink-0" aria-hidden /> : null}
+                  {action.label}
+                </Button>
+              ))
+            ) : secondaryActions.length > 0 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      aria-label="More actions"
+                      disabled={footerBusy}
+                      className="min-h-[44px] min-w-[44px] border-primary/25 shadow-sm"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-4" aria-hidden />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" side="top" sideOffset={6} className="min-w-[200px]">
+                  {secondaryActions.map((action) => (
+                    <DropdownMenuItem
+                      key={action.key}
+                      title={action.title}
+                      disabled={action.disabled}
+                      onClick={action.onClick}
+                    >
+                      {action.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            {showPublishButton ? (
               <Button
                 type="button"
                 size="sm"
-                variant="outline"
-                onClick={() => void runManualContentReview()}
-                disabled={footerBusy}
-                title="Run AI checks on the current editor text and selected image(s). You do not need to save first."
-                className="min-h-[44px] w-full border-violet-200/80 bg-white/90 shadow-sm sm:w-auto sm:min-w-[9rem]"
+                variant="primary"
+                onClick={() => void handlePublishNow()}
+                disabled={footerBusy || showScheduledBanner || publishBlocked}
+                title={publishTitle}
+                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
               >
-                {contentReviewBusy ? (
-                  'Checking…'
-                ) : (
-                  <>
-                    <ShieldCheck className="mr-1.5 h-4 w-4 shrink-0" aria-hidden />
-                    Check content
-                  </>
-                )}
+                {publishLabel}
               </Button>
-            ) : null}
-            {isPublished && !hasSheetVariants ? (
+            ) : (
               <Button
                 type="button"
                 size="sm"
                 variant="primary"
                 onClick={() => void handleApprove()}
                 disabled={footerBusy}
-                title="No generated variants on this row yet — save a draft copy first (e.g. after GitHub draft generation)."
-                className="min-h-[44px] w-full cursor-pointer shadow-[0_6px_20px_rgba(124,58,237,0.32)] transition-all duration-200 hover:shadow-[0_10px_28px_rgba(109,40,217,0.36)] active:shadow-[0_4px_12px_rgba(109,40,217,0.28)] disabled:opacity-75 focus:ring-2 focus:ring-primary/50 focus:outline-none lg:w-auto lg:min-w-[9rem]"
+                title="No generated variants on this row yet. Save a draft copy first."
+                className={cn(primaryButtonClass, 'min-w-0 flex-1 sm:flex-none sm:min-w-[9rem]')}
               >
                 {submitting ? 'Saving…' : 'Save as draft'}
               </Button>
-            ) : isPublished && hasSheetVariants ? (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleApprove()}
-                  disabled={footerBusy}
-                  title="Writes your edits to a new drafted row. The current published post stays until you publish that copy."
-                  className="min-h-[44px] w-full border-primary/25 shadow-sm sm:w-auto sm:min-w-[8.5rem]"
-                >
-                  {submitting ? 'Saving…' : 'Save edits'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  onClick={() => void handlePublishNow()}
-                  disabled={footerBusy || showScheduledBanner}
-                  title={
-                    showScheduledBanner
-                      ? 'Already scheduled for this time — cancel above or change the schedule.'
-                      : `Save a draft copy with your edits, approve it, and send to ${channelLabel} (same as queue Publish).`
-                  }
-                  className="min-h-[44px] w-full cursor-pointer shadow-[0_6px_20px_rgba(124,58,237,0.32)] transition-all duration-200 hover:shadow-[0_10px_28px_rgba(109,40,217,0.36)] active:shadow-[0_4px_12px_rgba(109,40,217,0.28)] disabled:opacity-75 focus:ring-2 focus:ring-primary/50 focus:outline-none sm:w-auto sm:min-w-[9rem]"
-                >
-                  {publishSubmitting
-                    ? 'Publishing…'
-                    : `Publish to ${channelLabel}`}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleSaveDraft()}
-                  disabled={footerBusy}
-                  title="Save your edits as a draft without approving."
-                  className="min-h-[44px] w-full border-primary/25 shadow-sm sm:w-auto sm:min-w-[8rem]"
-                >
-                  {savingDraft ? 'Saving…' : 'Save draft'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void handleApprove()}
-                  disabled={footerBusy}
-                  title="Mark as approved in the sheet only. Publish later from the queue."
-                  className="min-h-[44px] w-full border-primary/25 shadow-sm sm:w-auto sm:min-w-[8rem]"
-                >
-                  {submitting ? 'Saving…' : 'Approve'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  onClick={() => void handlePublishNow()}
-                  disabled={footerBusy || showScheduledBanner}
-                  title={
-                    showScheduledBanner
-                      ? 'Already scheduled for this time — cancel above or change the schedule.'
-                      : `Approve and send immediately to ${channelLabel} (same as queue Publish).`
-                  }
-                  className="min-h-[44px] w-full cursor-pointer shadow-[0_6px_20px_rgba(124,58,237,0.32)] transition-all duration-200 hover:shadow-[0_10px_28px_rgba(109,40,217,0.36)] active:shadow-[0_4px_12px_rgba(109,40,217,0.28)] disabled:opacity-75 focus:ring-2 focus:ring-primary/50 focus:outline-none sm:w-auto sm:min-w-[9rem]"
-                >
-                  {publishSubmitting ? 'Publishing…' : `Publish to ${channelLabel}`}
-                </Button>
-              </>
             )}
           </div>
         </div>
@@ -325,6 +469,12 @@ export function EditorScreen() {
       {contentReviewOpen && contentReviewResult ? (
         <ContentReviewReport
           report={contentReviewResult}
+          retryBusy={contentReviewBusy}
+          onRetry={() => {
+            setContentReviewOpen(false);
+            setContentReviewResult(null);
+            void runManualContentReview();
+          }}
           onClose={() => {
             setContentReviewOpen(false);
             setContentReviewResult(null);

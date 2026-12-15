@@ -1,6 +1,8 @@
 import type { LlmRef } from '../llmFromWorker';
 import { generateLlmParsedJson } from '../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport, TextVariant } from '../types';
+import { channelWriterGuidance } from '../modules/channel-adapter/guidance';
+import { getChannelTextLimit, resolveTargetChars, truncateAtBoundary } from '../modules/_shared/channelLimits';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
 
 interface LlmVariantsResponse {
@@ -10,15 +12,6 @@ interface LlmVariantsResponse {
   }>;
 }
 
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 100,
-  instagram: 100,
-  email: 100,
-  gmail: 100,
-  whatsapp: 150,
-  telegram: 100,
-};
-const DEFAULT_MAX_CHARS = 200;
 
 function buildResearchBlock(articles: ResearchArticleRef[]): string {
   if (articles.length === 0) return 'No research — write from general knowledge.';
@@ -46,8 +39,7 @@ export async function createVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<TextVariant[]> {
-  const channelMax = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? DEFAULT_MAX_CHARS;
-  const maxPostChars = pattern.maxPostChars ? Math.min(pattern.maxPostChars, channelMax) : channelMax;
+  const maxPostChars = resolveTargetChars(report.channel, pattern.maxPostChars);
 
   const prompt = `You are an expert content writer. Write 4 comparable post variants using the pattern below.
 
@@ -91,6 +83,9 @@ ${JSON.stringify(
 ${buildAssetsBlock(assets)}
 
 ---
+CHANNEL RULES (${report.channel}):
+${channelWriterGuidance(report.channel)}
+
 INSTRUCTIONS:
 Write exactly 4 variants. Each variant MUST:
 1. Follow the same pattern (${pattern.name}) — same structure, different hook/angle/emphasis
@@ -98,6 +93,7 @@ Write exactly 4 variants. Each variant MUST:
 3. Be complete and publication-ready
 4. Ground any factual claims in the research material if provided
 5. Stay under ${maxPostChars} characters (hard limit — cut content before exceeding this)
+6. Never invent statistics, quotes or names; open with a standalone hook line (no emoji/hashtag)
 
 Return JSON with this exact shape:
 {
@@ -115,13 +111,15 @@ Return JSON with this exact shape:
     maxOutputTokens: 8192,
   });
 
-  if (!Array.isArray(result.variants) || result.variants.length === 0) {
-    throw new Error('Creator: LLM returned no variants');
+  const raw = Array.isArray(result?.variants) ? result.variants : [];
+  const usable = raw.filter((v) => v && typeof v.text === 'string' && v.text.trim().length > 0);
+  if (usable.length === 0) {
+    throw new Error('Creator: LLM returned no usable variants');
   }
 
-  return result.variants.map((v, i) => ({
+  return usable.map((v, i) => ({
     index: i,
-    label: v.label ?? `Variant ${String.fromCharCode(65 + i)}`,
-    text: v.text ?? '',
+    label: typeof v.label === 'string' && v.label.trim() ? v.label : `Variant ${String.fromCharCode(65 + i)}`,
+    text: truncateAtBoundary(v.text.trim(), getChannelTextLimit(report.channel).hardMax),
   }));
 }

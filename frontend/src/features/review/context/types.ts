@@ -190,6 +190,15 @@ export interface ReviewFlowContextValue {
     deliveryChannel: ChannelId,
   ) => Promise<ContentReviewReport>;
   onAfterContentReview?: () => Promise<void>;
+  /** Optional: lets the workspace show a "channel connected" readiness item. */
+  isChannelConnected?: (channel: ChannelId) => boolean;
+  /** Optional: persist a new delivery channel for this topic (segmented control). */
+  onChangeDeliveryChannel?: (channel: ChannelId) => void | Promise<void>;
+  /** Channel shown in the live preview / counter (may differ from the delivery channel). */
+  previewChannel: ChannelId;
+  setPreviewChannel: (channel: ChannelId) => void;
+  /** Timestamp (ms) of the last successful draft save in this session. */
+  lastSavedAt: number | null;
 }
 
 export interface ReviewFlowProviderProps {
@@ -234,4 +243,6 @@ export interface ReviewFlowProviderProps {
     deliveryChannel: ChannelId,
   ) => Promise<ContentReviewReport>;
   onAfterContentReview?: () => Promise<void>;
+  isChannelConnected?: (channel: ChannelId) => boolean;
+  onChangeDeliveryChannel?: (channel: ChannelId) => void | Promise<void>;
 }

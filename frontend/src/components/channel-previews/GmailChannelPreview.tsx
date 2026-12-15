@@ -1,9 +1,12 @@
 import { ImageOff, Paperclip } from 'lucide-react';
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { normalizePreviewImageUrl } from '../../services/imageUrls';
 import { Button } from '@/components/ui/button';
 import { cn } from '../../lib/cn';
 import type { ChannelPreviewProps } from './types';
+import { PreviewNotice } from './PreviewParts';
+import { useIsClamped } from './previewHooks';
+
 import { GM } from './platformTokens';
 import { previewAuthorInitials, renderTaggedText, resolvePreviewImageUrls } from './shared';
 
@@ -33,6 +36,7 @@ export function GmailChannelPreview({
   onOpenMedia,
   gmailTo = '',
   gmailSubject = '',
+  topic = '',
 }: ChannelPreviewProps) {
   const isCarousel = mode === 'carousel';
   const isPickCarousel = pickMode && isCarousel;
@@ -40,24 +44,28 @@ export function GmailChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
+  const urlsKey = urls.join('|');
+  const bodyRef = useRef<HTMLDivElement>(null);
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
-  const shouldClamp =
-    !forceExpanded &&
-    (isPickCarousel || text.length > 360 || text.split('\n').length > 8);
   const bodyExpanded = forceExpanded || expanded || (isPickCarousel && pickBodyExpanded);
+  const collapsed = !forceExpanded && !bodyExpanded;
   const isSidebar = layout === 'sidebar';
   const showAsSelected = !isSidebar && selected;
   const lineClampLines = isSidebar ? 10 : isPickCarousel ? 6 : 8;
+  const isClamped = useIsClamped(bodyRef, collapsed, [text, lineClampLines]);
+  const shouldClamp = !forceExpanded && (isClamped || bodyExpanded);
 
   const fromLabel = previewAuthorName?.trim() || 'Your name';
   const fromInitials = previewAuthorInitials(fromLabel);
-  const toDisplay = gmailTo?.trim() ? truncateLine(gmailTo, isSidebar ? 42 : 56) : 'Recipients not set';
-  const subjectDisplay = gmailSubject?.trim() ? truncateLine(gmailSubject, isSidebar ? 48 : 72) : '(No subject)';
+  const toMissing = !gmailTo?.trim();
+  const toDisplay = toMissing ? 'No recipients yet' : truncateLine(gmailTo, isSidebar ? 42 : 56);
+  const subjectComputed = gmailSubject?.trim() || topic?.trim() || 'New Message';
+  const subjectDisplay = truncateLine(subjectComputed, isSidebar ? 48 : 72);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls.join('|')]);
+  }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -182,13 +190,13 @@ export function GmailChannelPreview({
               <span className="w-12 shrink-0 pt-0.5 text-[0.65rem] font-medium uppercase tracking-wide" style={{ color: GM.muted }}>
                 To
               </span>
-              <span className="min-w-0 flex-1 overflow-hidden font-normal leading-snug" style={{ color: GM.text, wordBreak: 'break-all' }}>
+              <span className="min-w-0 flex-1 overflow-hidden font-normal leading-snug" style={{ color: toMissing ? '#b3261e' : GM.text, wordBreak: 'break-all' }}>
                 {toDisplay}
               </span>
             </div>
             <div className="flex min-h-[2rem] items-center gap-2 border-b px-2.5 py-1.5 sm:px-3" style={{ borderColor: GM.border }}>
               <span className="w-12 shrink-0 text-[0.65rem] font-medium uppercase tracking-wide" style={{ color: GM.muted }}>
-                Subj
+                Subject
               </span>
               <span className="min-w-0 flex-1 truncate font-medium" style={{ color: GM.text }}>
                 {subjectDisplay}
@@ -282,14 +290,15 @@ export function GmailChannelPreview({
 
           <div className={cn('px-2.5 py-2 sm:px-3 sm:py-2.5', isSidebar ? 'min-h-[4.5rem]' : 'min-h-[5.5rem]')}>
             <div
+              ref={bodyRef}
               className={cn(
-                'whitespace-pre-wrap font-sans leading-relaxed',
-                !bodyExpanded && shouldClamp ? 'overflow-hidden' : undefined,
+                'whitespace-pre-wrap break-words font-sans leading-relaxed [overflow-wrap:anywhere]',
+                collapsed ? 'overflow-hidden' : undefined,
               )}
               style={{
                 color: GM.text,
                 fontSize: isSidebar ? '0.78rem' : undefined,
-                ...(!bodyExpanded && shouldClamp
+                ...(collapsed
                   ? {
                       display: '-webkit-box',
                       WebkitLineClamp: lineClampLines,
@@ -316,6 +325,11 @@ export function GmailChannelPreview({
             ) : null}
           </div>
         </div>
+        {toMissing ? (
+          <PreviewNotice tone="warn" className="mt-2">
+            Add a recipient in the To field before sending this email.
+          </PreviewNotice>
+        ) : null}
       </div>
     </div>
   );

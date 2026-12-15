@@ -1,6 +1,7 @@
 import type { RequirementReport, ReviewResult, TextVariant } from '../types';
 
-const MAX_LINKEDIN_CHARS = 3000;
+import { getChannelTextLimit } from '../modules/_shared/channelLimits';
+
 const MIN_HOOK_WORDS = 3;
 
 function hasHook(text: string): boolean {
@@ -8,19 +9,29 @@ function hasHook(text: string): boolean {
   return firstLine.split(/\s+/).length >= MIN_HOOK_WORDS;
 }
 
-function checkLength(text: string, channel: string): string | null {
-  if (channel === 'linkedin' && text.length > MAX_LINKEDIN_CHARS) {
-    return `Post exceeds LinkedIn limit (${text.length}/${MAX_LINKEDIN_CHARS} chars)`;
+function checkLength(text: string, channelRaw: string): string | null {
+  const channel = channelRaw.trim().toLowerCase();
+  const max = getChannelTextLimit(channel).hardMax;
+  if (text.length > max) {
+    return `Post exceeds ${channel} limit (${text.length}/${max} chars)`;
   }
   return null;
 }
 
-function checkMustInclude(text: string, mustInclude: string[]): string[] {
+function checkHashtags(text: string, channel: string): string | null {
+  const { maxHashtags } = getChannelTextLimit(channel);
+  const count = (text.match(/#[\p{L}_][\p{L}\p{N}_]*/gu) ?? []).length;
+  if (channel.toLowerCase() === 'instagram' && count > 30) return `Too many hashtags for Instagram (${count}/30)`;
+  if (maxHashtags === 0 && count > 0) return `Hashtags are not useful on ${channel} (${count} found)`;
+  return null;
+}
+
+function checkMustInclude(text: string, mustInclude: string[] = []): string[] {
   return mustInclude.filter((term) => !text.toLowerCase().includes(term.toLowerCase()))
     .map((term) => `Missing required term: "${term}"`);
 }
 
-function checkMustAvoid(text: string, mustAvoid: string[]): string[] {
+function checkMustAvoid(text: string, mustAvoid: string[] = []): string[] {
   return mustAvoid.filter((term) => text.toLowerCase().includes(term.toLowerCase()))
     .map((term) => `Banned term present: "${term}"`);
 }
@@ -35,6 +46,9 @@ export function reviewContent(
     const lengthIssue = checkLength(v.text, report.channel);
     if (lengthIssue) issues.push(`[${v.label}] ${lengthIssue}`);
 
+    const tagIssue = checkHashtags(v.text, report.channel);
+    if (tagIssue) issues.push(`[${v.label}] ${tagIssue}`);
+
     if (!hasHook(v.text)) issues.push(`[${v.label}] Hook is missing or too short`);
 
     issues.push(...checkMustInclude(v.text, report.mustInclude).map((s) => `[${v.label}] ${s}`));
@@ -43,7 +57,7 @@ export function reviewContent(
 
   // All 3 variants must fail the same check before we block
   const blockingIssues = issues.filter((i) =>
-    i.includes('Banned term'),
+    i.includes('Banned term') || i.includes('exceeds'),
   );
 
   const verdict: ReviewResult['verdict'] = blockingIssues.length > 0

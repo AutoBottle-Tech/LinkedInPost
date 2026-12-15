@@ -2,6 +2,8 @@ import type { LlmRef } from '../../llmFromWorker';
 import { generateLlmParsedJson } from '../../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport } from '../../types';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
+import { getChannelTextLimit, resolveTargetChars, truncateAtBoundary } from './channelLimits';
+import { channelWriterGuidance } from '../channel-adapter/guidance';
 import type { EnrichmentBundle, EnrichedTextVariant } from './types';
 
 interface LlmGroupResponse {
@@ -11,15 +13,6 @@ interface LlmGroupResponse {
     hookType: string;
   }>;
 }
-
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 800,
-  instagram: 150,
-  email: 1000,
-  gmail: 1000,
-  whatsapp: 160,
-  telegram: 300,
-};
 
 function buildResearchBlock(articles: ResearchArticleRef[]): string {
   if (articles.length === 0) return 'No research — write from general knowledge.';
@@ -151,15 +144,21 @@ ${report.mustInclude?.length ? `- Must include: ${report.mustInclude.join(', ')}
 ${report.mustAvoid?.length ? `- Must avoid: ${report.mustAvoid.join(', ')}` : ''}
 ${report.cta ? `- CTA: ${report.cta}` : ''}
 
+CHANNEL RULES (${report.channel}):
+${channelWriterGuidance(report.channel)}
+
 RESEARCH: ${buildResearchBlock(research)}
 
 ${buildAssetsBlock(assets)}
 
 Write exactly ${group.variantCount} variants. Each MUST:
-1. Stay under ${maxChars} characters
+1. Aim for roughly ${Math.round(maxChars * 0.7)}-${maxChars} characters and NEVER exceed ${maxChars} (count before answering; cut content, not the CTA)
 2. Follow the ${group.emphasis.split('.')[0].toLowerCase()} emphasis
 3. Be complete and publication-ready
 4. Use the designated hook type and emotional arc
+5. Open with a hook that is a complete, standalone first line (it is all readers see before "see more"); no emoji, hashtag or greeting in it
+6. Be genuinely different from the other variants in hook, angle and structure (no re-worded copies)
+7. Never invent statistics, quotes or customer names; use only research/brief facts, or clearly personal-experience framing
 
 Return JSON:
 {
@@ -178,7 +177,8 @@ export async function createEnrichedVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<EnrichedTextVariant[]> {
-  const maxChars = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? 3000;
+  const maxChars = resolveTargetChars(report.channel, pattern.maxPostChars);
+  const hardMax = getChannelTextLimit(report.channel).hardMax;
 
   // Run 4 groups in parallel
   const groupResults = await Promise.all(
@@ -190,18 +190,21 @@ export async function createEnrichedVariants(
           // 3 variants × up to 3000 chars each ≈ 6750 tokens of content + JSON overhead.
           maxOutputTokens: 16384,
         });
-        if (!Array.isArray(result.variants)) return [];
-        return result.variants.map((v, i) => ({
+        if (!Array.isArray(result?.variants)) return [];
+        return result.variants
+          .filter((v) => v && typeof v.text === 'string' && v.text.trim().length > 0)
+          .map((v, i) => ({
           index: groupIdx * 3 + i,
-          label: v.label ?? `${group.name} ${String.fromCharCode(65 + i)}`,
-          text: v.text ?? '',
+          label: typeof v.label === 'string' && v.label.trim() ? v.label : `${group.name} ${String.fromCharCode(65 + i)}`,
+          text: truncateAtBoundary(v.text.trim(), hardMax),
           emphasisGroup: group.name,
           signalWeights: group.signalWeights,
-          hookType: v.hookType ?? bundle.copy.hookType,
+          hookType: typeof v.hookType === 'string' ? v.hookType : bundle.copy.hookType,
           persuasionFramework: bundle.persuasion.framework,
           emotionalArc: bundle.emotion.arc,
         }));
-      } catch {
+      } catch (e) {
+        console.warn(`[creator] group ${group.name} failed: ${e instanceof Error ? e.message : String(e)}`);
         return [];
       }
     }),

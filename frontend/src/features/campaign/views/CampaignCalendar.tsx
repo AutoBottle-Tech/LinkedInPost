@@ -87,7 +87,7 @@ export function CampaignCalendar({ posts }: { posts: CampaignPostV1[] }) {
         </button>
       </div>
 
-      <div className="grid grid-cols-7 gap-0.5 text-[11px] font-semibold uppercase tracking-wider text-gray-600">
+      <div className="grid grid-cols-7 gap-0.5 text-xs font-semibold uppercase tracking-wider text-gray-600">
         {WEEK_LABELS.map((w) => (
           <div key={w} className="px-1 py-2 text-center">
             {w}
@@ -108,7 +108,7 @@ export function CampaignCalendar({ posts }: { posts: CampaignPostV1[] }) {
               className={clsx(
                 'group relative min-h-[3.25rem] rounded-lg border p-1.5 text-left transition-colors cursor-pointer',
                 dayPosts.length
-                  ? 'border-indigo-400 bg-indigo-50 hover:bg-indigo-100'
+                  ? 'border-indigo-400 bg-primary/10 hover:bg-primary/15'
                   : 'border-gray-200 bg-white hover:bg-gray-50',
               )}
               onMouseEnter={() => setHoverIso(iso)}
@@ -118,12 +118,12 @@ export function CampaignCalendar({ posts }: { posts: CampaignPostV1[] }) {
               {dayPosts.length ? (
                 <ul className="mt-1 list-none space-y-0.5 p-0">
                   {dayPosts.slice(0, 2).map((p, i) => (
-                    <li key={`${p.topic}-${i}`} className="truncate text-[10px] leading-snug text-gray-700 font-medium">
+                    <li key={`${p.topic}-${i}`} className="truncate text-xs leading-snug text-gray-700 font-medium">
                       {p.topic}
                     </li>
                   ))}
                   {dayPosts.length > 2 ? (
-                    <li className="text-[10px] font-semibold text-indigo-600">+{dayPosts.length - 2} more</li>
+                    <li className="text-xs font-semibold text-primary">+{dayPosts.length - 2} more</li>
                   ) : null}
                 </ul>
               ) : null}
@@ -142,9 +142,9 @@ export function CampaignCalendar({ posts }: { posts: CampaignPostV1[] }) {
                 <li key={`${p.topic}-${i}`} className="border-b border-gray-100 pb-2 last:border-0 last:pb-0">
                   <p className="font-semibold text-gray-900">{p.topic}</p>
                   {p.channels?.length ? (
-                    <p className="text-[10px] text-gray-600">{p.channels.join(', ')}</p>
+                    <p className="text-xs text-gray-600">{p.channels.join(', ')}</p>
                   ) : null}
-                  <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-gray-700 text-[10px]">{previewBody(p) || '—'}</p>
+                  <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-gray-700 text-xs">{previewBody(p) || '—'}</p>
                 </li>
               ))}
             </ul>

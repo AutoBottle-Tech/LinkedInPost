@@ -7,6 +7,8 @@ import { CHANNEL_OPTIONS, type ChannelId } from '@/integrations/channels';
 import { effectiveChannel } from '@/lib/topicEffectivePrefs';
 import type { SheetRow } from '@/services/sheets';
 import type { CalendarTopic, TopicEventModalActions } from './types';
+import { ChannelIcon } from './ChannelIcon';
+import { channelDisplayLabel } from './channelLabel';
 
 function formatCalendarDate(isoDate: string): string {
   const parts = isoDate.trim().split('-').map((p) => parseInt(p, 10));
@@ -32,7 +34,7 @@ function formatTimeHm(hhmm: string): string {
 }
 
 function channelLabel(id: string): string {
-  return CHANNEL_OPTIONS.find((c) => c.value === id)?.label ?? id;
+  return CHANNEL_OPTIONS.find((c) => c.value === id)?.label ?? channelDisplayLabel(id);
 }
 
 const STATUS_BADGE: Record<string, string> = {
@@ -93,7 +95,6 @@ export function EventDetailAndEdit({
   };
   const [channelChoice, setChannelChoice] = useState<ChannelId>(initialChannel);
   const [scheduleBusy, setScheduleBusy] = useState(false);
-  const [channelBusy, setChannelBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
 
   const effectiveTime = topic.startTime ?? defaultSlotTime;
@@ -123,29 +124,28 @@ export function EventDetailAndEdit({
     onSave(patch);
   }
 
-  async function handleQueueSaveSchedule() {
+  /** One Save for date, time and channel. */
+  async function handleQueueSave() {
+    if (!topicQueueModal) return;
     if (minSelectableDateIso?.trim() && date.trim() && date < minSelectableDateIso.trim()) {
       return;
     }
     const patch: Partial<CalendarTopic> = {};
     if (date !== topic.date) patch.date = date;
     if (startTime !== (topic.startTime ?? '')) patch.startTime = startTime || undefined;
-    if (Object.keys(patch).length === 0) return;
+    const rowPayload = topic.payload as SheetRow | undefined;
+    const currentChannel = rowPayload
+      ? effectiveChannel(rowPayload, topicQueueModal.workspaceChannel)
+      : topicQueueModal.workspaceChannel;
+    const channelChanged = channelChoice !== currentChannel;
+    if (Object.keys(patch).length === 0 && !channelChanged) return;
     setScheduleBusy(true);
     try {
-      onSave(patch);
+      if (channelChanged) await topicQueueModal.onSetChannel(topic, channelChoice);
+      if (Object.keys(patch).length > 0) onSave(patch);
+      else onClose();
     } finally {
       setScheduleBusy(false);
-    }
-  }
-
-  async function handleQueueSaveChannel() {
-    if (!topicQueueModal) return;
-    setChannelBusy(true);
-    try {
-      await topicQueueModal.onSetChannel(topic, channelChoice);
-    } finally {
-      setChannelBusy(false);
     }
   }
 
@@ -168,6 +168,7 @@ export function EventDetailAndEdit({
       ? effectiveChannel(rowPayload, topicQueueModal.workspaceChannel)
       : topicQueueModal.workspaceChannel;
     const channelDirty = channelChoice !== effectiveChannelNow;
+    const anyDirty = scheduleDirty || channelDirty;
 
     return (
       <div
@@ -175,7 +176,7 @@ export function EventDetailAndEdit({
         onClick={onClose}
       >
         <div
-          className="relative flex max-h-[min(90vh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-2xl"
+          className="relative flex max-h-[min(90dvh,640px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="shrink-0 border-b border-slate-100 px-5 py-4">
@@ -186,7 +187,13 @@ export function EventDetailAndEdit({
                 >
                   {topic.status ?? 'pending'}
                 </span>
-                <h3 className="mt-2 text-base font-semibold leading-snug text-slate-900">{topic.title}</h3>
+                <h3 className="mt-2 line-clamp-3 break-words text-base font-semibold leading-snug text-slate-900" title={topic.title}>
+                  {topic.title}
+                </h3>
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+                  <ChannelIcon channel={channelChoice} />
+                  {channelLabel(channelChoice)}
+                </p>
               </div>
               <button
                 type="button"
@@ -202,7 +209,7 @@ export function EventDetailAndEdit({
           <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <div className="flex flex-col gap-5">
               <section className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Schedule</h4>
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Schedule &amp; channel</h4>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <label htmlFor="eqm-date" className="mb-1.5 block text-xs font-medium text-slate-600">
@@ -234,49 +241,32 @@ export function EventDetailAndEdit({
                 </div>
                 {!topic.startTime?.trim() && (
                   <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                    No time set — calendar uses {formatTimeHm(defaultSlotTime)} until you save a time here or drag the
-                    event in Week/Day view.
+                    No time set. The calendar shows {formatTimeHm(defaultSlotTime)} until you save a time here.
                   </p>
                 )}
-                <Button
-                  type="button"
-                  size="sm"
-                  className="mt-3 w-full cursor-pointer sm:w-auto"
-                  disabled={scheduleBusy || !scheduleDirty}
-                  onClick={() => void handleQueueSaveSchedule()}
-                >
-                  {scheduleBusy ? 'Saving…' : 'Update schedule'}
-                </Button>
-              </section>
-
-              <section className="rounded-xl border border-slate-100 bg-slate-50/50 p-4">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Channel</h4>
-                <Select
-                  value={channelChoice}
-                  onValueChange={(v) => setChannelChoice(v as ChannelId)}
-                  disabled={channelBusy}
-                >
-                  <SelectTrigger className="h-9 w-full text-sm">
-                    <SelectValue placeholder="Channel" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {CHANNEL_OPTIONS.map((c) => (
-                      <SelectItem key={c.value} value={c.value}>
-                        {c.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  className="mt-3 w-full cursor-pointer sm:w-auto"
-                  disabled={channelBusy || !channelDirty}
-                  onClick={() => void handleQueueSaveChannel()}
-                >
-                  {channelBusy ? 'Saving…' : 'Update channel'}
-                </Button>
+                <div className="mt-3">
+                  <span className="mb-1.5 block text-xs font-medium text-slate-600">Channel</span>
+                  <Select
+                    value={channelChoice}
+                    onValueChange={(v) => setChannelChoice(v as ChannelId)}
+                    disabled={scheduleBusy}
+                    itemToStringLabel={(v) => channelLabel(String(v))}
+                  >
+                    <SelectTrigger className="h-9 w-full text-sm" aria-label="Channel">
+                      <SelectValue placeholder="Channel" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CHANNEL_OPTIONS.map((c) => (
+                        <SelectItem key={c.value} value={c.value}>
+                          <span className="flex items-center gap-2">
+                            <ChannelIcon channel={c.value} />
+                            {c.label}
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               </section>
             </div>
           </div>
@@ -306,6 +296,15 @@ export function EventDetailAndEdit({
                   className="cursor-pointer"
                 >
                   Close
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="cursor-pointer"
+                  disabled={scheduleBusy || !anyDirty}
+                  onClick={() => void handleQueueSave()}
+                >
+                  {scheduleBusy ? 'Saving…' : 'Save'}
                 </Button>
                 {topicQueueModal.onDraft && (topic.status ?? '').toLowerCase() === 'pending' ? (
                   <Button

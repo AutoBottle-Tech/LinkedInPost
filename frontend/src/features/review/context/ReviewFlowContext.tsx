@@ -1,14 +1,14 @@
-import { createContext } from 'react';
 import { DEFAULT_NEWS_RESEARCH_CONFIG } from '../../../services/configService';
 import { type ReviewFlowContextValue, type ReviewFlowEditorContextValue, type ReviewFlowProviderProps } from './types';
+import { ReviewFlowContext } from './reviewFlowContextObject';
+import { usePreviewChannel } from './usePreviewChannel';
 import { useReviewFlowState } from './useReviewFlowState';
 import { useReviewFlowActions } from './useReviewFlowActions';
 import { ReviewFlowEditorContext } from './ReviewFlowEditorContext';
 
-export const ReviewFlowContext = createContext<ReviewFlowContextValue | null>(null);
-
 export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
   const state = useReviewFlowState(props);
+  const { previewChannel, setPreviewChannel } = usePreviewChannel(props.row.topicId, props.deliveryChannel);
   const actions = useReviewFlowActions(props, state);
 
   // Internal-only fields stripped from context (prefixed _ to satisfy noUnusedLocals)
@@ -92,6 +92,11 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     onGetNewsResearchSnapshot: props.onGetNewsResearchSnapshot,
     onRunContentReview: props.onRunContentReview,
     onAfterContentReview: props.onAfterContentReview,
+    isChannelConnected: props.isChannelConnected,
+    onChangeDeliveryChannel: props.onChangeDeliveryChannel,
+    previewChannel,
+    setPreviewChannel,
+    lastSavedAt: actions.lastSavedAt,
     // State
     sheetRow: restState.sheetRow,
     setSheetRow: restState.setSheetRow,

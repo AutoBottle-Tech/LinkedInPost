@@ -1,7 +1,22 @@
 import type { SheetRow } from './sheets';
+import { getChannelLimit } from './channelLimits';
 
 /** Max images per post across channels (LinkedIn 20, Telegram album 10, Instagram carousel 10). */
 export const MAX_IMAGES_PER_POST = 20;
+
+/** Channel-aware image cap (Instagram carousel 10, LinkedIn 20, ...). */
+export function getMaxImagesForChannel(channel?: string | null): number {
+  return getChannelLimit(channel).maxImages;
+}
+
+/** Returns a new array with the item at `from` moved to `to` (no-op for out-of-range indexes). */
+export function moveSelectedUrl(urls: string[], from: number, to: number): string[] {
+  if (from === to || from < 0 || to < 0 || from >= urls.length || to >= urls.length) return urls.slice();
+  const next = urls.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
 
 /** Image search / topic-based candidates shown in the media picker (worker caps requests to this). */
 export const DRAFT_IMAGE_SEARCH_CHOICE_COUNT = 8;

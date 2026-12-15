@@ -65,9 +65,9 @@ export function CampaignCarousel({
                   className={clsx(
                     'flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold transition-colors duration-200',
                     isActive
-                      ? 'bg-indigo-600 text-white shadow-sm'
+                      ? 'bg-primary text-white shadow-sm'
                       : isCompleted
-                        ? 'bg-indigo-200 text-indigo-700'
+                        ? 'bg-primary/25 text-primary-hover'
                         : 'bg-gray-200 text-gray-500',
                   )}
                 >
@@ -82,7 +82,7 @@ export function CampaignCarousel({
                 <span
                   className={clsx(
                     'hidden text-xs font-medium sm:block',
-                    isActive ? 'text-indigo-600' : 'text-gray-400',
+                    isActive ? 'text-primary' : 'text-gray-400',
                   )}
                 >
                   {step.label}
@@ -135,8 +135,8 @@ export function CampaignCarousel({
           onClick={onPrev}
           disabled={isFirst}
           className={clsx(
-            'rounded-xl border border-indigo-200 px-5 py-2.5 text-sm font-semibold text-indigo-600 transition-colors duration-200',
-            'hover:bg-indigo-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+            'rounded-xl border border-primary/25 px-5 py-2.5 text-sm font-semibold text-primary transition-colors duration-200',
+            'hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
             'disabled:pointer-events-none disabled:opacity-0',
           )}
           aria-label="Go to previous step"
@@ -153,7 +153,7 @@ export function CampaignCarousel({
             'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2',
             isLast
               ? 'bg-emerald-500 hover:bg-emerald-600 focus-visible:outline-emerald-500 disabled:bg-emerald-300'
-              : 'bg-indigo-600 hover:bg-indigo-700 focus-visible:outline-indigo-600 disabled:bg-indigo-300',
+              : 'bg-primary hover:bg-primary-hover focus-visible:outline-primary disabled:bg-primary/40',
             'disabled:cursor-not-allowed',
           )}
           aria-label={nextLabel}

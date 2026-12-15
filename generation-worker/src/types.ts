@@ -6,6 +6,8 @@ export interface Env {
   GEMINI_API_KEY?: string;
   XAI_API_KEY?: string;
   WORKER_SHARED_SECRET?: string;
+  /** 'true' allows unauthenticated calls when no WORKER_SHARED_SECRET is set (local dev only). */
+  ALLOW_INSECURE_DEV?: string;
   NEWSAPI_KEY?: string;
   GNEWS_API_KEY?: string;
   NEWSDATA_API_KEY?: string;
@@ -107,6 +109,8 @@ export const GenerateRequestSchema = z.object({
     })
     .optional(),
   skipImages: z.boolean().optional(),
+  /** 'carousel' additionally plans slide structure (Instagram carousel / LinkedIn document). */
+  format: z.enum(['single', 'carousel']).default('single'),
   personaId: z.string().optional(),
   imageGen: z.object({
     provider: z.enum(['pixazo', 'gemini', 'seedance']).default('pixazo'),
@@ -156,6 +160,10 @@ export interface GenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: ReviewResult;
+  /** Present only when request.format === 'carousel' and the channel supports it. */
+  carouselPlans?: Array<{ variantIndex: number; plan: import('./players/carousel').CarouselPlan }>;
+  /** Non-fatal issues (e.g. research returned nothing). Additive; absent when empty. */
+  warnings?: string[];
   trace: Record<string, unknown>;
 }
 

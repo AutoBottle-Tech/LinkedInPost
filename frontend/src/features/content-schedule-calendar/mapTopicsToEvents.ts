@@ -57,8 +57,12 @@ export function mapTopicsToEvents(
       const selected = selectedTopicIds?.has(idStr);
       const blocked = (topic.status ?? '').toLowerCase() === 'blocked';
       const eventOptions: { disableDND?: boolean; additionalClasses?: string[] } = {};
+      const hasTime = normalizeTime(topic.startTime) !== null;
+      const classes: string[] = [];
       if (blocked) eventOptions.disableDND = true;
-      if (selected) eventOptions.additionalClasses = ['csc-event--selected'];
+      if (selected) classes.push('csc-event--selected');
+      if (!hasTime) classes.push('csc-event--unscheduled');
+      if (classes.length) eventOptions.additionalClasses = classes;
       events.push({
         id: topic.id,
         title: topic.title || '(no title)',
@@ -66,6 +70,8 @@ export function mapTopicsToEvents(
         end,
         calendarId: statusToCalendarId(topic.status),
         description: topic.channels?.join(', '),
+        channel: topic.channels?.[0] ?? '',
+        noTime: !hasTime,
         ...(Object.keys(eventOptions).length ? { _options: eventOptions } : {}),
       });
     } catch {

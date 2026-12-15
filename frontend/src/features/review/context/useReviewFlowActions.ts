@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { type ReviewFlowProviderProps } from './types';
 import type { LlmRef } from '../../../services/configService';
 import { type GenerationRequest, isAuthErrorMessage } from '../../../services/backendApi';
@@ -14,6 +15,8 @@ import {
   serializeRowImageUrls,
 } from '../../../services/selectedImageUrls';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../../lib/topicDisplay';
+import { getChannelLabel } from '../../../integrations/channels';
+import { friendlyError } from './friendlyError';
 import { FEATURE_MULTI_PROVIDER_LLM } from '../../../generated/features';
 
 export function useReviewFlowActions(
@@ -88,7 +91,9 @@ export function useReviewFlowActions(
     researchContextArticles,
   } = state;
 
-  const { showAlert } = useAlert();
+  const { showAlert, showConfirm, showError, showToast } = useAlert();
+  const navigate = useNavigate();
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [publishSubmitting, setPublishSubmitting] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
 
@@ -118,7 +123,19 @@ export function useReviewFlowActions(
 
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return;
+      }
+      // Escape inside any open dialog / popup only closes that dialog (checked in the capture
+      // phase, before the dialog itself unmounts).
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [role="menu"]')) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      ) {
         return;
       }
       if (
@@ -134,8 +151,8 @@ export function useReviewFlowActions(
       event.preventDefault();
       leaveToTopics();
     };
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
   }, [
     compareState,
     pendingClose,
@@ -145,6 +162,19 @@ export function useReviewFlowActions(
     publishSubmitting,
     leaveToTopics,
   ]);
+
+  // Warn before closing / reloading the tab while there are unsaved edits.
+  useEffect(() => {
+    if (!hasUnsavedReviewState) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedReviewState]);
 
   const buildGenerationRequest = (): GenerationRequest => {
     const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(selectedImageUrls);
@@ -202,6 +232,22 @@ export function useReviewFlowActions(
     setReviewPhase
   ]);
 
+  const reportGenerationFailure = (error: unknown, title: string, retry: () => void) => {
+    console.error(error);
+    const f = friendlyError(error, title);
+    void showError({
+      title,
+      description: f.description,
+      details: f.details,
+      actions: [
+        { label: 'Retry', primary: true, onClick: retry },
+        ...(f.needsConnections
+          ? [{ label: 'Go to Connections', onClick: () => navigate('/connections') }]
+          : []),
+      ],
+    });
+  };
+
   const handleGenerateQuickChange = async () => {
     if (aiRefineBlocked) {
       void showAlert({ title: 'Notice', description: aiRefineBlockedReason });
@@ -214,7 +260,7 @@ export function useReviewFlowActions(
     }
 
     if (!(instruction || '').trim()) {
-      void showAlert({ title: 'Notice', description: 'Add a per-run instruction before using Quick Change.' });
+      void showAlert({ title: 'Notice', description: 'Describe the change you want before using Quick Change.' });
       return;
     }
 
@@ -222,6 +268,8 @@ export function useReviewFlowActions(
     try {
       const preview = await onGenerateQuickChange(buildGenerationRequest());
       setQuickChangePreview(preview);
+    } catch (error) {
+      reportGenerationFailure(error, "Couldn't generate a quick change", () => void handleGenerateQuickChange());
     } finally {
       setGenerationLoading(null);
     }
@@ -244,6 +292,8 @@ export function useReviewFlowActions(
       setVariantsPreview(preview);
       setPreviewVariantSaveByIndex({});
       setPreviewVariantSaveErrors({});
+    } catch (error) {
+      reportGenerationFailure(error, "Couldn't generate variants", () => void handleGenerateVariants());
     } finally {
       setGenerationLoading(null);
     }
@@ -355,13 +405,20 @@ export function useReviewFlowActions(
     });
   };
 
-  const ensureSelectedImagesStored = async (): Promise<string[]> => {
-    const urls = [...selectedImageUrls];
+  /**
+   * Copies remote images into workspace storage. Never throws and never opens a dialog:
+   * callers decide how to surface `error`. With `skipFailed`, images that cannot be stored are
+   * dropped so text can still be saved / published.
+   */
+  const storeSelectedImages = async (
+    skipFailed = false,
+  ): Promise<{ urls: string[]; error: unknown | null }> => {
     const promotedBySource = new Map<string, string>();
     const next: string[] = [];
     const sourceToGcs = new Map<string, string>();
+    let firstError: unknown | null = null;
 
-    for (const url of urls) {
+    for (const url of selectedImageUrls) {
       const trimmed = url.trim();
       if (!trimmed) {
         continue;
@@ -386,14 +443,10 @@ export function useReviewFlowActions(
         next.push(gcsUrl);
       } catch (error) {
         console.error(error);
-        const message =
-          error instanceof Error ? error.message : 'Failed to copy the image to workspace storage.';
-        void showAlert({
-          title: 'Could not prepare image',
-          description:
-            'This image must be copied to workspace storage before approve or publish. ' + message,
-        });
-        throw error;
+        firstError = firstError ?? error;
+        if (!skipFailed) {
+          return { urls: next, error };
+        }
       }
     }
 
@@ -413,7 +466,7 @@ export function useReviewFlowActions(
     }
 
     setSelectedImageUrls(next);
-    return next;
+    return { urls: next, error: skipFailed ? null : firstError };
   };
 
   const handleUploadImageOption = async (file: File) => {
@@ -434,7 +487,37 @@ export function useReviewFlowActions(
     );
   };
 
-  const handleApprove = async () => {
+  const formatPostTimeForSheet = () => {
+    if (!postTime) {
+      return '';
+    }
+    const date = new Date(postTime);
+    const yyyy = date.getUTCFullYear();
+    const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(date.getUTCDate()).padStart(2, '0');
+    const hh = String(date.getUTCHours()).padStart(2, '0');
+    const min = String(date.getUTCMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+  };
+
+  const imageFailureDialog = (
+    title: string,
+    error: unknown,
+    actions: { label: string; primary?: boolean; onClick: () => void }[],
+  ) => {
+    const f = friendlyError(error);
+    void showError({
+      title,
+      description:
+        f.kind === 'generic' || f.kind === 'image-fetch'
+          ? 'The selected image could not be copied to storage. Your text is safe.'
+          : f.description,
+      details: f.details,
+      actions,
+    });
+  };
+
+  const handleApprove = async (textOnly = false) => {
     if (!(editorText || '').trim()) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
@@ -442,19 +525,16 @@ export function useReviewFlowActions(
 
     setSubmitting(true);
     try {
-      let formattedTime = '';
-      if (postTime) {
-        const date = new Date(postTime);
-        const yyyy = date.getUTCFullYear();
-        const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-        const dd = String(date.getUTCDate()).padStart(2, '0');
-        const hh = String(date.getUTCHours()).padStart(2, '0');
-        const min = String(date.getUTCMinutes()).padStart(2, '0');
-        formattedTime = `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+      const formattedTime = formatPostTimeForSheet();
+      const stored = await storeSelectedImages(textOnly);
+      if (stored.error) {
+        imageFailureDialog("Couldn't prepare the image", stored.error, [
+          { label: 'Retry', onClick: () => void handleApprove(false) },
+          { label: 'Approve text without image', primary: true, onClick: () => void handleApprove(true) },
+        ]);
+        return;
       }
-
-      const urlsForSheet = await ensureSelectedImagesStored();
-      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForSheet);
+      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(stored.urls);
       await onApprove(
         editorText.trim(),
         selectedImageId,
@@ -467,16 +547,25 @@ export function useReviewFlowActions(
       );
     } catch (error) {
       console.error('Approval failed:', error);
-      void showAlert({
-        title: 'Approval Failed',
-        description: error instanceof Error ? error.message : 'An error occurred while approving the draft. Please try again.',
+      const f = friendlyError(error, 'An error occurred while approving the draft.');
+      void showError({
+        title: "Couldn't approve",
+        description: f.description,
+        details: f.details,
+        actions: [
+          { label: 'Retry', primary: true, onClick: () => void handleApprove(false) },
+          ...(f.needsConnections
+            ? [{ label: 'Go to Connections', onClick: () => navigate('/connections') }]
+            : []),
+        ],
       });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handlePublishNow = async () => {
+  const handlePublishNow = async (options?: { textOnly?: boolean; skipConfirm?: boolean }) => {
+    const textOnly = options?.textOnly ?? false;
     if (!(editorText || '').trim()) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
@@ -497,21 +586,34 @@ export function useReviewFlowActions(
       return;
     }
 
+    const channelLabel = getChannelLabel(deliveryChannel);
+    const scheduledForFuture = postTime !== '' && new Date(postTime).getTime() > Date.now();
+    if (!scheduledForFuture && !options?.skipConfirm) {
+      const confirmed = await showConfirm({
+        title: `Publish to ${channelLabel} now?`,
+        description: `This posts to ${channelLabel} immediately. To post later, set a schedule time first.`,
+        confirmLabel: 'Publish now',
+        cancelLabel: 'Cancel',
+      });
+      if (!confirmed) {
+        return;
+      }
+    }
+
     setPublishSubmitting(true);
     try {
-      let formattedTime = '';
-      if (postTime) {
-        const date = new Date(postTime);
-        const yyyy = date.getUTCFullYear();
-        const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-        const dd = String(date.getUTCDate()).padStart(2, '0');
-        const hh = String(date.getUTCHours()).padStart(2, '0');
-        const min = String(date.getUTCMinutes()).padStart(2, '0');
-        formattedTime = `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+      const formattedTime = formatPostTimeForSheet();
+      const stored = await storeSelectedImages(textOnly);
+      if (stored.error) {
+        imageFailureDialog("Couldn't publish", stored.error, [
+          { label: 'Retry', onClick: () => void handlePublishNow({ skipConfirm: true }) },
+          ...(deliveryChannel !== 'instagram'
+            ? [{ label: 'Publish text only', primary: true, onClick: () => void handlePublishNow({ textOnly: true, skipConfirm: true }) }]
+            : []),
+        ]);
+        return;
       }
-
-      const urlsForPublish = await ensureSelectedImagesStored();
-      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForPublish);
+      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(stored.urls);
       await onPublishNow(
         editorText.trim(),
         selectedImageId,
@@ -524,24 +626,43 @@ export function useReviewFlowActions(
       );
     } catch (error) {
       console.error('Publish failed:', error);
-      void showAlert({
-        title: 'Publish Failed',
-        description: error instanceof Error ? error.message : 'An error occurred while publishing. Please try again.',
+      const f = friendlyError(error, 'An error occurred while publishing.');
+      const hasImages = selectedImageUrls.length > 0;
+      void showError({
+        title: "Couldn't publish",
+        description: f.description,
+        details: f.details,
+        actions: [
+          { label: 'Retry', primary: !f.needsConnections, onClick: () => void handlePublishNow({ skipConfirm: true }) },
+          ...(hasImages && deliveryChannel !== 'instagram' && f.kind === 'image-fetch'
+            ? [{ label: 'Publish text only', onClick: () => void handlePublishNow({ textOnly: true, skipConfirm: true }) }]
+            : []),
+          ...(f.needsConnections
+            ? [{ label: 'Go to Connections', primary: true, onClick: () => navigate('/connections') }]
+            : []),
+        ],
       });
     } finally {
       setPublishSubmitting(false);
     }
   };
 
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = async (textOnly = false) => {
     if (!(editorText || '').trim()) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
     setSavingDraft(true);
     try {
-      const urlsForSheet = await ensureSelectedImagesStored();
-      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(urlsForSheet);
+      const stored = await storeSelectedImages(textOnly);
+      if (stored.error) {
+        imageFailureDialog("Couldn't save the image", stored.error, [
+          { label: 'Retry', onClick: () => void handleSaveDraft(false) },
+          { label: 'Save text without image', primary: true, onClick: () => void handleSaveDraft(true) },
+        ]);
+        return;
+      }
+      const { selectedImageId, selectedImageUrlsJson } = serializeRowImageUrls(stored.urls);
       const slot = editorVariantIndex ?? 0;
       const merged = [
         slot === 0 ? editorText.trim() : (sheetRow.variant1 ?? ''),
@@ -556,11 +677,16 @@ export function useReviewFlowActions(
       });
       setSheetRow(updatedRow);
       setEditorBaselineText(editorText.trim());
-      void showAlert({ title: 'Saved', description: 'Draft saved.' });
+      setLastSavedAt(Date.now());
+      showToast({ message: textOnly ? 'Draft saved without image' : 'Draft saved', tone: 'success' });
     } catch (error) {
-      void showAlert({
-        title: 'Save failed',
-        description: error instanceof Error ? error.message : 'Could not save the draft.',
+      console.error('Save draft failed:', error);
+      const f = friendlyError(error, 'Could not save the draft.');
+      void showError({
+        title: "Couldn't save draft",
+        description: f.description,
+        details: f.details,
+        actions: [{ label: 'Retry', primary: true, onClick: () => void handleSaveDraft(false) }],
       });
     } finally {
       setSavingDraft(false);
@@ -816,11 +942,12 @@ export function useReviewFlowActions(
     handleSelectImageOption,
     handleClearSelectedImage,
     handleUploadImageOption,
-    handleSaveDraft,
+    handleSaveDraft: () => handleSaveDraft(),
     savingDraft,
-    handleApprove,
-    handlePublishNow,
+    handleApprove: () => handleApprove(),
+    handlePublishNow: () => handlePublishNow(),
     publishSubmitting,
+    lastSavedAt,
     handleLoadSheetVariant,
     handleOpenMediaFromPickTile,
     changePickCarouselBy,

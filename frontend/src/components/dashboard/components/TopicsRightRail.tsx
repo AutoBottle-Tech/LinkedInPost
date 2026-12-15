@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, Info } from 'lucide-react';
+import { Bot, Eye, Info, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
 import { CHANNEL_OPTIONS, type ChannelId, getChannelLabel } from '@/integrations/channels';
@@ -11,9 +11,10 @@ import { TopicPostPreviewCard } from './TopicPostPreviewCard';
 import { effectiveChannel, parseTopicDeliveryChannel } from '@/lib/topicEffectivePrefs';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useAlert } from '@/components/useAlert';
-import { queueStatusToBadgeVariant, shouldShowDraftedQueueActions } from '@/components/dashboard/utils';
+import { getNormalizedRowStatus, queueStatusToBadgeVariant, shouldShowDraftedQueueActions } from '@/components/dashboard/utils';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '@/lib/topicDisplay';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { LlmModelCombobox } from '@/components/llm';
 
 const WORKSPACE_DEFAULT_MODEL = '__workspace_default__';
@@ -70,6 +71,9 @@ export function TopicsRightRail({
   previewAuthorName,
   onSaveTopicDeliveryPreferences,
   onOpenEditor,
+  onGenerateDraft,
+  generateDraftBusy = false,
+  channelReadiness,
 }: {
   workspaceChannel: ChannelId;
   workspaceLlm: LlmRef;
@@ -84,6 +88,11 @@ export function TopicsRightRail({
     prefs: { topicDeliveryChannel?: string; topicGenerationModel?: string },
   ) => Promise<SheetRow>;
   onOpenEditor: (row: SheetRow) => void;
+  /** Primary one-click draft action for pending topics. */
+  onGenerateDraft?: (row: SheetRow) => void | Promise<void>;
+  generateDraftBusy?: boolean;
+  /** Connected state per channel; drives the ready/not-ready dot in the channel dropdown. */
+  channelReadiness?: Partial<Record<ChannelId, boolean>>;
 }) {
   const { showAlert } = useAlert();
   const isDesktop = useMediaQuery('(min-width: 1024px)');
@@ -136,15 +145,15 @@ export function TopicsRightRail({
   );
 
   const aiModelInfoTooltip = useMemo(() => {
-    let t = 'Override the workspace model for Quick Change and variants on this topic only.';
+    let t = 'Use a different AI model for this topic only.';
     if (FEATURE_MULTI_PROVIDER_LLM && providerLabel) {
-      t += ` Workspace provider: ${providerLabel}.`;
+      t += ` Default provider: ${providerLabel}.`;
     }
     return t;
   }, [providerLabel]);
 
   const deliveryInfoTooltip =
-    'Override the workspace channel for this topic. Recipients for Telegram and WhatsApp remain workspace-wide.';
+    'Where this topic gets published. Telegram and WhatsApp recipients are set in Connections.';
 
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saving, setSaving] = useState(false);
@@ -215,6 +224,27 @@ export function TopicsRightRail({
             </div>
           )}
 
+          {selectedRow && onGenerateDraft && getNormalizedRowStatus(selectedRow.status) === 'pending' && !shouldShowDraftedQueueActions(selectedRow) ? (
+            <div className="mb-4 rounded-xl border border-primary/25 bg-primary/[0.05] p-3">
+              <p className="text-xs text-ink/80">Next step: let AI write a first draft you can edit.</p>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => void onGenerateDraft(selectedRow)}
+                disabled={generateDraftBusy}
+                aria-busy={generateDraftBusy}
+                className="mt-2 h-10 w-full gap-2 rounded-lg text-sm font-semibold"
+              >
+                {generateDraftBusy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />
+                ) : (
+                  <Bot className="h-4 w-4" aria-hidden />
+                )}
+                {generateDraftBusy ? 'Generating…' : 'Generate draft'}
+              </Button>
+            </div>
+          ) : null}
+
           {/* Preview — always visible */}
           <RailSection title="Preview" className="mb-5">
             {selectedRow ? (
@@ -236,7 +266,7 @@ export function TopicsRightRail({
           {selectedRow ? (
             <div className="border-t border-violet-200/40 pt-4">
               <p className="mb-3 text-[10px] font-semibold uppercase tracking-wider text-muted/70">Settings</p>
-              <div className={cn('grid gap-3', modelPickerLocked ? 'grid-cols-1' : 'grid-cols-2')}>
+              <div className={cn('grid gap-3', modelPickerLocked ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2')}>
                 {/* AI model */}
                 {!modelPickerLocked ? (
                   <div className="flex flex-col gap-1.5">
@@ -274,12 +304,7 @@ export function TopicsRightRail({
                       }}
                     />
                   </div>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-[10px] text-muted">AI model</span>
-                    <p className="text-[11px] text-muted">One model workspace.</p>
-                  </div>
-                )}
+                ) : null}
 
                 {/* Delivery channel */}
                 <div className="flex flex-col gap-1.5">
@@ -314,7 +339,18 @@ export function TopicsRightRail({
                       <SelectItem value={WORKSPACE_DEFAULT_CHANNEL}>{workspaceDefaultChannelCaption}</SelectItem>
                       {CHANNEL_OPTIONS.map((c) => (
                         <SelectItem key={c.value} value={c.value}>
-                          {c.label}
+                          <span className="flex items-center gap-2">
+                            {channelReadiness ? (
+                              <span
+                                className={cn('size-2 shrink-0 rounded-full', channelReadiness[c.value] ? 'bg-emerald-500' : 'bg-slate-300')}
+                                aria-hidden
+                              />
+                            ) : null}
+                            {c.label}
+                            {channelReadiness && !channelReadiness[c.value] ? (
+                              <span className="text-[10px] text-muted">Not connected</span>
+                            ) : null}
+                          </span>
                         </SelectItem>
                       ))}
                     </SelectContent>

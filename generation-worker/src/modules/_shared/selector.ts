@@ -5,58 +5,48 @@ import type { EnrichmentBundle, EnrichedTextVariant, ScoredVariant, VariantScore
 import { successFramework } from '../stickiness/index';
 import { viralStructures, engagementTriggers } from '../viral-patterns/index';
 import { buildKnowledgeContext } from './knowledgeLoader';
+import { getChannelTextLimit } from './channelLimits';
 
 // ---------------------------------------------------------------------------
 // Stage 1: Rule-based pre-filter
 // ---------------------------------------------------------------------------
-
-const CHANNEL_MAX_CHARS: Record<string, number> = {
-  linkedin: 800,
-  instagram: 150,
-  email: 1000,
-  gmail: 1000,
-  whatsapp: 160,
-  telegram: 300,
-};
 
 function hasHook(text: string): boolean {
   const firstLine = text.split('\n')[0]?.trim() ?? '';
   return firstLine.split(/\s+/).length >= 3;
 }
 
+/** Hard rules: a variant violating these cannot be published/approved as-is. */
+function passesHardRules(v: EnrichedTextVariant, report: RequirementReport): boolean {
+  if (v.text.length > getChannelTextLimit(report.channel).hardMax) return false;
+  const textLower = v.text.toLowerCase();
+  if (report.mustInclude?.some((term) => !textLower.includes(term.toLowerCase()))) return false;
+  if (report.mustAvoid?.some((term) => term && textLower.includes(term.toLowerCase()))) return false;
+  return true;
+}
+
+/**
+ * Hard rules filter everything; soft rules (hook present, no duplicate opening)
+ * are applied first but relaxed to backfill up to `minKeep` so the user still
+ * gets a full set of options.
+ */
 function ruleFilter(
   variants: EnrichedTextVariant[],
   report: RequirementReport,
+  minKeep: number,
 ): EnrichedTextVariant[] {
-  const maxChars = CHANNEL_MAX_CHARS[report.channel.toLowerCase()] ?? 3000;
+  const hard = variants.filter((v) => passesHardRules(v, report));
   const seenHookStarts = new Set<string>();
-
-  return variants.filter((v) => {
-    // Character limit
-    if (v.text.length > maxChars) return false;
-
-    // Hook present
+  const strict = hard.filter((v) => {
     if (!hasHook(v.text)) return false;
-
-    // No duplicate hook openings (first 50 chars)
     const hookStart = v.text.slice(0, 50).toLowerCase();
     if (seenHookStarts.has(hookStart)) return false;
     seenHookStarts.add(hookStart);
-
-    // Must include
-    if (report.mustInclude?.length) {
-      const textLower = v.text.toLowerCase();
-      if (report.mustInclude.some((term) => !textLower.includes(term.toLowerCase()))) return false;
-    }
-
-    // Must avoid
-    if (report.mustAvoid?.length) {
-      const textLower = v.text.toLowerCase();
-      if (report.mustAvoid.some((term) => textLower.includes(term.toLowerCase()))) return false;
-    }
-
     return true;
   });
+  if (strict.length >= minKeep) return strict;
+  const rest = hard.filter((v) => !strict.includes(v));
+  return [...strict, ...rest].slice(0, Math.max(minKeep, strict.length));
 }
 
 // ---------------------------------------------------------------------------
@@ -72,6 +62,11 @@ interface LlmJudgeResponse {
     emotionalImpact: number;
     rationale: string;
   }>;
+}
+
+function clampScore(n: unknown): number {
+  const x = typeof n === 'number' ? n : Number(n);
+  return Number.isFinite(x) ? Math.min(10, Math.max(0, x)) : 5;
 }
 
 function defaultScores(rationale: string): VariantScores {
@@ -98,7 +93,7 @@ async function llmJudge(
   });
 
   const variantList = variants
-    .map((v, i) => `[${i}] ${v.label}\n${v.text.slice(0, 800)}`)
+    .map((v, i) => `[${i}] ${v.label}\n${v.text.slice(0, 1500)}`)
     .join('\n\n---\n\n');
 
   const prompt = `You are a content evaluation expert. Score each variant on 4 dimensions.
@@ -129,15 +124,17 @@ Return JSON:
 
   const result = await generateLlmParsedJson<LlmJudgeResponse>(env, llmRef, prompt, {
     temperature: 0.3,
-    maxOutputTokens: 2000,
+    maxOutputTokens: 3000,
   });
 
   const scored: ScoredVariant[] = variants.map((v, i) => {
-    const score = result.scores?.find((s) => s.variantIndex === i);
-    const stickiness = score?.stickiness ?? 5;
-    const viralPotential = score?.viralPotential ?? 5;
-    const personaFit = score?.personaFit ?? 5;
-    const emotionalImpact = score?.emotionalImpact ?? 5;
+    const score = Array.isArray(result?.scores)
+      ? result.scores.find((s) => Number(s?.variantIndex) === i)
+      : undefined;
+    const stickiness = clampScore(score?.stickiness);
+    const viralPotential = clampScore(score?.viralPotential);
+    const personaFit = clampScore(score?.personaFit);
+    const emotionalImpact = clampScore(score?.emotionalImpact);
     const weightedTotal = stickiness * 0.3 + viralPotential * 0.3 + personaFit * 0.2 + emotionalImpact * 0.2;
 
     const scores: VariantScores = {
@@ -146,7 +143,7 @@ Return JSON:
       personaFit,
       emotionalImpact,
       weightedTotal,
-      rationale: score?.rationale ?? '',
+      rationale: typeof score?.rationale === 'string' ? score.rationale : '',
     };
 
     return { ...v, scores };
@@ -168,10 +165,12 @@ export async function selectTopVariants(
   topN = 4,
 ): Promise<ScoredVariant[]> {
   // Stage 1: Rule filter
-  const filtered = ruleFilter(variants, report);
+  const filtered = ruleFilter(variants, report, topN);
 
   if (filtered.length === 0) {
-    return variants.slice(0, topN).map((v) => ({
+    // Nothing satisfies the hard rules: prefer the shortest (closest to the limit) so
+    // downstream review flags the real problem instead of hiding it.
+    return [...variants].sort((a, b) => a.text.length - b.text.length).slice(0, topN).map((v) => ({
       ...v,
       scores: defaultScores('No variants passed rule filter; using fallback'),
     }));

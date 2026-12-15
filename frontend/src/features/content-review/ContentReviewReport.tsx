@@ -1,11 +1,15 @@
 import { useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ContentReviewReport } from './types';
+import { reviewCouldNotRun } from './reviewState';
 
 interface ContentReviewReportProps {
   report: ContentReviewReport;
   onClose: () => void;
+  /** Shown in the neutral "check could not run" state. */
+  onRetry?: () => void;
+  retryBusy?: boolean;
 }
 
 function VerdictBadge({ verdict }: { verdict: ContentReviewReport['overallVerdict'] }) {
@@ -37,7 +41,7 @@ const SEVERITY_COLORS: Record<string, string> = {
   high: 'text-red-600',
 };
 
-export function ContentReviewReport({ report, onClose }: ContentReviewReportProps) {
+export function ContentReviewReport({ report, onClose, onRetry, retryBusy = false }: ContentReviewReportProps) {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -47,6 +51,7 @@ export function ContentReviewReport({ report, onClose }: ContentReviewReportProp
   }, [onClose]);
 
   const { textResult, imageResults, newsModeUsed, newsSnippet, reviewedAt, overallVerdict } = report;
+  const couldNotRun = reviewCouldNotRun(report);
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-900/25 px-4 py-6 backdrop-blur-xl">
@@ -63,7 +68,7 @@ export function ContentReviewReport({ report, onClose }: ContentReviewReportProp
               <p className="text-xs font-bold uppercase tracking-[0.15em] text-indigo-600/80">Content Review</p>
               <h3 id="content-review-report-title" className="mt-1 text-lg font-bold text-slate-800">Review Report</h3>
             </div>
-            <VerdictBadge verdict={overallVerdict} />
+            {couldNotRun ? null : <VerdictBadge verdict={overallVerdict} />}
           </div>
           <Button
             type="button"
@@ -79,7 +84,22 @@ export function ContentReviewReport({ report, onClose }: ContentReviewReportProp
 
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {couldNotRun ? (
+            <section className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-6 text-center shadow-sm">
+              <p className="text-base font-bold text-slate-800">Check could not run</p>
+              <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-slate-600">
+                The AI review did not finish, so there is no result for this draft. Your post is unchanged. Try again in a moment.
+              </p>
+              {onRetry ? (
+                <Button type="button" variant="primary" onClick={onRetry} disabled={retryBusy} className="mt-4 rounded-xl">
+                  <RotateCw className="mr-1.5 size-4" aria-hidden />
+                  {retryBusy ? 'Checking…' : 'Retry check'}
+                </Button>
+              ) : null}
+            </section>
+          ) : null}
           {/* Text review */}
+          {couldNotRun ? null : (
           <section className="rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50/90 to-white/70 p-4 shadow-sm">
             <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-700/90 mb-3">Text Review</p>
             <div className="space-y-2 text-sm">
@@ -113,9 +133,10 @@ export function ContentReviewReport({ report, onClose }: ContentReviewReportProp
               ) : null}
             </div>
           </section>
+          )}
 
           {/* Image results */}
-          {imageResults.length > 0 ? (
+          {imageResults.length > 0 && !couldNotRun ? (
             <section className="rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50/90 to-white/70 p-4 shadow-sm">
               <p className="text-xs font-bold uppercase tracking-[0.15em] text-slate-700/90 mb-3">
                 Image Review ({imageResults.length})

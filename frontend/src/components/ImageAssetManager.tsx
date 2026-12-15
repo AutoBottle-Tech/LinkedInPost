@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
-import { Download, ImagePlus, LoaderCircle, RefreshCw, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, ImageOff, ImagePlus, LoaderCircle, RefreshCw, Upload, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { normalizePreviewImageUrl } from '../services/imageUrls';
-import { MAX_IMAGES_PER_POST } from '../services/selectedImageUrls';
+import { getMaxImagesForChannel, moveSelectedUrl } from '../services/selectedImageUrls';
 import { useAlert } from './useAlert';
 import { Input } from './ui/input';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,10 @@ interface Props {
   onDownloadImage: (imageUrl: string, fileName: string) => Promise<void>;
   /** When set, selected cards show a control to detach the image from the post. */
   onClearSelectedImage?: () => void;
+  /** Setter for the ordered selected URLs; enables the Slides strip (reorder / remove). */
+  onReorderSelected?: (urls: string[]) => void;
+  /** Target channel; drives the image limit (Instagram carousel = 10). */
+  channel?: string;
   /** Narrow sidebar: horizontal image carousel, contained thumbnails, stacked actions. */
   compact?: boolean;
 }
@@ -41,6 +45,46 @@ function buildDownloadName(topic: string, option: ImageAssetOption): string {
     ? option.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'upload'
     : option.kind;
   return `${baseTopic}-${suffix}.jpg`;
+}
+
+const CHANNEL_LABELS: Record<string, string> = {
+  linkedin: 'LinkedIn',
+  instagram: 'Instagram',
+  telegram: 'Telegram',
+  whatsapp: 'WhatsApp',
+  gmail: 'email',
+};
+
+/** Thumbnail that swaps the browser broken-image icon for a readable fallback. */
+function SafeImage({ src, alt, className, onRemove, onFailed }: { src: string; alt: string; className?: string; onRemove?: () => void; onFailed?: () => void }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <div role="img" aria-label={`${alt} (unavailable)`} className="flex w-full flex-col items-center justify-center gap-1 px-2 py-3 text-center text-muted">
+        <ImageOff className="h-5 w-5" aria-hidden />
+        <span className="text-xs font-medium">Image unavailable</span>
+        {onRemove ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs text-destructive"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onRemove();
+            }}
+          >
+            Remove
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  return <img src={src} alt={alt} referrerPolicy="no-referrer" className={className} onError={() => {
+    setFailed(true);
+    onFailed?.();
+  }} />;
 }
 
 function getOptionBadgeLabel(option: ImageAssetOption): string | null {
@@ -58,8 +102,17 @@ export function ImageAssetManager({
   onUploadImage,
   onDownloadImage,
   onClearSelectedImage,
+  onReorderSelected,
+  channel = 'linkedin',
   compact = false,
 }: Props) {
+  const maxImages = getMaxImagesForChannel(channel);
+  const channelLabel = CHANNEL_LABELS[channel.toLowerCase()] ?? 'this channel';
+  const selectedCount = selectedImageUrls.length;
+  const overLimit = selectedCount > maxImages;
+  const atLimit = selectedCount === maxImages;
+  const [searched, setSearched] = useState(false);
+  const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
   const { showAlert } = useAlert();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [fetching, setFetching] = useState(false);
@@ -69,6 +122,7 @@ export function ImageAssetManager({
 
   const handleFetchMore = async () => {
     setFetching(true);
+    setSearched(true);
     try {
       const q = imageSearchQuery.trim();
       await onFetchMoreImages(q || undefined);
@@ -121,12 +175,20 @@ export function ImageAssetManager({
       <div className={compact ? 'space-y-3' : 'flex flex-wrap items-start justify-between gap-4'}>
         <div className="min-w-0">
           <h4 className="font-heading text-sm font-semibold text-ink">Choose images</h4>
-          <p className="mt-1 text-sm leading-6 text-muted">
-            {compact
-              ? 'Tap to toggle selection (up to ' +
-                MAX_IMAGES_PER_POST +
-                '). Order follows selection; first image is primary. Search previews use the source URL; approve or publish copies those to workspace storage when needed. Uploads go to workspace immediately.'
-              : 'Toggle images to attach several to one post (carousel, album, or multi-photo where the channel supports it). First selected is primary.'}
+          <p
+            className="mt-1 truncate text-sm text-muted"
+            title={`Tap images to add or remove them. Order follows selection; the first is primary (used where only one image is allowed). Search previews are copied to workspace storage on approve or publish; uploads are saved immediately. Up to ${maxImages} for ${channelLabel}.`}
+          >
+            Tap to select. First is primary.
+          </p>
+          <p
+            className={`mt-1 text-xs font-medium tabular-nums ${
+              overLimit ? 'text-destructive' : atLimit ? 'text-amber-600' : 'text-muted'
+            }`}
+            role={overLimit ? 'alert' : undefined}
+          >
+            {selectedCount}/{maxImages} slides for {channelLabel}
+            {overLimit ? ` - remove ${selectedCount - maxImages} to publish` : atLimit ? ' - limit reached' : ''}
           </p>
         </div>
 
@@ -134,7 +196,8 @@ export function ImageAssetManager({
           <Input
             value={imageSearchQuery}
             onChange={(e) => setImageSearchQuery(e.target.value)}
-            placeholder="Image search (optional)"
+            placeholder={topic ? `Search: ${topic}` : 'Search images'}
+            aria-label="Image search"
             disabled={fetching || uploading}
             className="h-10 rounded-xl border-border bg-canvas text-sm"
             onKeyDown={(e) => {
@@ -144,9 +207,6 @@ export function ImageAssetManager({
               }
             }}
           />
-          <p className="text-xs leading-5 text-muted">
-            Leave search empty to use your topic. Press Enter or Search to load previews.
-          </p>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -181,21 +241,105 @@ export function ImageAssetManager({
         </div>
       </div>
 
-      {images.length === 0 ? (
+      {selectedCount > 0 ? (
+        <div className="mt-4" aria-label="Slides">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink/60">Slides</p>
+          <ol className="flex gap-2 overflow-x-auto pb-2 [scrollbar-width:thin]">
+            {selectedImageUrls.map((url, i) => {
+              const removeAt = () => {
+                if (onReorderSelected) onReorderSelected(selectedImageUrls.filter((_, j) => j !== i));
+                else {
+                  const opt = images.find((o) => o.imageUrl === url);
+                  if (opt) void onSelectImage(opt);
+                }
+              };
+              const overflow = i >= maxImages;
+              return (
+                <li
+                  key={url}
+                  className={`w-24 shrink-0 overflow-hidden rounded-xl border bg-surface ${overflow ? 'border-destructive' : 'border-border'}`}
+                >
+                  <div className="relative flex h-20 items-center justify-center bg-surface-muted">
+                    <SafeImage
+                      src={normalizePreviewImageUrl(url)}
+                      alt={`Slide ${i + 1}`}
+                      className="max-h-full max-w-full object-contain"
+                      onRemove={removeAt}
+                    />
+                    <span className="absolute left-1 top-1 rounded-full bg-ink/80 px-1.5 text-[10px] font-semibold text-primary-fg">
+                      {i === 0 ? 'Primary' : i + 1}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between px-0.5 py-0.5">
+                    {onReorderSelected ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-6 min-h-0 min-w-0"
+                        aria-label={`Move slide ${i + 1} left`}
+                        title="Move left"
+                        disabled={i === 0}
+                        onClick={() => onReorderSelected(moveSelectedUrl(selectedImageUrls, i, i - 1))}
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-6 min-h-0 min-w-0 text-muted hover:text-destructive"
+                      aria-label={`Remove slide ${i + 1}`}
+                      title="Remove"
+                      onClick={removeAt}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden />
+                    </Button>
+                    {onReorderSelected ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-6 min-h-0 min-w-0"
+                        aria-label={`Move slide ${i + 1} right`}
+                        title="Move right"
+                        disabled={i === selectedImageUrls.length - 1}
+                        onClick={() => onReorderSelected(moveSelectedUrl(selectedImageUrls, i, i + 1))}
+                      >
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+                      </Button>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ) : null}
+
+      {fetching && images.length === 0 ? (
+        <div className="mt-4 grid grid-cols-2 gap-3" aria-busy="true" aria-label="Loading images">
+          {[0, 1, 2, 3].map((n) => (
+            <div key={n} className="aspect-[4/3] animate-pulse rounded-2xl bg-surface-muted" />
+          ))}
+        </div>
+      ) : images.length === 0 ? (
         <div className="mt-4 rounded-3xl border border-dashed border-border bg-canvas px-5 py-8 text-center">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-surface text-muted shadow-sm">
             <ImagePlus className="h-6 w-6" />
           </div>
-          <p className="mt-4 text-sm font-semibold text-ink">No images are attached yet</p>
+          <p className="mt-4 text-sm font-semibold text-ink">{searched ? 'No results, try different keywords' : 'No images yet'}</p>
           <p className="mt-2 text-sm leading-6 text-muted">
-            Fetch fresh image options or upload your own asset to attach one before approval.
+            Search images or upload your own to attach one.
           </p>
         </div>
       ) : (
         <div className="mt-4">
-          {compact && images.length > 1 ? (
-            <p className="mb-2 text-xs leading-5 text-muted">Scroll sideways to compare options (search loads up to eight).</p>
-          ) : null}
+          <p className="mb-2 text-xs text-muted" aria-live="polite">
+            {images.length} {images.length === 1 ? 'result' : 'results'}
+            {compact && images.length > 1 ? ' - scroll sideways to compare' : ''}
+          </p>
           <div
             role="list"
             aria-label="Image options"
@@ -210,6 +354,10 @@ export function ImageAssetManager({
             const isSelected = orderIndex >= 0;
             const resolvedImageUrl = normalizePreviewImageUrl(option.imageUrl);
             const badgeLabel = getOptionBadgeLabel(option);
+            const removeOption = () => {
+              if (selectedImageUrls.length === 1 && onClearSelectedImage) onClearSelectedImage();
+              else void onSelectImage(option);
+            };
 
             return (
               <div
@@ -238,15 +386,15 @@ export function ImageAssetManager({
                           : 'flex aspect-[4/3] items-center justify-center px-2 py-2'
                       }`}
                     >
-                      <img
+                      <SafeImage
                         src={resolvedImageUrl}
                         alt={option.label}
-                        referrerPolicy="no-referrer"
                         className={
                           compact
                             ? 'mx-auto max-h-48 max-w-full h-auto w-auto object-contain object-center'
                             : 'mx-auto max-h-full max-w-full h-auto w-auto object-contain object-center'
                         }
+                        onFailed={() => setFailedIds((prev) => (prev.has(option.id) ? prev : new Set(prev).add(option.id)))}
                       />
                       {badgeLabel ? (
                         <Badge
@@ -264,6 +412,17 @@ export function ImageAssetManager({
                       ) : null}
                     </div>
                   </Button>
+                  {isSelected && failedIds.has(option.id) ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="absolute bottom-2 right-2 z-20 h-7 bg-white/95 text-xs text-destructive shadow-sm"
+                      onClick={removeOption}
+                    >
+                      Remove
+                    </Button>
+                  ) : null}
                   {isSelected ? (
                     <Button
                       type="button"
@@ -296,11 +455,7 @@ export function ImageAssetManager({
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-ink">{option.label}</p>
                     <p className="mt-1 text-xs leading-5 text-muted">
-                      {isSelected
-                        ? orderIndex === 0
-                          ? 'Primary attachment — used first for captions where only one is allowed.'
-                          : 'Included in the multi-image post in this order.'
-                        : 'Tap to add or remove from the post.'}
+                      {isSelected ? `Slide ${orderIndex + 1}` : 'Tap to add'}
                     </p>
                   </div>
 

@@ -1,0 +1,45 @@
+# Backlog (80/20 triage of publishing flows)
+
+Core flow: topic -> generate -> pick/edit variant -> preview per channel -> schedule/publish.
+Ids reference the raw audit. Duplicates merged (e.g. below-fold footer: editor-review-01, content-flow-06, product-research-01, ui-a11y-design-04).
+
+## Now (implemented in this run) - package in brackets
+
+| Id(s) | Sev | Kind | Item | Files | Pkg |
+|---|---|---|---|---|---|
+| carousel-01/02/06/07, telegram-05/13 | high | bug | IG limits validated pre-Graph, child polling, alt_text, JPEG check; Telegram/WhatsApp caption split + friendly errors | worker/src/integrations/** | A |
+| linkedin-005, tg-wa-email-03/04 | high | bug | LinkedIn commentary escaping; Gmail subject RFC2047, header CRLF + recipient validation | worker/src/integrations/** | A |
+| carousel-03, linkedin-006, tg-wa-email-06, linkedin-001, carousel-08, linkedin-002, content-flow-10 | blocker/high | bug | Token refresh/reauth, D1 as truth without sheet id, IG no-image early check, typed error codes | worker/src/index.ts, worker/src/db/** | B |
+| content-flow-01/02/12/13 | blocker/high | bug | Adapter keeps newlines, legacy 100-char cap, auth fail-closed, review limits | generation-worker/** | C |
+| linkedin-010, editor-06, carousel-05/11/12, linkedin-013, tg-wa-email-10/11/12/15, product-research-02 | high/med | ui | Honest previews: no fake stats, aspect ratio, per-slide errors, nav arrows, counters | frontend/src/components/channel-previews/** | D |
+| carousel-04/09/10, editor-04/11, editor-13 | high | product | Slide reorder strip, channel-aware limits, media UX, bulletize/emphasis fixes | ImageAssetManager, selectedImageUrls, DraftEditor, variant/**, draft-selection-target | E |
+| editor-01/02/03/05/08/09/10, linkedin-002/003/004, content-flow-04/05/06/11, product-research-01/04/05/09 | high | ux | Sticky action bar, counters, channel switch, schedule label, friendly errors, toasts, beforeunload | features/review**, review-editor/**, content-review | F |
+| linkedin-008/009/014, ui-01/02/03, product-research-06/10/14, shell-3/4/5/7/12, content-flow-15 | blocker/high | ui | Topic list responsive, add-topic usable on mobile, row actions visible, calendar mobile | dashboard/**, WorkspaceHeader, content-schedule-calendar | G |
+| shell-2/6/10/11, ui-05/08/09/10/11/12/14/15 | med | a11y | Header title, drawer inert, focus ring, contrast, touch targets, tokens, lint | App.tsx, AppSidebar, WorkspaceShell, index.css, ui/**, UsagePage, CampaignPage | H |
+| tg-wa-email-01/02/07/08/09/14, shell-1/9, ui-07/06, linkedin-007/015, product-research-13 | high | ui/product | Settings layout fixes, Telegram/WhatsApp on Connections, onboarding error, runbook | pages/connections, Settings*, onboarding, docs/qa | I |
+
+## Next
+- editor-07 variant carousel as overlay; editor-12 variants a11y (partly in E), product-research-07 format chips, -08 image empty state with generate/upload, -11 hook cards.
+- content-flow-07 campaign channels pass-through; content-flow-09 pattern selection rollback; content-flow-14 news research copy.
+- tg-wa-email-14 send-test buttons (worker route + UI); carousel-13 vitest for publishInstagramPost (done partly in A).
+
+## Later
+- linkedin-011 native PDF document carousel; product-research-03 in-app carousel builder (slides[] from generation-worker).
+- content-flow-08 / product-research-12 in-app campaign "Generate week plan" and auto-schedule.
+- shell-8 dark mode (remove dead tokens or add toggle); linkedin-012 move single image to rest/posts.
+
+## Run report (integration verification, 2026-12-15)
+
+**Done:** packages A-I above (integrations hardening, token refresh/D1 truth, generation-worker adapter fixes, honest channel previews, slide reorder/media UX, sticky action bar + counters, responsive topic list/calendar, a11y/lint, Connections/Settings fixes).
+
+**Verified:**
+- `frontend`: `npx tsc -b` 0 errors; `npm run lint` 0 errors (3 pre-existing `react-hooks/exhaustive-deps` warnings in useDashboardSettings.ts; baseline was 9 errors); `npm run build` OK (1.3 MB main chunk warning only).
+- `worker`: `npm run typecheck` OK. `generation-worker`: typecheck OK when run with `--typeRoots ../node_modules,../node_modules/@types` (its tsconfig `typeRoots` points at `worker/node_modules`, which only exists after the runbook symlink step; npm workspaces hoist `@cloudflare/workers-types` to the root).
+- Playwright smoke (`frontend/scripts/smoke-e2e.mjs`) at 1440 and 390 widths: dev login, /topics /campaign /connections /rules /usage /settings render, open drafted topic, editor accepts text, channel preview radios (LinkedIn/Instagram/Telegram/WhatsApp/Gmail) switch, no uncaught console errors.
+
+**Remaining:**
+- Cannot be verified locally (external APIs blocked, fake creds): real publish to LinkedIn/Instagram/Telegram/WhatsApp, OAuth connect, AI generation, image generation. Previews show "image unavailable" for placeholder images by design.
+- Smoke script does not cover carousel slide reorder, scheduling calendar interactions or global-rule edits (route renders only).
+- Fix generation-worker tsconfig `typeRoots` to also include `../node_modules`.
+- Frontend main chunk 1.3 MB: add route-level code splitting.
+- Items under "Next" and "Later" above.

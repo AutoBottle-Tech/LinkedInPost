@@ -87,16 +87,17 @@ const formatLocalDateTimeForInput = (d: Date): string => {
 };
 
 const getInitialPostTime = (rowPostTime: string | undefined): string => {
-  if (!rowPostTime?.trim()) return formatLocalDateTimeForInput(new Date());
+  // Leave the schedule empty by default: empty means "publish now".
+  if (!rowPostTime?.trim()) return '';
   const match = rowPostTime.trim().match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
-  if (!match) return formatLocalDateTimeForInput(new Date());
+  if (!match) return '';
   const yyyy = match[1];
   const mm = match[2];
   const dd = match[3];
   const hh = match[4];
   const min = match[5];
   const d = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(min)));
-  if (isNaN(d.getTime())) return formatLocalDateTimeForInput(new Date());
+  if (isNaN(d.getTime())) return '';
   return formatLocalDateTimeForInput(d);
 };
 

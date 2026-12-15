@@ -10,6 +10,7 @@ import { buildCandidatesFromRelator } from './players/imagePicker';
 import { runEnrichment } from './modules/_shared/orchestrator';
 import { createEnrichedVariants } from './modules/_shared/creator';
 import { selectTopVariants } from './modules/_shared/selector';
+import { planCarousel, supportsCarousel } from './players/carousel';
 import { formatForChannel } from './modules/channel-adapter/index';
 import { FEATURE_ENRICHMENT } from '../../worker/src/generated/features';
 import type { Env, GenerateRequest, GenerateResponse, ComposableAssets, PerVariantImageCandidates, ImageCandidate, TextVariant } from './types';
@@ -29,6 +30,7 @@ export async function runPipeline(
   db: D1Database,
 ): Promise<GenerateResponse> {
   const trace: Record<string, unknown> = {};
+  const warnings: string[] = [];
   const runId = crypto.randomUUID();
 
   // 0. RequirementReport
@@ -63,8 +65,10 @@ export async function runPipeline(
         });
         research = trimForPrompt(result.articles);
         trace.research = { articleCount: research.length, warnings: result.warnings };
+        if (research.length === 0) warnings.push('Research returned no articles; the post was written from general knowledge.');
       } catch (e) {
         trace.researchError = String(e);
+        warnings.push('Research failed; the post was written from general knowledge.');
       }
     }
   };
@@ -88,17 +92,23 @@ export async function runPipeline(
     trace.creatorVariantCount = allVariants.length;
     trace.creatorGroups = [...new Set(allVariants.map((v) => v.emphasisGroup))];
 
-    // Selector (rule filter + LLM judge -> top 4)
-    const scored = await selectTopVariants(allVariants, enrichmentBundle, report, env, llmRef);
-    trace.selectorScores = scored.map((v) => ({ label: v.label, ...v.scores }));
+    if (allVariants.length === 0) {
+      // Every enrichment group failed (bad JSON / provider error): degrade to the simple creator
+      // instead of returning an empty result.
+      trace.enrichmentFallback = 'all groups failed; used legacy creator';
+      variants = await createVariants(pattern, report, research, assets, env, llmRef);
+    } else {
+      // Selector (rule filter + LLM judge -> top 4)
+      const scored = await selectTopVariants(allVariants, enrichmentBundle, report, env, llmRef);
+      trace.selectorScores = scored.map((v) => ({ label: v.label, ...v.scores }));
 
-    // Channel adapter
-    const formatted = scored.map((v) => ({
-      ...v,
-      text: formatForChannel(v, enrichmentBundle.typography, report.channel).formattedText,
-    }));
-
-    variants = formatted;
+      // Channel adapter; re-index so index matches array position (image candidates use position)
+      variants = scored.map((v, i) => ({
+        index: i,
+        label: v.label,
+        text: formatForChannel(v, enrichmentBundle.typography, report.channel).formattedText,
+      }));
+    }
   } else {
     // --- LEGACY PATH ---
     await researchTask();
@@ -131,6 +141,20 @@ export async function runPipeline(
     }));
   } else {
     trace.imageRelator = 'skipped';
+  }
+
+  // 6b. Carousel slide planning (optional)
+  let carouselPlans: GenerateResponse['carouselPlans'];
+  if (req.format === 'carousel' && supportsCarousel(report.channel)) {
+    const plans = await Promise.all(variants.map(async (v, i) => {
+      try {
+        return { variantIndex: i, plan: await planCarousel(v, report, env, llmRef) };
+      } catch {
+        return { variantIndex: i, plan: null };
+      }
+    }));
+    carouselPlans = plans.flatMap((p) => (p.plan ? [{ variantIndex: p.variantIndex, plan: p.plan }] : []));
+    trace.carousel = carouselPlans.map((c) => ({ variantIndex: c.variantIndex, slides: c.plan.slides.length, source: c.plan.source }));
   }
 
   // 7. Persist run to D1
@@ -169,6 +193,8 @@ export async function runPipeline(
     imageCandidates,
     perVariantImageCandidates,
     review,
+    ...(warnings.length ? { warnings } : {}),
+    ...(carouselPlans ? { carouselPlans } : {}),
     trace,
   };
 }
