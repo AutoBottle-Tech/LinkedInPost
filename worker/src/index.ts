@@ -12,7 +12,7 @@ import {
   publicJob,
   type RenderDeps,
 } from './render/handlers';
-import { listJobsForUser } from './render/jobs';
+import { listJobsForUser, sweepStaleJobs } from './render/jobs';
 import { handleRenderPublish, publishRenderJobCore, type PublishDeps, type PublishInput } from './render/publish';
 import { publishInstagramReel } from './integrations/instagram/video';
 import { publishLinkedInVideo } from './integrations/linkedin/video';
@@ -706,6 +706,11 @@ export default {
     }
   },
   scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      sweepStaleJobs(env.PIPELINE_DB, Math.floor(Date.now() / 1000))
+        .then((n) => (n ? console.log(`[cron] marked ${n} stale render job(s) failed`) : undefined))
+        .catch((e) => console.error('[cron] render sweep failed:', e)),
+    );
     ctx.waitUntil(refreshExpiringInstagramTokens(env).catch((e) => console.error('[cron] instagram refresh failed:', e)));
     ctx.waitUntil(
       pruneOldNewsSnapshots(
