@@ -10,9 +10,19 @@ on:
   workflow_dispatch:
     inputs:
       script_path:
-        description: Path to a VideoScript JSON file in this repo
+        description: Path to a VideoScript JSON file in this repo (ignored when a topic is given)
         required: true
         default: video/examples/reel_short.example.json
+      topic:
+        description: Optional. Draft the script from this topic with Gemini (needs GEMINI_API_KEY), then render it
+        required: false
+        default: ''
+      profile:
+        description: Profile used when generating from a topic
+        required: false
+        default: reel_short
+        type: choice
+        options: [reel_short, linkedin_b2b]
       tts:
         description: TTS provider (espeak is a robotic dry-run voice, not for publishing)
         required: true
@@ -49,16 +59,25 @@ jobs:
       - name: Unit tests
         run: python -m pytest video -q
 
+      - name: Generate script from topic (manual run)
+        if: github.event_name == 'workflow_dispatch' && inputs.topic != ''
+        env:
+          TOPIC: ${{ inputs.topic }}
+          PROFILE: ${{ inputs.profile }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_MODEL: ${{ vars.GOOGLE_MODEL || secrets.GOOGLE_MODEL }}
+        run: python -m video generate --topic "$TOPIC" --profile "$PROFILE" --out video/out/script.json
+
       - name: Validate script (manual run)
         if: github.event_name == 'workflow_dispatch'
         env:
-          SCRIPT_PATH: ${{ inputs.script_path }}
+          SCRIPT_PATH: ${{ inputs.topic != '' && 'video/out/script.json' || inputs.script_path }}
         run: python -m video validate "$SCRIPT_PATH"
 
       - name: Render (manual run)
         if: github.event_name == 'workflow_dispatch'
         env:
-          SCRIPT_PATH: ${{ inputs.script_path }}
+          SCRIPT_PATH: ${{ inputs.topic != '' && 'video/out/script.json' || inputs.script_path }}
           TTS: ${{ inputs.tts }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python -m video render "$SCRIPT_PATH" --out video/out --tts "$TTS"
@@ -91,4 +110,5 @@ jobs:
             video/out/captions.srt
             video/out/manifest.json
             video/out/qa.json
+            video/out/script.json
           retention-days: 14

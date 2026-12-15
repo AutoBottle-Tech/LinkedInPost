@@ -422,6 +422,7 @@ Not verified and not done:
 * No dashboard UI for video preview or approval yet (approval is the `approve: true` call).
 * Music: `audio.music.generated: "pad"` produces an original synthesised bed (licence id `generated-original-ffmpeg`, no third-party rights) mixed under the voice with sidechain ducking; tested. Licensed files still need `asset_path` + `license_id`.
 * The LinkedIn variant is a 1080x1350 centre crop of the master (`linkedin_4x5.mp4`, used for LinkedIn posts); top text and captions are positioned to survive the crop. Captions are chunked per scene so they never straddle a scene boundary (regression-tested).
+* Idea to script: `video/scriptgen.py` (`python -m video generate --topic ...`, also a `topic` input on the manual workflow) drafts a `VideoScript` with Gemini using the knowledge files, then validates it and feeds exact validation errors back for up to 3 repair attempts; nothing unvalidated reaches the render stage. Tested with a mocked LLM (9 tests); the Gemini REST call itself is untested (no key here), and the default model name is an assumption: set `GOOGLE_MODEL`.
 * WhisperX alignment and a real TTS voice (needs a vendor decision) are still open.
 
 To turn it on (needs an owner):
