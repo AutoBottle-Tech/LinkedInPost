@@ -4,6 +4,12 @@ import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media
 import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendWhatsAppMessage } from './integrations/whatsapp';
 import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
+import { handleCreateRenderJob, handleRenderCallback, handleRenderJobStatus, type RenderDeps } from './render/handlers';
+import { handleRenderPublish, type PublishDeps } from './render/publish';
+import { publishInstagramReel } from './integrations/instagram/video';
+import { publishLinkedInVideo } from './integrations/linkedin/video';
+import { sendTelegramVideo } from './integrations/telegram/video';
+import { sendWhatsAppVideo } from './integrations/whatsapp/video';
 import {
   armScheduledPublish,
   handleCancelScheduledPublishDispatch,
@@ -111,6 +117,8 @@ export interface Env {
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   WORKER_SCHEDULER_SECRET?: string;
+  /** HMAC secret shared with the video render workflow (GitHub Actions) for /internal/render-callback. */
+  RENDER_CALLBACK_SECRET?: string;
   /** URL of the generation-worker service (e.g. https://linkedin-generation-worker.YOUR.workers.dev). */
   GENERATION_WORKER_URL?: string;
   /** Shared secret for generation-worker Bearer auth. */
@@ -625,6 +633,22 @@ export default {
       return handleScheduledLinkedInPublishRequest(request, env);
     }
 
+    if (url.pathname === '/internal/render-jobs') {
+      return handleCreateRenderJob(request, renderDeps(env));
+    }
+
+    if (url.pathname === '/internal/render-callback') {
+      return handleRenderCallback(request, renderDeps(env));
+    }
+
+    if (url.pathname === '/internal/render-publish') {
+      return handleRenderPublish(request, await renderPublishDeps(env));
+    }
+
+    if (url.pathname === '/internal/render-job-status') {
+      return handleRenderJobStatus(request, renderDeps(env));
+    }
+
     if (url.pathname === '/internal/merged-rows') {
       return handleInternalMergedRowsRequest(request, env);
     }
@@ -672,6 +696,62 @@ export default {
     );
   },
 } satisfies ExportedHandler<Env>;
+
+/** Wires render-job handlers to this Worker: reuses the existing GitHub dispatch (token handling included). */
+function renderDeps(env: Env): RenderDeps {
+  return {
+    db: env.PIPELINE_DB,
+    schedulerSecret: String(env.WORKER_SCHEDULER_SECRET || '').trim(),
+    callbackSecret: String(env.RENDER_CALLBACK_SECRET || '').trim(),
+    dispatch: async (eventType, clientPayload) => {
+      const config = await loadStoredConfig(env);
+      return triggerGithubAction(env, config, { eventType, payload: clientPayload });
+    },
+    newJobId: () => crypto.randomUUID().replace(/-/g, '').slice(0, 20),
+    nowSeconds: () => Math.floor(Date.now() / 1000),
+  };
+}
+
+/**
+ * Video publishers use the shared (workspace) channel credentials. Per-user tokens stored in D1 are not
+ * used for video yet; the existing image/text publish path is unchanged.
+ */
+async function renderPublishDeps(env: Env): Promise<PublishDeps> {
+  const config = await loadStoredConfig(env);
+  const token = async (ciphertext: string | undefined, plain: string | undefined, reauth: string) =>
+    ciphertext ? decryptSecret(ciphertext, requireSecretEncryptionKey(env), reauth) : String(plain || '').trim();
+
+  return {
+    ...renderDeps(env),
+    publishers: {
+      telegram: async ({ videoUrl, caption, recipientId }) => {
+        if (!recipientId) throw new Error('A valid Telegram chat ID is required.');
+        const botToken = await resolveTelegramBotToken(env, config);
+        const r = await sendTelegramVideo({ botToken, chatId: recipientId, videoUrl, caption });
+        return { id: r.messageId };
+      },
+      whatsapp: async ({ videoUrl, caption, recipientId }) => {
+        if (!recipientId) throw new Error('A valid WhatsApp recipient phone number is required.');
+        if (!config.whatsappPhoneNumberId) throw new Error('WhatsApp delivery is not configured.');
+        const accessToken = await token(config.whatsappAccessTokenCiphertext, config.whatsappAccessToken, WHATSAPP_TOKEN_REAUTH_MESSAGE);
+        const r = await sendWhatsAppVideo({ accessToken, phoneNumberId: config.whatsappPhoneNumberId, to: recipientId, videoUrl, caption });
+        return { id: r.messageId };
+      },
+      instagram: async ({ videoUrl, caption }) => {
+        if (!config.instagramUserId) throw new Error('Instagram publishing is not configured.');
+        const accessToken = await token(config.instagramAccessTokenCiphertext, config.instagramAccessToken, INSTAGRAM_TOKEN_REAUTH_MESSAGE);
+        const r = await publishInstagramReel({ accessToken, instagramUserId: config.instagramUserId, caption, videoUrl });
+        return { id: r.postId };
+      },
+      linkedin: async ({ videoUrl, caption }) => {
+        if (!config.linkedinPersonUrn) throw new Error('LinkedIn publishing is not configured.');
+        const accessToken = await token(config.linkedinAccessTokenCiphertext, config.linkedinAccessToken, LINKEDIN_TOKEN_REAUTH_MESSAGE);
+        const r = await publishLinkedInVideo({ accessToken, personUrn: config.linkedinPersonUrn, text: caption, videoUrl });
+        return { id: r.postId };
+      },
+    },
+  };
+}
 
 async function verifySchedulerSecret(request: Request, env: Env): Promise<Response | null> {
   const providedSecret = String(request.headers.get('X-Scheduler-Secret') || '').trim();

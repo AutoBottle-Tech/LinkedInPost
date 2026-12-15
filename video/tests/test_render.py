@@ -32,3 +32,12 @@ def test_render_rejects_invalid_script(tmp_path):
     bad.write_text(json.dumps(d))
     with pytest.raises(ValueError, match="hook_no_onscreen|validation"):
         render(bad, tmp_path / "out")
+
+
+@needs_tools
+def test_render_with_relative_out_dir(tmp_path, monkeypatch):
+    """Regression: a relative --out broke ffmpeg calls that run with cwd=work (found on a real runner)."""
+    monkeypatch.chdir(tmp_path)
+    m = render(EXAMPLE, Path("rel_out"), tts="silent", skip_qa=True)
+    assert (tmp_path / "rel_out" / "master.mp4").exists()
+    assert m["duration_s"] > 0

@@ -89,6 +89,7 @@ def render(script_path: Path, out_dir: Path, tts: str = "espeak", font: str = "D
         raise ValueError("script failed validation:\n" + "\n".join(str(i) for i in issues if i.level == "error"))
     profile = PROFILES[script.profile]
     base = script_path.parent
+    out_dir = out_dir.resolve()  # ffmpeg runs with cwd=work, so relative output paths must not leak in
     out_dir.mkdir(parents=True, exist_ok=True)
     work = out_dir / "work"
     shutil.rmtree(work, ignore_errors=True)
