@@ -447,9 +447,9 @@ Reviewed, no change needed: callback replay (HMAC with a 5 minute window; same-s
 
 Open, not fixed:
 
-* A replayed or late `failed` callback can move an `approved` job to `failed` (allowed by the state machine). Probably should be refused once approved.
-* The callback has no nonce store, so a captured valid signature can be replayed within its 5 minute window (effects limited to valid same-state updates).
-* The sweeper threshold (45 minutes) is a constant, not configurable; no real GitHub runner timing data was available to tune it.
+* Fixed: a runner `failed` callback can no longer overwrite a job that is already ready, qa_failed-retried, approved or published (returns 409).
+* Fixed: each signed callback is accepted once (`render_callback_nonces`, migration 0012, pruned by cron), so a captured signature cannot be replayed.
+* Fixed: the stale-job threshold is configurable with the `RENDER_STALE_MINUTES` Worker variable (5 to 720, default 45); real runner timing data would still help tune it.
 * Expiry detection relies on the GCS v4 query parameters; behaviour against real signed URLs was not exercised here.
 
 ### Bucket lifecycle safety

@@ -132,6 +132,16 @@ export async function handleRenderCallback(request: Request, deps: RenderDeps): 
   if (!verdict.ok) {
     return json({ ok: false, error: `Unauthorized: ${verdict.reason}.` }, 401);
   }
+  // Replay protection: a given signature is accepted once (the signer stamps a fresh timestamp per call).
+  const sigHash = await sha256Hex(request.headers.get('X-Render-Signature') || '');
+  const inserted = await deps.db
+    .prepare('INSERT OR IGNORE INTO render_callback_nonces (sig_hash, seen_at) VALUES (?1, ?2)')
+    .bind(sigHash, deps.nowSeconds())
+    .run();
+  const changes = Number((inserted as { meta?: { changes?: number }; changes?: number }).meta?.changes ?? (inserted as { changes?: number }).changes ?? 1);
+  if (changes === 0) {
+    return json({ ok: false, error: 'Replayed callback.' }, 409);
+  }
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(raw);
@@ -149,6 +159,10 @@ export async function handleRenderCallback(request: Request, deps: RenderDeps): 
   }
   if (!canTransition(job.status, next)) {
     return json({ ok: false, error: `Cannot move job from ${job.status} to ${next}.` }, 409);
+  }
+  // A late failure report from the runner must never overwrite a finished render or an approved job.
+  if (next === 'failed' && !['queued', 'rendering', 'failed'].includes(job.status)) {
+    return json({ ok: false, error: `Ignoring runner failure for a job that is already ${job.status}.` }, 409);
   }
   await updateJob(deps.db, jobId, {
     status: next,

@@ -109,6 +109,18 @@ export async function listJobsForUser(db: D1Database, userId: string, limit = 50
 export const STALE_JOB_SECONDS = 45 * 60;
 
 /** Marks queued/rendering jobs not updated within `maxAgeSeconds` as failed. Returns how many were swept. */
+/** Stale threshold in seconds from RENDER_STALE_MINUTES (min 5, max 720); falls back to the default. */
+export function staleJobSecondsFromEnv(raw: unknown): number {
+  const minutes = Number(raw);
+  if (!Number.isFinite(minutes) || minutes <= 0) return STALE_JOB_SECONDS;
+  return Math.min(720, Math.max(5, Math.round(minutes))) * 60;
+}
+
+/** Drops replay-protection rows older than the callback tolerance window (plus margin). */
+export async function pruneCallbackNonces(db: D1Database, nowSeconds: number): Promise<void> {
+  await db.prepare('DELETE FROM render_callback_nonces WHERE seen_at < ?1').bind(nowSeconds - 3600).run();
+}
+
 export async function sweepStaleJobs(db: D1Database, nowSeconds: number, maxAgeSeconds = STALE_JOB_SECONDS): Promise<number> {
   const res = await db
     .prepare(

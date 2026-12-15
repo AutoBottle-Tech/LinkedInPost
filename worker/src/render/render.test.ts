@@ -3,12 +3,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleCreateRenderJob, handleRenderCallback, handleRenderJobStatus, MAX_INLINE_SPEC_BYTES, type RenderDeps } from './handlers';
 import { signRenderCallback, verifyRenderCallback } from './hmac';
-import { canonicalJson, canTransition } from './jobs';
+import { canonicalJson, canTransition, pruneCallbackNonces, staleJobSecondsFromEnv, STALE_JOB_SECONDS } from './jobs';
 
 /** Minimal D1 adapter over node:sqlite so the real migration and SQL run in tests. */
 function fakeD1(): D1Database {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../../migrations/0011_render_jobs.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../../migrations/0012_render_callback_nonces.sql', import.meta.url), 'utf8'));
   const prepare = (sql: string) => {
     let params: unknown[] = [];
     const stmt = {
@@ -17,8 +18,8 @@ function fakeD1(): D1Database {
         return stmt;
       },
       run: async () => {
-        sqlite.prepare(sql).run(...(params as never[]));
-        return { success: true };
+        const r = sqlite.prepare(sql).run(...(params as never[]));
+        return { success: true, meta: { changes: Number(r.changes) } };
       },
       first: async () => (sqlite.prepare(sql).get(...(params as never[])) as unknown) ?? null,
     };
@@ -169,7 +170,34 @@ describe('render callback', () => {
 
   it('accepts a retried callback with the same status', async () => {
     await callback({ job_id: 'job1', status: 'ready' });
-    expect((await callback({ job_id: 'job1', status: 'ready' })).status).toBe(200);
+    expect((await callback({ job_id: 'job1', status: 'ready' }, { t: NOW + 1 })).status).toBe(200);
+  });
+
+  it('rejects a replayed signed callback', async () => {
+    expect((await callback({ job_id: 'job1', status: 'rendering' })).status).toBe(200);
+    expect((await callback({ job_id: 'job1', status: 'rendering' })).status).toBe(409);
+  });
+
+  it('prunes old replay records', async () => {
+    await callback({ job_id: 'job1', status: 'rendering' });
+    await pruneCallbackNonces(deps.db, NOW + 7200);
+    expect((await callback({ job_id: 'job1', status: 'rendering' })).status).toBe(200);
+  });
+
+  it('ignores a late runner failure for a job that is already ready', async () => {
+    await callback({ job_id: 'job1', status: 'ready' });
+    const res = await callback({ job_id: 'job1', status: 'failed', error: 'late' }, { t: NOW + 1 });
+    expect(res.status).toBe(409);
+    const st = await (await handleRenderJobStatus(new Request('https://w', { method: 'POST', headers: { 'X-Scheduler-Secret': 'sched' }, body: JSON.stringify({ job_id: 'job1' }) }), deps)).json<{ data: { status: string } }>();
+    expect(st.data.status).toBe('ready');
+  });
+
+  it('reads the stale threshold from env with bounds', () => {
+    expect(staleJobSecondsFromEnv(undefined)).toBe(STALE_JOB_SECONDS);
+    expect(staleJobSecondsFromEnv('garbage')).toBe(STALE_JOB_SECONDS);
+    expect(staleJobSecondsFromEnv('90')).toBe(90 * 60);
+    expect(staleJobSecondsFromEnv('1')).toBe(5 * 60);
+    expect(staleJobSecondsFromEnv('99999')).toBe(720 * 60);
   });
 
   it('refuses an invalid transition and clients cannot set approved or published', async () => {
