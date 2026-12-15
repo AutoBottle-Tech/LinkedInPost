@@ -52,6 +52,18 @@ describe('publishInstagramPost', () => {
     expect(calls[0]!.body).toMatchObject({ image_url: 'https://x.test/a.jpg', alt_text: 'Hello world.' });
   });
 
+  it('uses per-slide alt texts for carousel children, falling back to the shared alt', async () => {
+    const calls = setup();
+    await publishInstagramPost({
+      ...base,
+      altText: 'shared',
+      altTexts: ['one', '', 'three'],
+      imageUrls: ['https://x.test/1.jpg', 'https://x.test/2.jpg', 'https://x.test/3.jpg'],
+    });
+    const children = calls.filter((c) => c.body?.is_carousel_item).sort((a, b) => String(a.body!.image_url).localeCompare(String(b.body!.image_url)));
+    expect(children.map((c) => c.body!.alt_text)).toEqual(['one', 'shared', 'three']);
+  });
+
   it('keeps carousel child order and passes alt_text', async () => {
     const calls = setup();
     await publishInstagramPost({ ...base, altText: 'custom', imageUrls: ['https://x.test/1.jpg', 'https://x.test/2.jpg', 'https://x.test/3.jpg'] });

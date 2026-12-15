@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type DraftPreviewSelection, type SheetRow } from '../../../services/sheets';
-import type { NewsResearchSearchPayload, NewsResearchSearchResult, GenWorkerGenerateRequest } from '../../../services/backendApi';
+import type { CarouselPlanResult, NewsResearchSearchPayload, NewsResearchSearchResult, GenWorkerGenerateRequest } from '../../../services/backendApi';
 import {
   type ContentReviewReport,
   type ContentPattern,
@@ -416,6 +416,15 @@ export function useDashboardQueue({
     }
   };
 
+  /** Errors are returned to the carousel builder, which shows its own inline message (no global alert). */
+  const handleGenerateCarouselPlans = (request: GenerationRequest): Promise<CarouselPlanResult[]> =>
+    api.generateCarouselPlans(idToken, request);
+
+  /** Silent best-effort persistence; the builder keeps a sessionStorage copy as fallback. */
+  const handleSaveCarouselPlans = async (row: SheetRow, plans: CarouselPlanResult[]): Promise<void> => {
+    await api.saveCarouselPlans(idToken, row.topicId, plans);
+  };
+
   const handleRunContentReview = async (
     row: SheetRow,
     editorText: string,
@@ -707,6 +716,7 @@ export function useDashboardQueue({
     emailBcc?: string,
     emailSubject?: string,
     selectedImageUrlsJson?: string,
+    altTexts?: string[],
   ) => {
     if (actionLoading !== null) return;
 
@@ -815,6 +825,7 @@ export function useDashboardQueue({
         message,
         imageUrl: primaryId || undefined,
         imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        ...(altTexts && altTexts.length === imageUrls.length ? { altTexts } : {}),
       });
 
       if (result.deliveryMode === 'sent') {
@@ -933,6 +944,8 @@ export function useDashboardQueue({
     handleGenerateQuickChange,
     handleGenerateVariantsPreview,
     handleRunContentReview,
+    handleGenerateCarouselPlans,
+    handleSaveCarouselPlans,
     handleSaveDraftVariants,
     handleSaveTopicGenerationRules,
     loadPostTemplates,

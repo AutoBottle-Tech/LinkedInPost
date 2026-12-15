@@ -404,6 +404,8 @@ export function Dashboard({
     onDownloadImage: queueHook.handleDownloadReviewImage,
     isAdmin: session.isAdmin,
     onSaveTopicGenerationRules: queueHook.handleSaveTopicGenerationRules,
+    onGenerateCarouselPlans: queueHook.handleGenerateCarouselPlans,
+    onSaveCarouselPlans: queueHook.handleSaveCarouselPlans,
     loadPostTemplates: queueHook.loadPostTemplates,
     onSaveGenerationTemplateId: queueHook.handleSaveGenerationTemplateId,
     pendingScheduledPublish: queueHook.pendingScheduledPublish,

@@ -1,6 +1,7 @@
 import { type ReactNode } from 'react';
 import { type DraftPreviewSelection, type SheetRow } from '../../../services/sheets';
 import {
+  type CarouselPlanResult,
   type ContentReviewReport,
   type GenerationRequest,
   type GenerationScope,
@@ -19,6 +20,7 @@ import { type ReviewRoutedNavigation } from '../ReviewWorkspace';
 import { type ChannelId } from '../../../integrations/channels';
 import { type PendingScheduledPublish } from '@/features/scheduled-publish';
 import type { LlmRef, NewsResearchStored, NewsProviderKeys } from '../../../services/configService';
+import { type ImageAltByUrl } from '../../../services/selectedImageUrls';
 import { type SheetVariantForReview } from './utils';
 
 export interface CompareState {
@@ -99,6 +101,10 @@ export interface ReviewFlowContextValue {
   onSearchNewsResearch?: (payload: NewsResearchSearchPayload) => Promise<NewsResearchSearchResult>;
   onListNewsResearchHistory?: () => Promise<NewsResearchHistoryItem[]>;
   onGetNewsResearchSnapshot?: (id: string) => Promise<NewsResearchSnapshotDetail>;
+  /** AI slide planning for the carousel builder (resolves [] when the backend returns no plans). */
+  onGenerateCarouselPlans?: (request: GenerationRequest) => Promise<CarouselPlanResult[]>;
+  /** Persists carousel plans for this topic (debounced by the carousel provider). */
+  onSaveCarouselPlans?: (plans: CarouselPlanResult[]) => Promise<void>;
 
   // State
   sheetRow: SheetRow;
@@ -163,7 +169,8 @@ export interface ReviewFlowContextValue {
   leaveToTopics: () => void;
   requestNavigateToVariants: () => void;
   handleFetchMoreImageOptions: (searchQuery?: string) => Promise<void>;
-  handleUploadImageOption: (file: File) => Promise<void>;
+  /** Uploads and selects the image; resolves to the uploaded image URL. */
+  handleUploadImageOption: (file: File) => Promise<string>;
   handleSaveDraft: () => Promise<void>;
   savingDraft: boolean;
   handleApprove: () => Promise<void>;
@@ -184,6 +191,9 @@ export interface ReviewFlowContextValue {
   onCancel: () => void;
   researchContextArticles: ResearchArticleRef[];
   setResearchContextArticles: React.Dispatch<React.SetStateAction<ResearchArticleRef[]>>;
+  /** Alt text per image URL (carousel slides) used for publish `altTexts`. */
+  imageAltByUrl: ImageAltByUrl;
+  setImageAltByUrl: React.Dispatch<React.SetStateAction<ImageAltByUrl>>;
   onRunContentReview?: (
     editorText: string,
     selectedImageUrls: string[],
@@ -211,7 +221,7 @@ export interface ReviewFlowProviderProps {
   googleModel: string;
   generationLlm?: LlmRef;
   onApprove: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
-  onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
+  onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string, altTexts?: string[]) => Promise<void>;
   onSaveEmailFields: (emailTo: string, emailCc: string, emailBcc: string, emailSubject: string) => Promise<void>;
   globalEmailDefaults?: { emailTo: string; emailCc: string; emailBcc: string; emailSubject: string };
   onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult>;
@@ -245,4 +255,6 @@ export interface ReviewFlowProviderProps {
   onAfterContentReview?: () => Promise<void>;
   isChannelConnected?: (channel: ChannelId) => boolean;
   onChangeDeliveryChannel?: (channel: ChannelId) => void | Promise<void>;
+  onGenerateCarouselPlans?: (request: GenerationRequest) => Promise<CarouselPlanResult[]>;
+  onSaveCarouselPlans?: (plans: CarouselPlanResult[]) => Promise<void>;
 }

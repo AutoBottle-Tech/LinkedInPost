@@ -59,3 +59,31 @@ Ids reference the raw audit. Duplicates merged (e.g. below-fold footer: editor-r
 - worker `deleteRow` should try/catch the Sheets step after the D1 delete (misleading error).
 - Dashboard chunk still 837 kB; generation-worker tsconfig typeRoots still needs `../node_modules`.
 - IG minimum in builder is 3 slides (worker allows 2); LinkedIn 4. Intentional UX guidance.
+
+## Package 1 follow-up (2026-12-15)
+
+**Done:** carousel slides persist on the topic row (`carouselPlansJson` hydrate + debounced `saveCarouselPlans`, sessionStorage fallback; plan generation/save exposed via ReviewFlowContext/useDashboardQueue, `idToken.ts` removed). Per-slide alt text reaches publish from the editor's Publish now (`altTexts` aligned to `imageUrls`; Instagram children `alt_text`, LinkedIn image `altText`, derived fallback otherwise). Worker `deleteRow` no longer errors when Sheets fails after the D1 delete (logs and returns `sheetWarning`). Carousel toggle is gated by the delivery channel with a tooltip; smoke script covers reload persistence and Telegram gating.
+
+**Remaining:**
+- `altTexts` are only sent by editor "Publish now"; queue publish, approve/schedule and scheduled execution still use the derived alt text (alt map lives in editor state only; not stored on the row).
+- Aspect/theme are not stored server-side (sessionStorage only); only slides sync across devices.
+- Preview-channel radios still do not change the delivery channel (`onChangeDeliveryChannel` is not wired); delivery channel comes from the topic/workspace setting.
+- Successful upload/publish with real alt text could not be exercised locally (external APIs blocked); covered by vitest only.
+
+
+## Run report 3 (Package 1 verification, 2026-12-15)
+
+**Verified (all PASS, no fixes needed):** frontend `tsc -b`, `npm run lint` (0 problems), `npm run build`, vitest 26/26; worker `tsc --noEmit` + vitest 38/38; generation-worker typecheck (with `--typeRoots ../node_modules,../node_modules/@types`) + vitest 7/7; pytest 18/18. `frontend/scripts/smoke-e2e.mjs` ALL PASS at 1440 and 390 (includes carousel persistence across reload and Telegram gating). External APIs unreachable, so real publish/alt text/AI planning is covered by tests and mocks only.
+
+### Next (prioritized)
+1. Run D1 migration 0011 on the remote DB before deploy (carousel persistence depends on it).
+2. Real-credential smoke: publish a single post, an Instagram carousel and a LinkedIn multi-image post with per-slide alt text; confirm alt text lands on the platforms.
+3. Persist per-URL alt text on the row so queue publish, approve/schedule and scheduled execution use it (today only editor "Publish now" sends `altTexts`).
+4. Wire the delivery-channel selector (`onChangeDeliveryChannel`) so preview-channel choice and delivery channel match.
+5. Add unit tests for CarouselProvider sync (debounce, flush on unmount).
+6. Fix generation-worker tsconfig `typeRoots` to include `../node_modules`.
+
+### Later
+- Sync carousel aspect/theme server-side (needs plan schema field).
+- Route-level code splitting (main/dashboard chunks > 500 kB).
+- Native LinkedIn PDF document carousel; in-app campaign "Generate week plan"; dark mode.

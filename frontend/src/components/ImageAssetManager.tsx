@@ -24,7 +24,7 @@ interface Props {
   selectedImageUrls: string[];
   onSelectImage: (option: ImageAssetOption) => void | Promise<void>;
   onFetchMoreImages: (searchQuery?: string) => Promise<void>;
-  onUploadImage: (file: File) => Promise<void>;
+  onUploadImage: (file: File) => Promise<unknown>;
   onDownloadImage: (imageUrl: string, fileName: string) => Promise<void>;
   /** When set, selected cards show a control to detach the image from the post. */
   onClearSelectedImage?: () => void;

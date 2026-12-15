@@ -12,6 +12,8 @@ import { shouldPromoteImageUrlBeforeDelivery } from '../../../services/deliveryI
 import {
   DRAFT_IMAGE_SEARCH_CHOICE_COUNT,
   MAX_IMAGES_PER_POST,
+  alignAltTexts,
+  parseRowImageUrls,
   serializeRowImageUrls,
 } from '../../../services/selectedImageUrls';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../../lib/topicDisplay';
@@ -89,6 +91,7 @@ export function useReviewFlowActions(
     pickCarouselIndex,
     setChrome,
     researchContextArticles,
+    imageAltByUrl,
   } = state;
 
   const { showAlert, showConfirm, showError, showToast } = useAlert();
@@ -485,6 +488,7 @@ export function useReviewFlowActions(
     setSelectedImageUrls((prev) =>
       prev.length >= MAX_IMAGES_PER_POST ? prev : prev.includes(imageUrl) ? prev : [...prev, imageUrl],
     );
+    return imageUrl;
   };
 
   const formatPostTimeForSheet = () => {
@@ -623,6 +627,7 @@ export function useReviewFlowActions(
         emailBcc,
         emailSubject,
         selectedImageUrlsJson,
+        alignAltTexts(parseRowImageUrls({ selectedImageId, selectedImageUrlsJson }), imageAltByUrl),
       );
     } catch (error) {
       console.error('Publish failed:', error);

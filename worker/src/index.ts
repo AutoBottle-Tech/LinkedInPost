@@ -33,7 +33,9 @@ import type { SheetRow } from './generation/types';
 import { upsertUser, completeUserOnboarding, setUserSpreadsheetId, setUserTenantSettings, listAllUserTenantSettings } from './db/users';
 import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegration, getSocialIntegration, markSocialIntegrationNeedsReauth, listExpiringIntegrations, updateIntegrationToken, PublicIntegration } from './db/socialIntegrations';
 import { getUsageSummary } from './db/llm-usage';
-import { MAX_IMAGES_PER_POST, parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
+import { parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
+import { deleteTopicRow } from './persistence/deleteTopicRow';
+import { resolvePublishImages } from './media/publishImages';
 import { tryResolveDevGoogleAuthBypassSession } from './plugins/dev-google-auth-bypass';
 import { GOOGLE_MODEL_DEFAULT, resolveAllowedGoogleModelIds, resolveEffectiveGoogleModel } from './google-model-policy';
 import { shareFileWithUser } from './google/drivePermissions';
@@ -1112,12 +1114,16 @@ async function dispatchAction(
       const rowToDelete = coerceSheetRow(payload.row);
       const topicIdToDelete = requireTopicId(rowToDelete);
       await deleteGcsObjectsForTopicRow(env, rowToDelete);
-      await Promise.all([
-        pipeline.deletePipelineRow(storedConfig.spreadsheetId, topicIdToDelete),
-        deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, storedConfig.spreadsheetId, topicIdToDelete),
-      ]);
-      if (!storedConfig.spreadsheetId) return { success: true };
-      return sheets.deleteRow(storedConfig.spreadsheetId, rowToDelete);
+      return deleteTopicRow({
+        deleteLocal: () =>
+          Promise.all([
+            pipeline.deletePipelineRow(storedConfig.spreadsheetId, topicIdToDelete),
+            deleteNewsSnapshotsByTopicId(env.PIPELINE_DB, storedConfig.spreadsheetId, topicIdToDelete),
+          ]),
+        deleteSheet: storedConfig.spreadsheetId
+          ? () => sheets.deleteRow(storedConfig.spreadsheetId, rowToDelete)
+          : undefined,
+      });
     }
     case 'saveConfig':
       ensureAdmin(session);
@@ -3263,29 +3269,6 @@ export async function executeScheduledPublish(env: Env, task: ScheduledPublishTa
   );
 }
 
-function resolvePublishImageUrls(payload: Record<string, unknown>, row: SheetRow): string[] {
-  const raw = payload.imageUrls;
-  if (Array.isArray(raw) && raw.length > 0) {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const x of raw) {
-      const u = String(x || '').trim();
-      if (u && !seen.has(u)) {
-        seen.add(u);
-        out.push(u);
-      }
-    }
-    if (out.length > 0) {
-      return out.slice(0, MAX_IMAGES_PER_POST);
-    }
-  }
-  const one = String(payload.imageUrl || '').trim();
-  if (one) {
-    return [one];
-  }
-  return parseRowImageUrls(row);
-}
-
 async function publishContent(
   env: Env,
   userId: string,
@@ -3309,7 +3292,7 @@ async function publishContent(
     ? normalizeTelegramChatId(rawRecipientId)
     : normalizePhoneNumber(rawRecipientId);
   const message = String(payload.message || row.selectedText || '').trim();
-  const imageUrls = resolvePublishImageUrls(payload, row);
+  const { urls: imageUrls, altTexts: imageAltTexts } = resolvePublishImages(payload, row);
   const publishedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
   async function markPublishedForChannel(): Promise<void> {
@@ -3410,6 +3393,7 @@ async function publishContent(
         caption: message,
         imageUrls,
         altText: deriveAltText(message, row.topic),
+        altTexts: imageAltTexts,
       });
     } catch (error) {
       if (isAuthRejection(error, 'InstagramAuthError') && userId) {
@@ -3491,6 +3475,7 @@ async function publishContent(
         text: message,
         imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
         imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+        altTexts: imageAltTexts,
       });
     } catch (error) {
       if (isAuthRejection(error, 'LinkedInAuthError') || /\b401\b/.test(error instanceof Error ? error.message : '')) {

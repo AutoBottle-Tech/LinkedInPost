@@ -4,6 +4,7 @@ import type { LlmRef, NewsResearchStored, NewsProviderKeys } from '../../service
 import { type PendingScheduledPublish } from '@/features/scheduled-publish';
 import {
   type ContentReviewReport,
+  type CarouselPlanResult,
   type GenerationRequest,
   type NewsResearchHistoryItem,
   type NewsResearchSearchPayload,
@@ -38,7 +39,7 @@ export interface ReviewWorkspaceProps {
   googleModel: string;
   generationLlm?: LlmRef;
   onApprove: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
-  onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string) => Promise<void>;
+  onPublishNow: (selectedText: string, selectedImageId: string, postTime: string, emailTo?: string, emailCc?: string, emailBcc?: string, emailSubject?: string, selectedImageUrlsJson?: string, altTexts?: string[]) => Promise<void>;
   onSaveEmailFields: (emailTo: string, emailCc: string, emailBcc: string, emailSubject: string) => Promise<void>;
   globalEmailDefaults?: { emailTo: string; emailCc: string; emailBcc: string; emailSubject: string };
   onGenerateQuickChange: (request: GenerationRequest) => Promise<QuickChangePreviewResult>;
@@ -75,6 +76,8 @@ export interface ReviewWorkspaceProps {
   isChannelConnected?: (channel: ChannelId) => boolean;
   /** Optional: persist a new delivery channel for the topic when the segmented control changes. */
   onChangeDeliveryChannel?: (channel: ChannelId) => void | Promise<void>;
+  onGenerateCarouselPlans?: (request: GenerationRequest) => Promise<CarouselPlanResult[]>;
+  onSaveCarouselPlans?: (plans: CarouselPlanResult[]) => Promise<void>;
 }
 
 /**

@@ -14,7 +14,9 @@ const SHOTS = process.env.SHOTS_DIR;
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 const ROUTES = ['/topics', '/campaign', '/connections', '/rules', '/usage', '/settings'];
 // Noise from blocked external hosts in the sandbox is expected.
-// GOOGLE_SERVICE_ACCOUNT_JSON: local dev has a fake sheet id, so deleteRow's Sheets call fails after the D1 row is already gone (env artifact).
+// GOOGLE_SERVICE_ACCOUNT_JSON: local dev has a fake sheet id; deleteRow now logs the failed Sheets cleanup server-side and still succeeds (older workers surfaced it as an error).
+const WORKER = process.env.WORKER_URL || 'http://localhost:8787';
+const DEV_TOKEN = process.env.DEV_BYPASS_TOKEN || 'local-dev-google-auth-bypass-linkedinpost';
 const IGNORE = [/Invalid GOOGLE_SERVICE_ACCOUNT_JSON/, /at (async )?(BackendApi|handleDeleteTopic)/, /picsum\.photos/, /ERR_(PROXY|TUNNEL|CONNECTION|NAME|INTERNET)/, /Failed to load resource/, /favicon/];
 
 let failures = 0;
@@ -207,9 +209,44 @@ async function run(width, height) {
         await page.getByRole('radio', { name: /portrait 4:5/i }).click();
         await shot('carousel');
       });
+      await step(`[${tag}] carousel: slides persist on the topic and survive reload`, async () => {
+        await page.getByLabel('Headline').first().fill('Persisted headline smoke');
+        await page.getByTestId('carousel-sync').filter({ hasText: 'Saved' }).waitFor({ timeout: 8000 });
+        await page.evaluate(() => sessionStorage.clear()); // force hydration from the saved topic row
+        await page.reload({ waitUntil: 'networkidle' });
+        if ((await page.getByTestId('format-carousel').getAttribute('aria-checked')) !== 'true') throw new Error('format not restored to carousel');
+        if (!(await page.getByTestId('carousel-builder').count())) await page.getByRole('tab', { name: /media/i }).click();
+        await page.getByTestId('carousel-builder').waitFor();
+        const h = await page.getByLabel('Headline').first().inputValue();
+        if (h !== 'Persisted headline smoke') throw new Error(`headline after reload is "${h}"`);
+      });
+      await step(`[${tag}] carousel toggle is disabled on Telegram with a tooltip`, async () => {
+        const topicUrl = page.url();
+        const call = (action, payload) => page.evaluate(async ([w, a, p, t]) => {
+          const r = await fetch(w, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: a, idToken: t, payload: p }) });
+          return r.json();
+        }, [WORKER, action, payload, DEV_TOKEN]);
+        const id = JSON.parse(Buffer.from(decodeURIComponent(topicUrl.split('/topics/')[1].split('/')[0]), 'base64').toString()).id;
+        const rows = (await call('getRows', {})).data;
+        const row = rows.find((r) => r.topicId === id);
+        if (!row) throw new Error('current topic row not found');
+        try {
+          await call('saveTopicDeliveryPreferences', { row, topicDeliveryChannel: 'telegram' });
+          await page.goto(topicUrl, { waitUntil: 'networkidle' });
+          const toggle = page.getByTestId('format-carousel');
+          await toggle.waitFor();
+          if (!(await toggle.isDisabled())) throw new Error('carousel toggle is enabled on Telegram');
+          if (!/Instagram and LinkedIn/.test((await toggle.getAttribute('title')) || '')) throw new Error('missing tooltip explaining the restriction');
+          if ((await page.getByTestId('format-single').getAttribute('aria-checked')) !== 'true') throw new Error('Single post is not shown as active');
+        } finally {
+          await call('saveTopicDeliveryPreferences', { row, topicDeliveryChannel: row.topicDeliveryChannel || '' });
+          await page.goto(topicUrl, { waitUntil: 'networkidle' });
+        }
+      });
       await step(`[${tag}] carousel: back to single post`, async () => {
         await page.getByTestId('format-single').click();
         await page.getByTestId('carousel-builder').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(2200); // let the debounced save clear the stored slides so reruns start clean
       });
     } else {
       console.log(`SKIP [${tag}] carousel builder not present in this build`);

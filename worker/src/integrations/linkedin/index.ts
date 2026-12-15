@@ -52,6 +52,8 @@ export interface LinkedInPublishRequest {
   imageUrl?: string;
   /** Multiple images: uses Posts API `multiImage` (2–20). Single image still uses `ugcPosts`. */
   imageUrls?: string[];
+  /** Optional per-image alt text aligned with the image list; blank entries fall back to text-derived alt. */
+  altTexts?: string[];
 }
 
 interface LinkedInPublishResponse {
@@ -72,17 +74,25 @@ interface LinkedInRegisterUploadResponse {
   message?: string;
 }
 
-function normalizeImageList(imageUrl: string | undefined, imageUrls: string[] | undefined): string[] {
-  const fromArray = (imageUrls || []).map((u) => String(u || '').trim()).filter(Boolean);
-  if (fromArray.length > 0) {
-    return fromArray;
-  }
-  const single = String(imageUrl || '').trim();
-  return single ? [single] : [];
+function normalizeImageList(
+  imageUrl: string | undefined,
+  imageUrls: string[] | undefined,
+  altTexts: string[] | undefined,
+): { urls: string[]; alts: string[] } {
+  const source = (imageUrls || []).some((u) => String(u || '').trim()) ? imageUrls! : imageUrl ? [imageUrl] : [];
+  const urls: string[] = [];
+  const alts: string[] = [];
+  source.forEach((raw, i) => {
+    const u = String(raw || '').trim();
+    if (!u) return;
+    urls.push(u);
+    alts.push(String(altTexts?.[i] ?? '').replace(/\s+/g, ' ').trim().slice(0, 4086));
+  });
+  return { urls, alts };
 }
 
 export async function publishLinkedInPost(request: LinkedInPublishRequest): Promise<{ postId: string | null }> {
-  const urls = normalizeImageList(request.imageUrl, request.imageUrls);
+  const { urls, alts } = normalizeImageList(request.imageUrl, request.imageUrls, request.altTexts);
   validateLinkedInRequest(request.text, urls.length);
   const altText = altTextFor(request.text);
 
@@ -112,9 +122,9 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
         isReshareDisabledByAuthor: false,
         content: {
           multiImage: {
-            images: assets.map((a) => ({
+            images: assets.map((a, i) => ({
               id: a.asset,
-              altText,
+              altText: alts[i] || altText,
             })),
           },
         },
@@ -161,7 +171,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
                     status: 'READY',
                     media: media.asset,
                     title: {
-                      text: altText,
+                      text: alts[0] || altText,
                     },
                     description: {
                       text: request.text.slice(0, 200),

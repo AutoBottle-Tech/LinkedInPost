@@ -34,6 +34,8 @@ export interface PublishContentRequest {
   imageUrl?: string;
   /** When set, takes precedence over single `imageUrl` / row columns for publishing. */
   imageUrls?: string[];
+  /** Optional per-image alt text aligned by index with `imageUrls`; blank entries use the derived fallback. */
+  altTexts?: string[];
 }
 
 export interface PublishContentResult {
@@ -548,6 +550,11 @@ export class BackendApi {
   async generateCarouselPlans(idToken: string, request: GenerationRequest): Promise<CarouselPlanResult[]> {
     const res = await this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request, format: 'carousel' });
     return Array.isArray(res.carouselPlans) ? res.carouselPlans : [];
+  }
+
+  /** Persists carousel plans on the topic row so slides survive reloads and other devices. */
+  async saveCarouselPlans(idToken: string, topicId: string, carouselPlans: CarouselPlanResult[]): Promise<SheetRow> {
+    return this.post<SheetRow>('saveCarouselPlans', idToken, { topicId, carouselPlans });
   }
 
   async runContentReview(idToken: string, body: RunContentReviewRequest): Promise<ContentReviewReport> {

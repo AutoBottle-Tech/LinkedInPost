@@ -1,12 +1,10 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Check, Loader2, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useReviewFlow } from '../review/context/useReviewFlow';
 import { useReviewFlowEditor } from '../review/context/ReviewFlowEditorContext';
-import { BackendApi } from '@/services/backendApi';
 import { friendlyError } from '../review/context/friendlyError';
 import { cn } from '@/lib/cn';
-import { readIdToken } from './idToken';
 import { useCarousel } from './useCarousel';
 import { SlideCanvas } from './SlideCanvas';
 import { renderSlideToBlob, SLIDE_THEMES } from './renderSlide';
@@ -21,14 +19,13 @@ type ApplyState = { kind: 'idle' } | { kind: 'working'; done: number; total: num
 const fieldCls = 'w-full rounded-md border border-border bg-white px-2 py-1.5 text-sm text-ink focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30';
 
 export function CarouselBuilder() {
-  const { sheetRow, deliveryChannel, selectedImageUrls, setSelectedImageUrls, handleUploadImageOption } = useReviewFlow();
+  const { sheetRow, deliveryChannel, selectedImageUrls, setSelectedImageUrls, handleUploadImageOption, setImageAltByUrl, onGenerateCarouselPlans } = useReviewFlow();
   const { editorText } = useReviewFlowEditor();
-  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex } = useCarousel();
+  const { slides, setSlides, aspect, setAspect, themeId, setThemeId, activeIndex, setActiveIndex, syncStatus } = useCarousel();
   const [gen, setGen] = useState<GenState>({ kind: 'idle' });
   const [apply, setApply] = useState<ApplyState>({ kind: 'idle' });
   const [appliedSig, setAppliedSig] = useState('');
   const [announce, setAnnounce] = useState('');
-  const api = useRef(new BackendApi()).current;
 
   const supported = isCarouselChannel(deliveryChannel);
   const lim = getCarouselLimits(deliveryChannel);
@@ -59,7 +56,8 @@ export function CarouselBuilder() {
     }
     setGen({ kind: 'loading' });
     try {
-      const plans = await api.generateCarouselPlans(readIdToken(), {
+      if (!onGenerateCarouselPlans) throw new Error('AI slide planning is not available here.');
+      const plans = await onGenerateCarouselPlans({
         row: sheetRow, editorText, scope: 'whole-post', selection: null, instruction: '',
       });
       const planned = slidesFromPlan(plans[0]?.plan, deliveryChannel);
@@ -95,10 +93,14 @@ export function CarouselBuilder() {
       const blobs: Blob[] = [];
       for (let i = 0; i < slides.length; i += 1) blobs.push(await renderSlideToBlob(slides[i], i, slides.length, { aspect, theme }));
       setSelectedImageUrls([]);
+      const altByUrl: Record<string, string> = {};
       for (let i = 0; i < blobs.length; i += 1) {
-        await handleUploadImageOption(new File([blobs[i]], `carousel-slide-${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
+        const url = await handleUploadImageOption(new File([blobs[i]], `carousel-slide-${String(i + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
+        // Per-slide alt text travels with the image URL to publish (Instagram child alt_text, LinkedIn image altText).
+        altByUrl[url] = slides[i].altText.trim() || defaultAltText(slides[i]);
         setApply({ kind: 'working', done: i + 1, total: blobs.length });
       }
+      setImageAltByUrl((prev) => ({ ...prev, ...altByUrl }));
       setAppliedSig(sig);
       setApply({ kind: 'done' });
       setAnnounce(`${blobs.length} slide images added to the post.`);
@@ -115,7 +117,12 @@ export function CarouselBuilder() {
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-ink">Carousel slides</h3>
-          <p className="text-[11px] text-muted">{slides.length} of {lim.maxSlides} slides. Needs {lim.minSlides} to {lim.maxSlides}.</p>
+          <p className="text-[11px] text-muted">
+            {slides.length} of {lim.maxSlides} slides. Needs {lim.minSlides} to {lim.maxSlides}.
+            {syncStatus === 'saving' ? <span data-testid="carousel-sync"> Saving…</span> : null}
+            {syncStatus === 'saved' ? <span data-testid="carousel-sync"> Saved to this topic.</span> : null}
+            {syncStatus === 'error' ? <span data-testid="carousel-sync" className="text-amber-700"> Could not sync; kept on this device.</span> : null}
+          </p>
         </div>
         {slides.length > 0 ? (
           <Button type="button" size="sm" variant="secondary" onClick={() => void generate()} disabled={gen.kind === 'loading' || busy} title="Replace all slides with a new plan">

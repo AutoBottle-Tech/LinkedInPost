@@ -94,6 +94,8 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     onAfterContentReview: props.onAfterContentReview,
     isChannelConnected: props.isChannelConnected,
     onChangeDeliveryChannel: props.onChangeDeliveryChannel,
+    onGenerateCarouselPlans: props.onGenerateCarouselPlans,
+    onSaveCarouselPlans: props.onSaveCarouselPlans,
     previewChannel,
     setPreviewChannel,
     lastSavedAt: actions.lastSavedAt,
@@ -174,6 +176,8 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     handleSaveEmailFields: actions.handleSaveEmailFields,
     researchContextArticles: restState.researchContextArticles,
     setResearchContextArticles: restState.setResearchContextArticles,
+    imageAltByUrl: restState.imageAltByUrl,
+    setImageAltByUrl: restState.setImageAltByUrl,
   };
 
   return (

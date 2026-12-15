@@ -27,6 +27,8 @@ export interface InstagramPublishRequest {
   /** Ordered public image URLs; 1 = single post, 2–10 = carousel. */
   imageUrls?: string[];
   altText?: string;
+  /** Optional per-image alt text aligned with `imageUrls` (or `imageUrl`); blank entries fall back to `altText`. */
+  altTexts?: string[];
 }
 
 interface InstagramGraphError {
@@ -79,13 +81,17 @@ function deriveAltText(caption: string): string | undefined {
   return sentence.slice(0, 100);
 }
 
-function resolveInstagramImageUrls(request: InstagramPublishRequest): string[] {
-  const fromList = (request.imageUrls || []).map((u) => normalizeDeliveryImageUrl(String(u || '').trim())).filter(Boolean);
-  if (fromList.length > 0) {
-    return fromList;
-  }
-  const one = normalizeDeliveryImageUrl(String(request.imageUrl || '').trim());
-  return one ? [one] : [];
+function resolveInstagramImages(request: InstagramPublishRequest): { urls: string[]; alts: string[] } {
+  const urls: string[] = [];
+  const alts: string[] = [];
+  const list = request.imageUrls && request.imageUrls.length > 0 ? request.imageUrls : request.imageUrl ? [request.imageUrl] : [];
+  list.forEach((raw, i) => {
+    const u = normalizeDeliveryImageUrl(String(raw || '').trim());
+    if (!u) return;
+    urls.push(u);
+    alts.push(String(request.altTexts?.[i] ?? '').trim().slice(0, 1000));
+  });
+  return { urls, alts };
 }
 
 /** Throws a clear error for anything Instagram would reject, before any Graph call. */
@@ -107,11 +113,12 @@ export function validateInstagramRequest(request: InstagramPublishRequest, urls:
 }
 
 export async function publishInstagramPost(request: InstagramPublishRequest): Promise<{ postId: string | null }> {
-  const urls = resolveInstagramImageUrls(request);
+  const { urls, alts } = resolveInstagramImages(request);
   validateInstagramRequest(request, urls);
   await assertInstagramCompatibleImages(urls);
 
-  const altText = (request.altText || '').trim() || deriveAltText(request.caption || '');
+  const fallbackAlt = (request.altText || '').trim() || deriveAltText(request.caption || '');
+  const altFor = (i: number) => alts[i] || fallbackAlt;
 
   let containerId: string;
   if (urls.length === 1) {
@@ -120,10 +127,10 @@ export async function publishInstagramPost(request: InstagramPublishRequest): Pr
       request.instagramUserId,
       request.caption,
       urls[0]!,
-      altText,
+      altFor(0),
     );
   } else {
-    containerId = await createInstagramCarouselContainer(request, urls, altText);
+    containerId = await createInstagramCarouselContainer(request, urls, altFor);
   }
 
   await waitForContainerReady(containerId, request.accessToken);
@@ -152,7 +159,7 @@ export async function publishInstagramPost(request: InstagramPublishRequest): Pr
 async function createInstagramCarouselContainer(
   request: InstagramPublishRequest,
   imageUrls: string[],
-  altText?: string,
+  altFor: (index: number) => string | undefined,
 ): Promise<string> {
   const childIds = await Promise.all(
     imageUrls.map(async (imageUrl, index) => {
@@ -164,7 +171,7 @@ async function createInstagramCarouselContainer(
         body: JSON.stringify({
           image_url: imageUrl,
           is_carousel_item: true,
-          ...(altText ? { alt_text: altText } : {}),
+          ...(altFor(index) ? { alt_text: altFor(index) } : {}),
           access_token: request.accessToken,
         }),
       });

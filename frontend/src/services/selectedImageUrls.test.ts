@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getMaxImagesForChannel, moveSelectedUrl } from './selectedImageUrls';
+import { alignAltTexts, getMaxImagesForChannel, moveSelectedUrl, pruneAltByUrl } from './selectedImageUrls';
 
 describe('moveSelectedUrl', () => {
   it('moves right and left', () => {
@@ -20,5 +20,16 @@ describe('getMaxImagesForChannel', () => {
     expect(getMaxImagesForChannel('instagram')).toBe(10);
     expect(getMaxImagesForChannel('linkedin')).toBe(20);
     expect(getMaxImagesForChannel(undefined)).toBe(20);
+  });
+});
+
+describe('alignAltTexts / pruneAltByUrl', () => {
+  it('aligns alt texts by url index and returns undefined when none set', () => {
+    expect(alignAltTexts(['a', 'b', 'c'], { a: 'Alpha', c: '  Gamma  ' })).toEqual(['Alpha', '', 'Gamma']);
+    expect(alignAltTexts(['a'], {})).toBeUndefined();
+    expect(alignAltTexts(['a'], undefined)).toBeUndefined();
+  });
+  it('prunes entries for urls no longer selected', () => {
+    expect(pruneAltByUrl({ a: '1', b: '2' }, ['b'])).toEqual({ b: '2' });
   });
 });

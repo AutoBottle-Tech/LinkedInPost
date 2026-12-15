@@ -104,3 +104,24 @@ export function serializeRowImageUrls(urls: string[]): { selectedImageId: string
   }
   return { selectedImageId: cleaned[0], selectedImageUrlsJson: JSON.stringify(cleaned) };
 }
+
+/** Alt text per image URL (e.g. carousel slide descriptions). */
+export type ImageAltByUrl = Record<string, string>;
+
+/**
+ * Alt texts aligned by index with `urls` (same length), or `undefined` when none is set, so the
+ * publish payload stays unchanged for ordinary posts.
+ */
+export function alignAltTexts(urls: string[], altByUrl: ImageAltByUrl | null | undefined): string[] | undefined {
+  if (!altByUrl) return undefined;
+  const out = urls.map((u) => String(altByUrl[String(u || '').trim()] ?? '').replace(/\s+/g, ' ').trim());
+  return out.some(Boolean) ? out : undefined;
+}
+
+/** Keeps `altByUrl` entries for `urls` only (drops stale ones after images change). */
+export function pruneAltByUrl(altByUrl: ImageAltByUrl, urls: string[]): ImageAltByUrl {
+  const keep = new Set(urls.map((u) => String(u || '').trim()));
+  const out: ImageAltByUrl = {};
+  for (const [url, alt] of Object.entries(altByUrl)) if (keep.has(url)) out[url] = alt;
+  return out;
+}
