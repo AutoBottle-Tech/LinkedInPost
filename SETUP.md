@@ -256,3 +256,8 @@ export GOOGLE_CLOUD_STORAGE_PREFIX='linkedin-images'
 export DELETE_UNUSED_GENERATED_IMAGES='true'
 export LINKEDIN_ACCESS_TOKEN='...'
 ```
+
+## Migrations and optional local mocks
+
+* Apply all D1 migrations before deploying a new build; recent ones are `0011_carousel_plans.sql` (carousel persistence) and `0012_image_alt_texts.sql` (per-image alt text): `cd worker && npx wrangler d1 migrations apply linkedin-pipeline-db --remote`.
+* Optional worker env vars `INSTAGRAM_GRAPH_BASE`, `LINKEDIN_API_BASE`, `TELEGRAM_API_BASE`, `WHATSAPP_GRAPH_BASE`, `GEMINI_BASE` override the API hosts. Leave unset in production. For local UI testing run `node scripts/mock-channels.mjs 8799` and point them at the mock (see [docs/qa/MOCKS.md](docs/qa/MOCKS.md)).

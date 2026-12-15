@@ -29,7 +29,7 @@ INSERT OR REPLACE INTO pipeline_state (
   topic_delivery_channel, topic_generation_model,
   content_review_fingerprint, content_review_at, content_review_json,
   generation_run_id, pattern_id, pattern_name, pattern_rationale,
-  carousel_plans_json
+  carousel_plans_json, image_alt_texts_json
 ) VALUES (
   ?1, ?2, ?3, ?4, ?5, ?6, ?7,
   ?8, ?9, ?10, ?11,
@@ -40,7 +40,7 @@ INSERT OR REPLACE INTO pipeline_state (
   ?27, ?28,
   ?29, ?30, ?31,
   ?32, ?33, ?34, ?35,
-  ?36
+  ?36, ?37
 )
 `;
 
@@ -127,6 +127,7 @@ function bindPipelineInsert(stmt: D1PreparedStatement, userId: string, spreadshe
     c.pattern_name,   // ?34
     c.pattern_rationale, // ?35
     c.carousel_plans_json, // ?36
+    c.image_alt_texts_json, // ?37
   );
 }
 
@@ -377,6 +378,13 @@ export class PipelineStore {
   /** Persists the carousel plans JSON ('' clears) on the draft row. */
   async saveCarouselPlans(spreadsheetId: string, row: SheetRow, carouselPlansJson: string): Promise<SheetRow> {
     const next: SheetRow = { ...row, carouselPlansJson };
+    await this.upsertFull(spreadsheetId, next);
+    return next;
+  }
+
+  /** Persists per-image alt texts (JSON array aligned to selected image URLs; '' clears). */
+  async saveImageAltTexts(spreadsheetId: string, row: SheetRow, imageAltTextsJson: string): Promise<SheetRow> {
+    const next: SheetRow = { ...row, imageAltTextsJson };
     await this.upsertFull(spreadsheetId, next);
     return next;
   }
@@ -737,6 +745,7 @@ export class PipelineStore {
       patternName: row.pattern_name ?? '',
       patternRationale: row.pattern_rationale ?? '',
       carouselPlansJson: row.carousel_plans_json ?? '',
+      imageAltTextsJson: row.image_alt_texts_json ?? '',
     }));
   }
 
@@ -755,7 +764,7 @@ export class PipelineStore {
         '', '',
         '', null, '',
         '', '', '', '',
-        '',
+        '', '',
       )
       .run();
     return {

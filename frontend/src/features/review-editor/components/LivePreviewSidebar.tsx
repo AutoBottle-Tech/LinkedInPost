@@ -6,6 +6,7 @@ import { useReviewFlow } from '../../review/context/useReviewFlow';
 import { useReviewFlowEditor } from '../../review/context/ReviewFlowEditorContext';
 import { getChannelLabel } from '@/integrations/channels';
 import { PreviewChannelControl } from './PreviewChannelControl';
+import { SendTestMessageButton } from './SendTestMessageButton';
 import { CarouselPreview } from '../../carousel/CarouselPreview';
 import { useCarousel } from '../../carousel/useCarousel';
 import { isCarouselChannel } from '../../carousel/slideModel';
@@ -48,6 +49,7 @@ export function LivePreviewSidebar() {
           deliveryChannel={deliveryChannel}
           onChange={handleChannelChange}
         />
+        <SendTestMessageButton channel={previewChannel} />
         {previewOnly ? (
           <p className="px-1 text-[11px] leading-snug text-muted">
             Previewing {getChannelLabel(previewChannel)}. This post still publishes to {getChannelLabel(deliveryChannel)}.

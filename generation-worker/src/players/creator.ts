@@ -1,3 +1,4 @@
+import { joinList } from '../modules/_shared/safeText';
 import type { LlmRef } from '../llmFromWorker';
 import { generateLlmParsedJson } from '../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport, TextVariant } from '../types';
@@ -59,8 +60,8 @@ POST REQUIREMENTS:
 - Audience: ${report.audience || 'general professionals'}
 - Tone: ${report.tone || 'professional'}
 - Job-to-be-done: ${report.jtbd || 'not specified'}
-${report.mustInclude?.length ? `- Must include: ${report.mustInclude.join(', ')}` : ''}
-${report.mustAvoid?.length ? `- Must avoid: ${report.mustAvoid.join(', ')}` : ''}
+${joinList(report.mustInclude) ? `- Must include: ${joinList(report.mustInclude)}` : ''}
+${joinList(report.mustAvoid) ? `- Must avoid: ${joinList(report.mustAvoid)}` : ''}
 ${report.cta ? `- CTA: ${report.cta}` : ''}
 ${report.constraints ? `- Constraints: ${report.constraints}` : ''}
 

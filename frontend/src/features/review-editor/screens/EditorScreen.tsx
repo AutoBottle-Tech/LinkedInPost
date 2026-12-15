@@ -15,7 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useAlert } from '@/components/useAlert';
 import { friendlyError } from '../../review/context/friendlyError';
-import { getCounterInfo, getPublishReadiness } from '../publishReadiness';
+import { getCounterInfo, getPublishChecklist, getPublishReadiness } from '../publishReadiness';
 import { useNavigate } from 'react-router-dom';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { cn } from '@/lib/cn';
@@ -23,7 +23,10 @@ import { getChannelLabel } from '@/integrations/channels';
 import { ScheduledPublishBanner, rowMatchesPendingScheduledPublish } from '@/features/scheduled-publish';
 import { FEATURE_CONTENT_REVIEW } from '@/generated/features';
 import { CarouselProvider } from '../../carousel/CarouselProvider';
-import { FormatToggle } from '../../carousel/FormatToggle';
+import { useCarousel } from '../../carousel/useCarousel';
+import { carouselSignature } from '../../carousel/carouselContext';
+import { FormatTemplateBar } from '../components/FormatTemplateBar';
+import { PublishChecklist } from '../components/PublishChecklist';
 
 function ResizeHandle() {
   return (
@@ -65,6 +68,7 @@ function EditorScreenInner() {
     onAfterContentReview,
     previewChannel,
     isChannelConnected,
+    imageAltByUrl,
     lastSavedAt,
     setActiveWorkspacePanel,
   } = useReviewFlow();
@@ -138,6 +142,15 @@ function EditorScreenInner() {
     imageCount: selectedImageUrls.length,
     isChannelConnected,
   });
+  const carousel = useCarousel();
+  const checklist = getPublishChecklist({
+    channel: deliveryChannel,
+    text: editorText,
+    imageUrls: selectedImageUrls,
+    altByUrl: imageAltByUrl,
+    carouselPending: carousel.format === 'carousel' && carousel.slides.length > 0 && carousel.appliedSig !== carouselSignature(carousel.slides, carousel.aspect, carousel.themeId),
+    isChannelConnected,
+  });
   const blockers = readiness.filter((item) => !item.ok);
   const publishBlocked = blockers.length > 0;
   const blockedReason = blockers.map((item) => item.reason).join(' ');
@@ -175,7 +188,12 @@ function EditorScreenInner() {
       <h3 id="review-draft-editor-heading" className="sr-only">
         Draft editor
       </h3>
-      <FormatToggle channel={deliveryChannel} onCarouselChosen={() => setActiveWorkspacePanel('media')} />
+      <FormatTemplateBar
+        channel={deliveryChannel}
+        text={editorText}
+        onTextChange={setEditorText}
+        onCarouselChosen={() => setActiveWorkspacePanel('media')}
+      />
       <div className="min-h-[220px] flex-1 overflow-y-auto xl:min-h-[320px]">
       <DraftEditor
         value={editorText}
@@ -208,6 +226,7 @@ function EditorScreenInner() {
           </span>
         ) : null}
       </div>
+      {!(isPublished && !hasSheetVariants) ? <PublishChecklist items={checklist} channelLabel={channelLabel} /> : null}
     </section>
   );
 

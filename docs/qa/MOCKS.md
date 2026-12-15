@@ -13,15 +13,23 @@ Failure injection: `MOCK_FAIL=linkedin,instagram,telegram,llm node scripts/mock-
 `/img/...` serves a 1x1 PNG so image fetches work.
 
 ## Pointing the worker at it
-All base URLs are hardcoded `https://...` literals in worker/src (LinkedIn `integrations/linkedin/index.ts`, Instagram `GRAPH_BASE`,
-`integrations/telegram/index.ts`, `integrations/whatsapp/index.ts`, `llm/providers/gemini.ts`, OAuth exchanges in `index.ts`). Rather than
-edit each, `worker/src/dev-mocks/redirect-fetch.ts` provides `installMockFetch(url)`, which rewrites those hosts onto the mock.
-
-Proposed worker change (NOT applied; worker/ is owned elsewhere):
-1. `worker/src/index.ts`: add `MOCK_CHANNELS_URL?: string;` to `Env`, `import { installMockFetch } from './dev-mocks/redirect-fetch';`,
-   and as the first line of the default export `fetch(request, env, ctx)`: `installMockFetch(env.MOCK_CHANNELS_URL);` (no-op when unset).
-2. `worker/.dev.vars`: `MOCK_CHANNELS_URL=http://localhost:8799` (local only; never set in prod config).
-3. Keep a fake `GEMINI_API_KEY=fake` (see RUNBOOK) so the Gemini provider path is used. AI Draft via the GENERATION_WORKER binding remains absent locally.
+The integrations read optional env base URLs (`worker/src/integrations/config.ts`, applied via `configureIntegrationBases(env)`):
+`INSTAGRAM_GRAPH_BASE`, `LINKEDIN_API_BASE`, `TELEGRAM_API_BASE`, `WHATSAPP_GRAPH_BASE`, `GEMINI_BASE` (defaults are the real hosts).
+The mock routes on the first path segment, so set each base to `<mock>/<original host>` in `worker/.dev.vars`:
+```
+INSTAGRAM_GRAPH_BASE=http://localhost:8799/graph.instagram.com
+LINKEDIN_API_BASE=http://localhost:8799/api.linkedin.com
+TELEGRAM_API_BASE=http://localhost:8799/api.telegram.org
+WHATSAPP_GRAPH_BASE=http://localhost:8799/graph.facebook.com
+GEMINI_BASE=http://localhost:8799/generativelanguage.googleapis.com
+GEMINI_API_KEY=fake
+```
+Mocked: LinkedIn `rest/posts`, `rest/documents?action=initializeUpload` plus binary upload, `v2/assets`; Instagram container/publish; WhatsApp `/messages`
+(`MOCK_WA_WINDOW_CLOSED=1` rejects free-form sends with 131047 to exercise the template fallback); Telegram; Gemini.
+`/img/x.jpg` serves a JPEG, `/img/x.png` a PNG, `/pdf/x.pdf` a PDF; `/__log` includes JSON request bodies; `/__reset` clears the log.
+`worker/src/integrations/mock-channels.integration.test.mjs` starts the mock on a random port and runs the real integrations against it (part of `npm test`).
+Not env-driven yet: OAuth token/userinfo exchanges in `worker/src/index.ts` and `llm/providers/gemini.ts` (should use `integrationBase('GEMINI_BASE')`).
+`worker/src/dev-mocks/redirect-fetch.ts` (`installMockFetch(env.MOCK_CHANNELS_URL)`) remains an alternative for those hardcoded hosts.
 
 Limitations: browser OAuth authorize redirects are not mocked, only token/userinfo exchanges; seed connections with fake tokens instead.
 The mock does not validate payloads; unit tests with stubbed fetch remain the source of truth for contracts.

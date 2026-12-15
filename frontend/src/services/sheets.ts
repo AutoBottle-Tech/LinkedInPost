@@ -38,6 +38,8 @@ export interface SheetRow {
   topicGenerationModel?: string;
   /** JSON of persisted carousel slide plans (worker `saveCarouselPlans` / generation auto-save). */
   carouselPlansJson?: string;
+  /** JSON array of per-image alt texts aligned to `selectedImageUrlsJson` ('' = none). Saved via `saveImageAltTexts`. */
+  imageAltTextsJson?: string;
 }
 
 /** Columns L / M / T updated with variant slots when saving from the editor so the Topics preview matches. */

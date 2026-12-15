@@ -521,11 +521,16 @@ export function useReviewFlowActions(
     });
   };
 
+  // Synchronous re-entry guard: state-based `disabled` lags a render behind rapid double-clicks.
+  const publishGuard = useRef(false);
+
   const handleApprove = async (textOnly = false) => {
     if (!(editorText || '').trim()) {
       void showAlert({ title: 'Notice', description: 'Post text cannot be empty.' });
       return;
     }
+    if (publishGuard.current) return;
+    publishGuard.current = true;
 
     setSubmitting(true);
     try {
@@ -565,6 +570,7 @@ export function useReviewFlowActions(
       });
     } finally {
       setSubmitting(false);
+      publishGuard.current = false;
     }
   };
 
@@ -590,6 +596,8 @@ export function useReviewFlowActions(
       return;
     }
 
+    if (publishGuard.current) return;
+    publishGuard.current = true;
     const channelLabel = getChannelLabel(deliveryChannel);
     const scheduledForFuture = postTime !== '' && new Date(postTime).getTime() > Date.now();
     if (!scheduledForFuture && !options?.skipConfirm) {
@@ -600,6 +608,7 @@ export function useReviewFlowActions(
         cancelLabel: 'Cancel',
       });
       if (!confirmed) {
+        publishGuard.current = false;
         return;
       }
     }
@@ -649,6 +658,7 @@ export function useReviewFlowActions(
       });
     } finally {
       setPublishSubmitting(false);
+      publishGuard.current = false;
     }
   };
 

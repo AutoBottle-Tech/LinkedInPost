@@ -1,3 +1,4 @@
+import { joinList } from '../modules/_shared/safeText';
 import type { LlmRef } from '../llmFromWorker';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../llmFromWorker';
 import type { Env, RequirementReport, TextVariant } from '../types';
@@ -11,6 +12,45 @@ export interface CarouselSlide {
   headline: string;
   body: string;
   altText: string;
+  /** Short visual direction for the slide image/background (<= 100 chars). */
+  visualHint?: string;
+  /** Suggested accent color token (one of ACCENT_TOKENS). */
+  accentColor?: AccentToken;
+}
+
+export const ACCENT_TOKENS = ['primary', 'blue', 'teal', 'green', 'amber', 'orange', 'red', 'purple', 'neutral'] as const;
+export type AccentToken = (typeof ACCENT_TOKENS)[number];
+const ACCENT_SET = new Set<string>(ACCENT_TOKENS);
+const VISUAL_HINT_MAX = 100;
+
+export function normalizeAccent(v: unknown): AccentToken | undefined {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return ACCENT_SET.has(t) ? (t as AccentToken) : undefined;
+}
+
+const ROLE_ACCENT: Record<CarouselSlide['role'], AccentToken> = {
+  cover: 'primary',
+  context: 'blue',
+  content: 'teal',
+  recap: 'amber',
+  cta: 'orange',
+};
+
+const ROLE_VISUAL_HINT: Record<CarouselSlide['role'], string> = {
+  cover: 'Bold title slide, strong contrast, one focal shape or icon',
+  context: 'Simple scene-setting visual, calm background',
+  content: 'Clean diagram or single icon supporting the point',
+  recap: 'Checklist or numbered summary layout',
+  cta: 'Clear call-to-action, arrow or button shape, high contrast',
+};
+
+/** Fill missing visual direction with deterministic role-based defaults. */
+export function withSlideHints<T extends { role: CarouselSlide['role']; visualHint?: string; accentColor?: AccentToken }>(s: T): T & { visualHint: string; accentColor: AccentToken } {
+  return {
+    ...s,
+    visualHint: s.visualHint || ROLE_VISUAL_HINT[s.role],
+    accentColor: s.accentColor || ROLE_ACCENT[s.role],
+  };
 }
 
 export interface CarouselPlan {
@@ -31,7 +71,7 @@ export function supportsCarousel(channel: string): boolean {
 }
 
 interface LlmCarouselResponse {
-  slides?: Array<{ role?: string; headline?: unknown; body?: unknown; altText?: unknown }>;
+  slides?: Array<{ role?: string; headline?: unknown; body?: unknown; altText?: unknown; visualHint?: unknown; accentColor?: unknown }>;
   caption?: unknown;
 }
 
@@ -56,6 +96,8 @@ export function normalizeCarousel(
       headline: truncateAtBoundary(str(s?.headline), lim.headlineMax),
       body: truncateAtBoundary(str(s?.body), lim.bodyMax),
       altText: truncateAtBoundary(str(s?.altText), 120),
+      visualHint: truncateAtBoundary(str(s?.visualHint), VISUAL_HINT_MAX),
+      accentColor: normalizeAccent(s?.accentColor),
     }))
     .filter((s) => s.headline || s.body);
   if (slides.length < lim.minSlides) return null;
@@ -73,7 +115,7 @@ export function normalizeCarousel(
   if (!slides[lastIdx].headline) slides[lastIdx].headline = ctaText;
   for (let i = 1; i < lastIdx; i++) if (slides[i].role === 'cover' || slides[i].role === 'cta') slides[i].role = 'content';
 
-  const out: CarouselSlide[] = slides.map((s, i) => ({
+  const out: CarouselSlide[] = slides.map((s, i) => withSlideHints({
     index: i,
     ...s,
     altText: s.altText || [s.headline, s.body].filter(Boolean).join('. ').slice(0, 120),
@@ -92,19 +134,19 @@ export function fallbackCarousel(text: string, channel: string, cta: string): Om
   const middleMax = lim.maxSlides - 2;
   const middle = rest.slice(0, middleMax);
   const slides: CarouselSlide[] = [
-    { index: 0, role: 'cover', headline: truncateAtBoundary(hook.split('\n')[0], lim.headlineMax), body: '', altText: hook.slice(0, 120) },
+    withSlideHints({ index: 0, role: 'cover' as const, headline: truncateAtBoundary(hook.split('\n')[0], lim.headlineMax), body: '', altText: hook.slice(0, 120) }),
     ...middle.map((m, i): CarouselSlide => {
       const [first, ...more] = m.split('\n');
       const body = more.join(' ').trim();
-      return {
+      return withSlideHints({
         index: i + 1,
-        role: 'content',
+        role: 'content' as const,
         headline: truncateAtBoundary(first, lim.headlineMax),
         body: truncateAtBoundary(body, lim.bodyMax),
         altText: m.slice(0, 120),
-      };
+      });
     }),
-    { index: middle.length + 1, role: 'cta', headline: cta, body: '', altText: cta },
+    withSlideHints({ index: middle.length + 1, role: 'cta' as const, headline: cta, body: '', altText: cta }),
   ];
   return { channel: channel.toLowerCase(), slides, caption: truncateAtBoundary(clean, 600) };
 }
@@ -134,13 +176,14 @@ BRIEF:
 - Audience: ${report.audience || 'general professionals'}
 - Tone: ${report.tone || 'professional'}
 - CTA: ${cta}
-${report.mustAvoid?.length ? `- Must avoid: ${report.mustAvoid.join(', ')}` : ''}
+${joinList(report.mustAvoid) ? `- Must avoid: ${joinList(report.mustAvoid)}` : ''}
 
+Pick a visualHint and an accentColor per slide (consistent palette, vary sparingly).
 Produce ${lim.minSlides + 2}-${lim.maxSlides - 1} slides. Headline <= ${lim.headlineMax} chars, body <= ${lim.bodyMax} chars (cover has no body). First slide role "cover", last slide role "cta".
 
 Return ONLY JSON:
 {
-  "slides": [ { "role": "cover|context|content|recap|cta", "headline": "...", "body": "...", "altText": "..." } ],
+  "slides": [ { "role": "cover|context|content|recap|cta", "headline": "...", "body": "...", "altText": "...", "visualHint": "<=100 chars: what the slide image should show", "accentColor": "${ACCENT_TOKENS.join('|')}" } ],
   "caption": "<${channel === 'instagram' ? 'caption: hook line, 1-2 lines of context, CTA; no hashtags' : 'short commentary teasing the document, ends with a question; no links'}>"
 }`;
     try {

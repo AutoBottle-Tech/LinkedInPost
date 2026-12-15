@@ -1,9 +1,11 @@
 import { publishInstagramPost } from './integrations/instagram';
-import { publishLinkedInPost } from './integrations/linkedin';
+import { publishLinkedInPost, publishLinkedInDocument } from './integrations/linkedin';
+import { configureIntegrationBases } from './integrations/config';
 import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media';
-import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
-import { sendWhatsAppMessage } from './integrations/whatsapp';
-import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
+import { sendTelegramTestMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
+import { sendTelegramMessage } from './integrations/telegram';
+import { sendWhatsAppMessage, sendWhatsAppTestMessage } from './integrations/whatsapp';
+import { sendGmailMessage, sendGmailTestMessage, GmailAuthError } from './integrations/gmail';
 import {
   createRenderJobCore,
   handleCreateRenderJob,
@@ -49,7 +51,7 @@ import { listSocialIntegrations, deleteSocialIntegration, upsertSocialIntegratio
 import { getUsageSummary } from './db/llm-usage';
 import { parseRowImageUrls, serializeRowImageUrls } from './media/selectedImageUrls';
 import { deleteTopicRow } from './persistence/deleteTopicRow';
-import { resolvePublishImages } from './media/publishImages';
+import { resolvePublishImages, serializeAltTexts } from './media/publishImages';
 import { tryResolveDevGoogleAuthBypassSession } from './plugins/dev-google-auth-bypass';
 import { GOOGLE_MODEL_DEFAULT, resolveAllowedGoogleModelIds, resolveEffectiveGoogleModel } from './google-model-policy';
 import { shareFileWithUser } from './google/drivePermissions';
@@ -139,6 +141,13 @@ export interface Env {
   GENERATION_WORKER_SECRET?: string;
   WHATSAPP_PHONE_NUMBER_ID?: string;
   WHATSAPP_ACCESS_TOKEN?: string;
+  /** Optional API base URL overrides (default to the real hosts) so scripts/mock-channels.mjs can stand in locally. */
+  INSTAGRAM_GRAPH_BASE?: string;
+  LINKEDIN_API_BASE?: string;
+  TELEGRAM_API_BASE?: string;
+  WHATSAPP_GRAPH_BASE?: string;
+  WHATSAPP_TEMPLATE_NAME?: string;
+  GEMINI_BASE?: string;
   /** Local only (.dev.vars): overrides CONFIG_KV spreadsheetId when preview KV has no config */
   DEV_SPREADSHEET_ID?: string;
   /** Optional: override the base URL used for OAuth redirect URIs (e.g. https://my-worker.example.com). Must match the registered redirect URI in each provider's developer console. */
@@ -540,6 +549,10 @@ interface DraftImageUploadResult {
   imageUrl: string;
 }
 
+interface DraftDocumentUploadResult {
+  documentUrl: string;
+}
+
 interface DraftImagePromoteResult {
   imageUrl: string;
 }
@@ -610,6 +623,7 @@ function newsSnapshotMaxAgeDaysFromEnv(env: Env): number | undefined {
 
 export default {
   async fetch(request, env): Promise<Response> {
+    configureIntegrationBases(env);
     const corsHeaders = buildCorsHeaders(request, env);
     const url = new URL(request.url);
 
@@ -708,6 +722,7 @@ export default {
     }
   },
   scheduled(_event, env, ctx) {
+    configureIntegrationBases(env);
     ctx.waitUntil(
       sweepStaleJobs(env.PIPELINE_DB, Math.floor(Date.now() / 1000), staleJobSecondsFromEnv(env.RENDER_STALE_MINUTES))
         .then(async (n) => {
@@ -1197,7 +1212,7 @@ async function dispatchAction(
     case 'updateRowStatus':
       return pipeline.updateRowStatus(
         storedConfig.spreadsheetId,
-        coerceSheetRow(payload.row),
+        await withAltTextsPreserved(pipeline, sheets, storedConfig.spreadsheetId, coerceSheetRow(payload.row), payload),
         String(payload.status || ''),
         String(payload.selectedText || ''),
         String(payload.selectedImageId || ''),
@@ -1348,6 +1363,12 @@ async function dispatchAction(
       return promoteDraftImageUrl(env, payload);
     case 'uploadDraftImage':
       return uploadDraftImage(env, payload);
+    case 'uploadDraftDocument':
+      return uploadDraftDocument(env, payload);
+    case 'saveImageAltTexts':
+      return saveImageAltTexts(pipeline, sheets, storedConfig.spreadsheetId, payload);
+    case 'sendTestMessage':
+      return sendTestMessage(env, session, storedConfig, payload);
     case 'triggerGithubAction':
       return triggerGithubAction(env, storedConfig, payload);
     case 'publishContent':
@@ -1721,7 +1742,7 @@ function ensureAdmin(session: VerifiedSession): void {
 }
 
 /** Sheet-backed lookup with D1 fallback (mirrors getRows) so D1-only/dev workspaces work. */
-async function findRowForCarouselImpl(
+export async function findRowForCarouselImpl(
   pipeline: PipelineStore,
   sheets: SheetsGateway,
   spreadsheetId: string,
@@ -1735,6 +1756,34 @@ async function findRowForCarouselImpl(
     }
   }
   return (await pipeline.getRowsByUserId()).find((r) => r.topicId === topicId) ?? null;
+}
+
+/**
+ * Alt texts live on the row but older clients do not send them back. Apply `payload.imageAltTextsJson`/`altTexts`
+ * when given; otherwise keep what is stored so a status change never wipes saved alt text.
+ */
+export async function withAltTextsPreserved(
+  pipeline: PipelineStore,
+  sheets: SheetsGateway,
+  spreadsheetId: string,
+  row: SheetRow,
+  payload: Record<string, unknown>,
+): Promise<SheetRow> {
+  if (Array.isArray(payload.altTexts)) {
+    const n = parseRowImageUrls({
+      selectedImageId: String(payload.selectedImageId || ''),
+      selectedImageUrlsJson: String(payload.selectedImageUrlsJson ?? ''),
+    }).length;
+    return { ...row, imageAltTextsJson: serializeAltTexts(payload.altTexts, n > 0 ? n : payload.altTexts.length) };
+  }
+  if (typeof payload.imageAltTextsJson === 'string') return { ...row, imageAltTextsJson: payload.imageAltTextsJson };
+  if (typeof row.imageAltTextsJson === 'string') return row;
+  try {
+    const stored = await findRowForCarouselImpl(pipeline, sheets, spreadsheetId, String(row.topicId || ''));
+    return { ...row, imageAltTextsJson: stored?.imageAltTextsJson ?? '' };
+  } catch {
+    return row;
+  }
 }
 
 export function coerceSheetRow(value: unknown): SheetRow {
@@ -3347,6 +3396,7 @@ async function triggerGithubAction(env: Env, config: StoredConfig, payload: Reco
 }
 
 export async function executeScheduledPublish(env: Env, task: ScheduledPublishTask): Promise<void> {
+  configureIntegrationBases(env);
   const config = await loadStoredConfig(env);
   ensureSpreadsheetConfigured(config);
 
@@ -3390,6 +3440,8 @@ export async function executeScheduledPublish(env: Env, task: ScheduledPublishTa
       channel: task.channel || 'linkedin',
       recipientId: task.recipientId,
       message: row.selectedText,
+      documentUrl: task.documentUrl,
+      documentTitle: task.documentTitle,
       isScheduledExecution: true,
     },
     sheets,
@@ -3421,6 +3473,8 @@ async function publishContent(
     : normalizePhoneNumber(rawRecipientId);
   const message = String(payload.message || row.selectedText || '').trim();
   const { urls: imageUrls, altTexts: imageAltTexts } = resolvePublishImages(payload, row);
+  const documentUrl = channel === 'linkedin' ? String(payload.documentUrl || '').trim() : '';
+  const documentTitle = String(payload.documentTitle || '').trim().slice(0, 400) || row.topic || 'Document';
   const publishedAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
 
   async function markPublishedForChannel(): Promise<void> {
@@ -3440,6 +3494,19 @@ async function publishContent(
     throw new Error('Approved content text is empty. Approve or edit the draft before sending it.');
   }
 
+  // Immediate publish accepts altTexts in the payload; remember them on the row so later publishes reuse them.
+  if (!payload.isScheduledExecution && Array.isArray(payload.altTexts) && imageUrls.length > 0) {
+    const serialized = serializeAltTexts(imageAltTexts, imageUrls.length);
+    if (serialized !== String(row.imageAltTextsJson || '')) {
+      try {
+        const saved = await pipeline.saveImageAltTexts(config.spreadsheetId, row, serialized);
+        row.imageAltTextsJson = saved.imageAltTextsJson;
+      } catch (e) {
+        console.error('[publishContent] saving alt texts failed:', e);
+      }
+    }
+  }
+
   if (channel === 'instagram' && imageUrls.length === 0) {
     throw new Error('Instagram posts need at least one image. Add or generate an image, then try again.');
   }
@@ -3456,6 +3523,8 @@ async function publishContent(
       channel,
       recipientId: recipientId || undefined,
       userId,
+      documentUrl: documentUrl || undefined,
+      documentTitle: documentUrl ? documentTitle : undefined,
     });
     return {
       success: true,
@@ -3597,14 +3666,22 @@ async function publishContent(
 
     let publishResult: Awaited<ReturnType<typeof publishLinkedInPost>>;
     try {
-      publishResult = await publishLinkedInPost({
-        accessToken: linkedinAccessToken,
-        personUrn: linkedinPersonUrn!,
-        text: message,
-        imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
-        imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
-        altTexts: imageAltTexts,
-      });
+      publishResult = documentUrl
+        ? await publishLinkedInDocument({
+            accessToken: linkedinAccessToken,
+            personUrn: linkedinPersonUrn!,
+            text: message,
+            documentUrl,
+            documentTitle,
+          })
+        : await publishLinkedInPost({
+            accessToken: linkedinAccessToken,
+            personUrn: linkedinPersonUrn!,
+            text: message,
+            imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
+            imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+            altTexts: imageAltTexts,
+          });
     } catch (error) {
       if (isAuthRejection(error, 'LinkedInAuthError') || /\b401\b/.test(error instanceof Error ? error.message : '')) {
         if (userId) await markSocialIntegrationNeedsReauth(env.PIPELINE_DB, userId, 'linkedin').catch(() => undefined);
@@ -3798,6 +3875,7 @@ async function publishContent(
     text: message,
     imageUrl: imageUrls.length === 1 ? imageUrls[0] : undefined,
     imageUrls: imageUrls.length > 1 ? imageUrls : undefined,
+    template: env.WHATSAPP_TEMPLATE_NAME ? { name: env.WHATSAPP_TEMPLATE_NAME, bodyParams: [message] } : undefined,
   });
 
   await markPublishedForChannel();
@@ -4294,6 +4372,9 @@ function guessFileExtension(contentType: string, fileName = ''): string {
   if (normalizedType.includes('webp')) {
     return '.webp';
   }
+  if (normalizedType.includes('pdf')) {
+    return '.pdf';
+  }
   if (normalizedType.includes('gif')) {
     return '.gif';
   }
@@ -4446,6 +4527,111 @@ async function uploadDraftImage(env: Env, payload: Record<string, unknown>): Pro
 
   const imageUrl = await uploadBytesToGcs(env, gcsObjectPrefixFromTopicId(topicId), 1, decoded.bytes, contentType, fileName);
   return { imageUrl };
+}
+
+const MAX_DRAFT_DOCUMENT_BYTES = 25 * 1024 * 1024;
+
+/** Stores a PDF (LinkedIn native document carousel) in the same storage path as draft images. */
+export async function uploadDraftDocument(env: Env, payload: Record<string, unknown>): Promise<DraftDocumentUploadResult> {
+  const topicId = String(payload.topicId || '').trim();
+  const fileName = String(payload.fileName || '').trim();
+  const dataUrl = String(payload.dataUrl || '').trim();
+  if (!topicId) throw new Error('topicId is required to upload a document.');
+  if (!dataUrl) throw new Error('Missing uploaded document payload.');
+  const decoded = decodeDataUrl(dataUrl);
+  const contentType = (decoded.contentType || String(payload.contentType || '')).toLowerCase();
+  if (contentType !== 'application/pdf') {
+    throw new Error('Only PDF documents are supported.');
+  }
+  if (decoded.bytes.byteLength > MAX_DRAFT_DOCUMENT_BYTES) {
+    throw new Error('That PDF is too large. Keep it under 25 MB.');
+  }
+  const documentUrl = await uploadBytesToGcs(env, gcsObjectPrefixFromTopicId(topicId), 1, decoded.bytes, contentType, fileName || 'carousel.pdf');
+  return { documentUrl };
+}
+
+/** Persists per-image alt texts (aligned to the row's selected image URLs) on the draft row. */
+export async function saveImageAltTexts(
+  pipeline: PipelineStore,
+  sheets: SheetsGateway,
+  spreadsheetId: string,
+  payload: Record<string, unknown>,
+): Promise<SheetRow> {
+  const topicId = String(payload.topicId || '').trim();
+  if (!topicId) throw new Error('topicId is required.');
+  if (!Array.isArray(payload.altTexts)) throw new Error('altTexts must be an array of strings.');
+  const row = await findRowForCarouselImpl(pipeline, sheets, spreadsheetId, topicId);
+  if (!row) throw new Error(`Row not found for topicId: ${topicId}`);
+  const urlCount = parseRowImageUrls(row).length;
+  const serialized = serializeAltTexts(payload.altTexts, urlCount > 0 ? urlCount : payload.altTexts.length);
+  return pipeline.saveImageAltTexts(spreadsheetId, row, serialized);
+}
+
+
+
+/** Sends a short, clearly labelled test message to the channel's configured destination. */
+export async function sendTestMessage(
+  env: Env,
+  session: VerifiedSession,
+  config: StoredConfig,
+  payload: Record<string, unknown>,
+): Promise<{ ok: true }> {
+  const channel = String(payload.channel || '').trim().toLowerCase();
+  const text = String(payload.text || '').trim() || undefined;
+  if (channel === 'telegram') {
+    const chatId = normalizeTelegramChatId(String(payload.recipientId || config.telegramRecipients[0]?.chatId || ''));
+    if (!chatId) {
+      throw new AppError('CHANNEL_NOT_CONNECTED', 'Add a Telegram chat ID on the Connections page first.');
+    }
+    const botToken = await resolveTelegramBotToken(env, config);
+    await sendTelegramTestMessage({ botToken, chatId, text });
+    return { ok: true };
+  }
+  if (channel === 'whatsapp') {
+    const to = normalizePhoneNumber(String(payload.recipientId || config.whatsappRecipients[0]?.phoneNumber || ''));
+    if (!to) {
+      throw new AppError('CHANNEL_NOT_CONNECTED', 'Add a WhatsApp recipient on the Connections page first.');
+    }
+    if (!config.whatsappPhoneNumberId || (!config.whatsappAccessTokenCiphertext && !config.whatsappAccessToken)) {
+      throw new AppError('CHANNEL_NOT_CONNECTED', 'WhatsApp is not connected yet. Connect it on the Connections page.');
+    }
+    const accessToken = config.whatsappAccessTokenCiphertext
+      ? await decryptSecret(config.whatsappAccessTokenCiphertext, requireSecretEncryptionKey(env), WHATSAPP_TOKEN_REAUTH_MESSAGE)
+      : String(config.whatsappAccessToken || '').trim();
+    await sendWhatsAppTestMessage({ accessToken, phoneNumberId: config.whatsappPhoneNumberId, to, text });
+    return { ok: true };
+  }
+  if (channel === 'gmail') {
+    let accessToken = '';
+    const userGmail = await getSocialIntegration(env.PIPELINE_DB, session.userId, 'gmail');
+    if (userGmail && !userGmail.needs_reauth) {
+      try {
+        accessToken = await decryptSecret(userGmail.access_token_enc, requireSecretEncryptionKey(env), 'Gmail token could not be decrypted.');
+      } catch {
+        accessToken = '';
+      }
+    }
+    if (!accessToken) {
+      if (config.gmailAccessTokenCiphertext) {
+        accessToken = await decryptSecret(config.gmailAccessTokenCiphertext, requireSecretEncryptionKey(env), GMAIL_TOKEN_REAUTH_MESSAGE);
+      } else {
+        accessToken = String(config.gmailAccessToken || '').trim();
+      }
+    }
+    if (!accessToken) {
+      throw new AppError('CHANNEL_NOT_CONNECTED', 'Gmail is not connected yet. Connect it on the Connections page.');
+    }
+    try {
+      await sendGmailTestMessage({ accessToken, to: session.email, text });
+    } catch (error) {
+      if (error instanceof GmailAuthError) {
+        throw new AppError('TOKEN_EXPIRED', 'Your Gmail connection has expired. Reconnect Gmail on the Connections page and try again.');
+      }
+      throw error;
+    }
+    return { ok: true };
+  }
+  throw new Error('channel must be one of: telegram, whatsapp, gmail.');
 }
 
 function sanitizeDownloadFileName(fileName: string, contentType: string): string {

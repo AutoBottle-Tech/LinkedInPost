@@ -408,7 +408,7 @@ export function DashboardQueue({
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
         <div
-          className="flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          className="flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]"
           role="group"
           aria-label="Filter topics by status"
         >

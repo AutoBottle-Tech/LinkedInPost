@@ -4,6 +4,7 @@ import { useWorkspaceChrome } from './WorkspaceChromeContext';
 import { type WorkspaceNavPage } from './AppSidebar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { ThemeToggle } from './ThemeToggle';
 
 const PAGE_TITLES: Record<WorkspaceNavPage, string> = {
   topics: 'Topics',
@@ -226,6 +227,7 @@ export function WorkspaceHeader({
           <RefreshCw className={clsx('h-3.5 w-3.5 shrink-0', queueLoading && 'animate-spin')} aria-hidden />
           <span className="hidden lg:inline">Refresh</span>
         </Button>
+        <ThemeToggle />
         <Button
           type="button"
           variant="secondary"
