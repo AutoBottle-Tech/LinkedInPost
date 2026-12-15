@@ -1,8 +1,8 @@
 import os
 import sys
 import json
-import json5
 import datetime
+import time
 import mimetypes
 import re
 from urllib.parse import quote, urlparse
@@ -364,12 +364,15 @@ def delete_unused_gcs_images(storage_bucket, image_urls, selected_image_url):
     if not storage_bucket or not DELETE_UNUSED_GENERATED_IMAGES:
         return set()
 
-    selected = (selected_image_url or '').strip()
+    if isinstance(selected_image_url, (list, tuple, set)):
+        selected = {(u or '').strip() for u in selected_image_url}
+    else:
+        selected = {(selected_image_url or '').strip()}
     deleted_urls = set()
 
     for image_url in image_urls:
         candidate = (image_url or '').strip()
-        if not candidate or candidate == selected:
+        if not candidate or candidate in selected:
             continue
 
         bucket_name, object_name = parse_gcs_object_reference(candidate)
@@ -873,48 +876,161 @@ def fetch_and_upload_images(storage_bucket, topic, num_images=4, image_queries=N
 # ==========================================
 # 3. LINKEDIN PUBLISHING
 # ==========================================
-def post_to_linkedin(text, image_url):
-    """Posts to LinkedIn with an optional image."""
-    print("Posting to LinkedIn...")
-    # Register image if URL provided (simplified for text-only first, then image)
-    # Note: Full LinkedIn Image posting requires registering the upload, uploading bytes, then creating post.
-    # For a robust solution using an image URL, you often need to download it and upload to LinkedIn.
-    
-    post_url = "https://api.linkedin.com/v2/ugcPosts"
+LINKEDIN_API_BASE = 'https://api.linkedin.com/v2'
+LINKEDIN_MAX_TEXT_CHARS = 3000
+LINKEDIN_MAX_IMAGES = 9
+LINKEDIN_HTTP_TIMEOUT = 60
+LINKEDIN_RETRY_STATUSES = {429, 500, 502, 503, 504}
+LINKEDIN_MAX_ATTEMPTS = 3
+LINKEDIN_RETRY_SLEEP_SECONDS = 2
+
+
+def parse_selected_image_urls(row):
+    """Image URLs to attach (carousel order). Mirrors worker parseRowImageUrls: JSON list first, then single id."""
+    raw = (row.get('selectedImageUrlsJson') or '').strip()
+    urls = []
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            for item in parsed:
+                u = str(item or '').strip()
+                if u and u not in urls:
+                    urls.append(u)
+    if not urls:
+        single = (row.get('selectedImageId') or '').strip()
+        if single:
+            urls = [single]
+    return urls[:LINKEDIN_MAX_IMAGES]
+
+
+def _linkedin_headers(content_type='application/json'):
     headers = {
-        "Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}",
-        "X-Restli-Protocol-Version": "2.0.0",
-        "Content-Type": "application/json",
+        'Authorization': f'Bearer {LINKEDIN_ACCESS_TOKEN}',
+        'X-Restli-Protocol-Version': '2.0.0',
     }
-    
-    # Simple text post payload
-    payload = {
-        "author": LINKEDIN_PERSON_URN,
-        "lifecycleState": "PUBLISHED",
-        "specificContent": {
-            "com.linkedin.ugc.ShareContent": {
-                "shareCommentary": {
-                    "text": text
-                },
-                "shareMediaCategory": "NONE"
-            }
-        },
-        "visibility": {
-            "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"
+    if content_type:
+        headers['Content-Type'] = content_type
+    return headers
+
+
+def _request_with_retry(method, url, **kwargs):
+    """requests.request with a timeout and bounded retry on 429/5xx and connection errors."""
+    kwargs.setdefault('timeout', LINKEDIN_HTTP_TIMEOUT)
+    last_error = None
+    for attempt in range(1, LINKEDIN_MAX_ATTEMPTS + 1):
+        try:
+            response = requests.request(method, url, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            last_error = error
+            response = None
+        if response is not None and response.status_code not in LINKEDIN_RETRY_STATUSES:
+            return response
+        if attempt < LINKEDIN_MAX_ATTEMPTS:
+            time.sleep(LINKEDIN_RETRY_SLEEP_SECONDS * attempt)
+        elif response is not None:
+            return response
+    raise last_error
+
+
+def upload_image_to_linkedin(image_url):
+    """Register an upload, push the image bytes, and return the LinkedIn asset URN."""
+    register_payload = {
+        'registerUploadRequest': {
+            'recipes': ['urn:li:digitalmediaRecipe:feedshare-image'],
+            'owner': LINKEDIN_PERSON_URN,
+            'serviceRelationships': [
+                {'relationshipType': 'OWNER', 'identifier': 'urn:li:userGeneratedContent'}
+            ],
         }
     }
-    
-    # If dealing with images, we would change shareMediaCategory to IMAGE and add media array.
-    # (Leaving image attachment on LinkedIn out for simplicity, but it can be added here)
-    
-    response = requests.post(post_url, headers=headers, json=payload)
+    reg = _request_with_retry(
+        'POST', f'{LINKEDIN_API_BASE}/assets?action=registerUpload',
+        headers=_linkedin_headers(), json=register_payload,
+    )
+    if not reg.ok:
+        raise RuntimeError(f'LinkedIn registerUpload failed ({reg.status_code}): {reg.text[:500]}')
+    value = (reg.json() or {}).get('value') or {}
+    asset = value.get('asset')
+    upload_url = (
+        ((value.get('uploadMechanism') or {})
+         .get('com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest') or {})
+        .get('uploadUrl')
+    )
+    if not asset or not upload_url:
+        raise RuntimeError('LinkedIn registerUpload response missing asset or uploadUrl.')
+
+    download = requests.get(image_url, timeout=30)
+    download.raise_for_status()
+    content_type = (download.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+    if content_type and not content_type.startswith('image/'):
+        raise RuntimeError(f'Image URL {image_url} returned non-image content: {content_type}')
+
+    put = _request_with_retry(
+        'PUT', upload_url, data=download.content,
+        headers={'Authorization': f'Bearer {LINKEDIN_ACCESS_TOKEN}',
+                 'Content-Type': content_type or 'application/octet-stream'},
+    )
+    if not put.ok:
+        raise RuntimeError(f'LinkedIn image upload failed ({put.status_code}): {put.text[:500]}')
+    return asset
+
+
+def post_to_linkedin(text, image_urls=None):
+    """Publish to LinkedIn (text, single image, or multi-image). Returns True only when LinkedIn confirmed (201).
+
+    ``image_urls`` may be a URL string or a list of URLs. If any requested image cannot be uploaded the
+    post is NOT published (returns False) so the row can be retried instead of silently going out text-only.
+    """
+    if isinstance(image_urls, str):
+        image_urls = [image_urls]
+    image_urls = [u.strip() for u in (image_urls or []) if isinstance(u, str) and u.strip()]
+    text = (text or '').strip()
+    if not text:
+        print('Refusing to post empty text to LinkedIn.')
+        return False
+    if len(text) > LINKEDIN_MAX_TEXT_CHARS:
+        print(f'Post text is {len(text)} chars, over the LinkedIn limit of {LINKEDIN_MAX_TEXT_CHARS}. Not posting.')
+        return False
+
+    print("Posting to LinkedIn...")
+    media = []
+    try:
+        for url in image_urls[:LINKEDIN_MAX_IMAGES]:
+            media.append({'status': 'READY', 'media': upload_image_to_linkedin(url)})
+    except (requests.RequestException, RuntimeError, ValueError) as error:
+        print(f'LinkedIn image upload failed; post not published: {error}')
+        return False
+
+    share_content = {
+        'shareCommentary': {'text': text},
+        'shareMediaCategory': 'IMAGE' if media else 'NONE',
+    }
+    if media:
+        share_content['media'] = media
+    payload = {
+        'author': LINKEDIN_PERSON_URN,
+        'lifecycleState': 'PUBLISHED',
+        'specificContent': {'com.linkedin.ugc.ShareContent': share_content},
+        'visibility': {'com.linkedin.ugc.MemberNetworkVisibility': 'PUBLIC'},
+    }
+    try:
+        # Not retried on 5xx: a retry after an ambiguous failure could double-post.
+        response = requests.post(
+            f'{LINKEDIN_API_BASE}/ugcPosts', headers=_linkedin_headers(),
+            json=payload, timeout=LINKEDIN_HTTP_TIMEOUT,
+        )
+    except requests.RequestException as error:
+        print(f'Failed to post to LinkedIn: {error}')
+        return False
     if response.status_code == 201:
         print("Successfully posted to LinkedIn!")
         return True
-    else:
-        print(f"Failed to post to LinkedIn: {response.status_code}")
-        print(response.text)
-        return False
+    print(f"Failed to post to LinkedIn: {response.status_code}")
+    print(response.text)
+    return False
 
 # ==========================================
 # 4. GOOGLE DOCS LOGGING
@@ -1230,7 +1346,16 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                 should_post = timing.should_publish_now
                 if should_post:
                     print(f"Time to post topic: {topic}")
-                    success = post_to_linkedin(selected_text, selected_image_id)
+                    # Resolve everything needed to record the publish BEFORE posting, so a lookup
+                    # failure cannot leave a live post that is never marked Published (-> duplicate).
+                    topic_row_index = resolve_topic_row_index_from_merge(sheets_service, row, key)
+                    if topic_row_index <= 0:
+                        raise ValueError(f"Unable to resolve Topics row index for '{topic}' on '{date_str}'.")
+                    tid_final = topic_id or topic_id_for_topic_date(sheets_service, topic, date_str)
+                    if not tid_final:
+                        raise ValueError(f"Missing topicId for '{topic}' on '{date_str}'.")
+
+                    success = post_to_linkedin(selected_text, parse_selected_image_urls(row))
 
                     if success:
                         log_to_google_doc(docs_service, topic, selected_text)
@@ -1241,21 +1366,15 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                             row.get('imageLink3') or '',
                             row.get('imageLink4') or '',
                         ]
-                        deleted_urls = delete_unused_gcs_images(storage_bucket, image_urls, selected_image_id)
+                        deleted_urls = delete_unused_gcs_images(
+                            storage_bucket, image_urls, parse_selected_image_urls(row)
+                        )
 
                         row_list = linkedin_d1.merged_dict_to_sheet_row_14(row)
                         published_row = clear_deleted_image_slots(row_list, deleted_urls)
                         published_row[2] = 'Published'
 
-                        topic_row_index = resolve_topic_row_index_from_merge(sheets_service, row, key)
-                        if topic_row_index <= 0:
-                            raise ValueError(f"Unable to resolve Topics row index for '{topic}' on '{date_str}'.")
-
                         pub_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime('%Y-%m-%dT%H:%M:%SZ')
-                        tid_final = topic_id or topic_id_for_topic_date(sheets_service, topic, date_str)
-                        if not tid_final:
-                            raise ValueError(f"Missing topicId for '{topic}' on '{date_str}'.")
-
                         base_for_publish = {**row, 'topicId': tid_final}
                         upsert_payload = linkedin_d1.upsert_row_after_publish(
                             base_for_publish, published_row, topic_row_index, pub_at
@@ -1278,7 +1397,7 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
                                 })
                             else:
                                 post_appends.append(published_row)
-            except ValueError as err:
+            except Exception as err:  # one bad row must not abort the rest of the queue
                 print(f"Publish step error for '{topic}': {err}")
 
     if (TARGET_TOPIC or TARGET_DATE) and not target_found:

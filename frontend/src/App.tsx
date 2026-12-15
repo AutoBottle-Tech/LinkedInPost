@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { BrowserRouter, useLocation, useNavigate, Routes, Route, Navigate } from 'react-router-dom'
 import { LogOut, Share2, Sparkles, TableProperties } from 'lucide-react'
 import { googleLogout } from '@react-oauth/google'
 import { GoogleLoginButton } from './components/GoogleLoginButton'
 import { Button } from '@/components/ui/button'
-import { Dashboard } from './components/dashboard'
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { useAlert } from './components/useAlert'
 import { WorkspaceShell } from './components/workspace/WorkspaceShell'
 import { type WorkspaceNavPage } from './components/workspace/AppSidebar'
 import { BackendApi, isAuthErrorMessage, type AppSession, type SocialIntegration } from './services/backendApi'
@@ -30,10 +30,29 @@ import {
   isActiveDevGoogleAuthBypassToken,
   isDevGoogleAuthBypassEnabled,
 } from './plugins/dev-google-auth-bypass'
-import { OnboardingModal } from './features/onboarding/OnboardingModal'
-import { PrivacyPolicy } from './components/PrivacyPolicy'
 import { LegalFooterLinks } from './components/LegalFooterLinks'
-import { TermsOfServicePage } from './pages/TermsOfServicePage'
+
+const Dashboard = lazy(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
+const OnboardingModal = lazy(() =>
+  import('./features/onboarding/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+)
+const PrivacyPolicy = lazy(() => import('./components/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })))
+const TermsOfServicePage = lazy(() =>
+  import('./pages/TermsOfServicePage').then((m) => ({ default: m.TermsOfServicePage })),
+)
+
+function RouteFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[40vh] w-full flex-1 flex-col items-center justify-center gap-3 text-muted"
+    >
+      <span className="h-7 w-7 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
+      <span className="text-sm">Loading…</span>
+    </div>
+  )
+}
 import {
   POST_LOGIN_REDIRECT_KEY,
   shouldCapturePathForPostLogin,
@@ -52,6 +71,22 @@ function readInitialIdToken(): string | null {
     return null
   }
 }
+
+const WORKSPACE_NAV_PATHS: Record<WorkspaceNavPage, string> = {
+  topics: WORKSPACE_PATHS.topics,
+  settings: WORKSPACE_PATHS.settings,
+  rules: WORKSPACE_PATHS.rules,
+  campaign: WORKSPACE_PATHS.campaign,
+  usage: WORKSPACE_PATHS.usage,
+  connections: WORKSPACE_PATHS.connections,
+  videos: WORKSPACE_PATHS.videos,
+}
+const WORKSPACE_PAGE_TITLES: Partial<Record<WorkspaceNavPage, string>> = {
+  usage: 'Usage',
+  connections: 'Connections',
+  videos: 'Videos',
+}
+const CALENDAR_PATH = '/calendar'
 
 type LlmProviderCatalog = Array<{ id: LlmProviderId; name: string; models: GoogleModelOption[] }>;
 
@@ -86,23 +121,32 @@ function WorkspaceSession({
 }) {
   const location = useLocation()
   const path = normalizeWorkspacePathname(location.pathname)
-  const workspacePage: WorkspaceNavPage = path.startsWith(WORKSPACE_PATHS.settings)
-    ? 'settings'
-    : path.startsWith(WORKSPACE_PATHS.rules)
-      ? 'rules'
-      : path.startsWith(WORKSPACE_PATHS.campaign)
-        ? 'campaign'
-        : path.startsWith(WORKSPACE_PATHS.usage)
-          ? 'usage'
-          : path.startsWith(WORKSPACE_PATHS.videos)
-            ? 'videos'
-            : 'topics'
+  const workspacePage: WorkspaceNavPage =
+    (Object.keys(WORKSPACE_NAV_PATHS) as WorkspaceNavPage[]).find(
+      (page) => page !== 'topics' && path.startsWith(WORKSPACE_NAV_PATHS[page]),
+    ) ?? 'topics'
+  const { showToast } = useAlert()
+  const navigate = useNavigate()
+  const isKnownPath =
+    path === '/' ||
+    Object.values(WORKSPACE_NAV_PATHS).some((p) => path === p || path.startsWith(`${p}/`)) ||
+    path === CALENDAR_PATH
   const lockMainScroll = isWorkspaceTopicReviewPath(location.pathname)
   const autoCollapseMainSidebar = isTopicEditorWorkspacePath(location.pathname)
 
   useEffect(() => {
-    document.title = getWorkspaceDocumentTitle(location.pathname)
-  }, [location.pathname])
+    const base = getWorkspaceDocumentTitle(location.pathname)
+    const extra = WORKSPACE_PAGE_TITLES[workspacePage]
+    document.title = base === 'Channel Bot' && extra ? `${extra} — Channel Bot` : base
+  }, [location.pathname, workspacePage])
+
+  useEffect(() => {
+    if (path === CALENDAR_PATH) {
+      navigate(`${WORKSPACE_PATHS.topics}?view=calendar`, { replace: true })
+    } else if (!isKnownPath) {
+      showToast({ message: `Page not found: ${path}. Showing Topics instead.`, tone: 'info' })
+    }
+  }, [path, isKnownPath, navigate, showToast])
 
   return (
     <WorkspaceShell
@@ -117,6 +161,7 @@ function WorkspaceSession({
         setErrorMessage('')
       }}
     >
+      <Suspense fallback={<RouteFallback />}>
       <Dashboard
         idToken={idToken}
         session={session}
@@ -133,6 +178,7 @@ function WorkspaceSession({
         }}
         onAuthExpired={onAuthExpired}
       />
+      </Suspense>
     </WorkspaceShell>
   )
 }
@@ -238,7 +284,6 @@ function App() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   useEffect(() => {
     if (!idToken) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSession(null)
       setLoading(false)
       return
@@ -375,6 +420,7 @@ function App() {
     <AlertProvider>
       <BrowserRouter {...(routerBasename ? { basename: routerBasename } : {})}>
         <PostLoginDeepLinkRestore idToken={idToken} session={session} />
+        <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/terms" element={<TermsOfServicePage />} />
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
@@ -418,6 +464,7 @@ function App() {
                 {idToken && session ? (
                   <>
                   {showOnboarding && (
+                    <Suspense fallback={null}>
                     <OnboardingModal
                       integrations={integrations}
                       onConnect={handleConnect}
@@ -425,6 +472,7 @@ function App() {
                       onComplete={handleCompleteOnboarding}
                       connecting={connecting}
                     />
+                    </Suspense>
                   )}
                   <WorkspaceSession
                     idToken={idToken}
@@ -563,6 +611,7 @@ function App() {
             }
           />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AlertProvider>
     </ErrorBoundary>

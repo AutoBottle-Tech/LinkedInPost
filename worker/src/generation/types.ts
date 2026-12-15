@@ -52,6 +52,8 @@ export interface SheetRow {
   patternName?: string;
   /** Rationale for pattern selection. */
   patternRationale?: string;
+  /** JSON array of CarouselPlanEntry (generation-worker carousel planner output). Empty when none. */
+  carouselPlansJson?: string;
 }
 
 export interface PostTemplate {

@@ -39,7 +39,7 @@ export async function relateImages(
     effectiveLlmRef = { provider: 'gemini', model: 'gemini-2.0-flash' };
   }
 
-  const prompt = `You are a visual content strategist. Given a LinkedIn post and its pattern, create image search guidance.
+  const prompt = `You are a visual content strategist. Given a ${report.channel} post and its pattern, create image search guidance.
 
 POST TEXT (first 400 chars):
 ${primaryVariant.text.slice(0, 400)}
@@ -72,9 +72,11 @@ Return JSON with this exact shape:
     });
 
     return {
-      visualBrief: result.visualBrief ?? '',
-      searchKeywords: Array.isArray(result.searchKeywords) ? result.searchKeywords : hintKeywords,
-      genPrompts: Array.isArray(result.genPrompts) ? result.genPrompts : [],
+      visualBrief: typeof result.visualBrief === 'string' ? result.visualBrief : '',
+      searchKeywords: Array.isArray(result.searchKeywords) && result.searchKeywords.some((k) => typeof k === 'string' && k.trim())
+        ? result.searchKeywords.filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        : hintKeywords,
+      genPrompts: Array.isArray(result.genPrompts) ? result.genPrompts.filter((g): g is string => typeof g === 'string' && g.trim().length > 0) : [],
     };
   } catch {
     return {

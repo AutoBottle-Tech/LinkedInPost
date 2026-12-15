@@ -203,3 +203,36 @@ export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer
     contentType,
   };
 }
+
+export const INSTAGRAM_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Pre-flight check that every URL is a JPEG under 8MB (Instagram Graph requirement).
+ * HEAD failures (network, 405, missing headers) are tolerated: we only fail on a
+ * positive signal that the file is not a JPEG or is too large.
+ */
+export async function assertInstagramCompatibleImages(urls: string[]): Promise<void> {
+  await Promise.all(
+    urls.map(async (url, index) => {
+      let response: Response;
+      try {
+        response = await fetch(url, { method: 'HEAD', redirect: 'follow' });
+      } catch {
+        return;
+      }
+      if (!response || !response.ok) {
+        return;
+      }
+      const contentType = (response.headers.get('content-type') || '').toLowerCase().split(';')[0]!.trim();
+      const length = Number(response.headers.get('content-length') || 0);
+      const slide = `Slide ${index + 1}`;
+      if (contentType.startsWith('image/') && contentType !== 'image/jpeg' && contentType !== 'image/jpg') {
+        const kind = contentType.replace('image/', '').toUpperCase();
+        throw new Error(`${slide} is a ${kind}; Instagram needs JPEG. Re-export the image as JPEG.`);
+      }
+      if (Number.isFinite(length) && length > INSTAGRAM_MAX_IMAGE_BYTES) {
+        throw new Error(`${slide} is larger than 8MB; Instagram rejects images over 8MB.`);
+      }
+    }),
+  );
+}

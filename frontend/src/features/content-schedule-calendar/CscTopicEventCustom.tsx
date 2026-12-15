@@ -1,5 +1,7 @@
+import type { CSSProperties } from 'react';
 import type { CalendarEvent } from '@schedule-x/calendar';
 import { cn } from '@/lib/cn';
+import { ChannelIcon } from './ChannelIcon';
 
 const KNOWN_CALENDAR_COLORS = new Set([
   'pending',
@@ -38,6 +40,9 @@ function CscTopicEventInner({ calendarEvent, variant }: InnerProps) {
   const color = calendarColorName(calendarEvent.calendarId);
   const title = (calendarEvent.title ?? '').trim() || '(no title)';
 
+  const channel = typeof calendarEvent.channel === 'string' ? calendarEvent.channel : '';
+  const noTime = calendarEvent.noTime === true;
+
   let timeLabel: string | null = null;
   if (
     calendarEvent.start instanceof Temporal.ZonedDateTime &&
@@ -50,18 +55,23 @@ function CscTopicEventInner({ calendarEvent, variant }: InnerProps) {
     }
   }
 
+  if (noTime && variant !== 'month') timeLabel = '(no time)';
+
   return (
     <div
+      title={title}
       className={cn(
         'csc-topic-event-root box-border flex h-full min-h-0 min-w-0 flex-1 items-center gap-1 rounded-[inherit] border-l-[3px] px-1 py-px',
         variant === 'time' && 'py-0.5',
       )}
       style={{
+        ['--csc-dot' as string]: `var(--sx-color-${color})`,
         borderLeftColor: `var(--sx-color-${color})`,
         backgroundColor: `var(--sx-color-${color}-container)`,
         color: `var(--sx-color-on-${color}-container)`,
-      }}
+      } as CSSProperties}
     >
+      {channel ? <ChannelIcon channel={channel} className="csc-event-icon size-3.5 text-[7px]" /> : null}
       {timeLabel ? (
         <span
           className={cn(
@@ -74,7 +84,7 @@ function CscTopicEventInner({ calendarEvent, variant }: InnerProps) {
       ) : null}
       <span
         className={cn(
-          'min-w-0 flex-1 truncate text-left text-[0.65rem] font-semibold leading-tight',
+          'csc-event-title min-w-0 flex-1 truncate text-left text-[0.65rem] font-semibold leading-tight',
           variant === 'time' && 'text-[0.7rem]',
         )}
         title={title}

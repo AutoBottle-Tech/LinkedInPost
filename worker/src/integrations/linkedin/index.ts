@@ -3,6 +3,47 @@ import { fetchImageAsset } from '../media';
 /** Pinned LinkedIn REST API product version (required for `rest/posts` MultiImage). See Microsoft Learn versioning. */
 export const LINKEDIN_REST_API_VERSION = '202502';
 
+export const LINKEDIN_MAX_TEXT_CHARS = 3000;
+export const LINKEDIN_MAX_IMAGES = 20;
+
+/** Access token rejected (HTTP 401). Callers should mark the connection needs_reauth. */
+export class LinkedInAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LinkedInAuthError';
+  }
+}
+
+/**
+ * Backslash-escape LinkedIn "little text" reserved characters so commentary is not
+ * truncated or mis-parsed. #hashtags are left intact.
+ */
+export function escapeLinkedInCommentary(text: string): string {
+  return String(text ?? '').replace(/[\\()\[\]{}<>@|~_*]/g, '\\$&');
+}
+
+function altTextFor(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const first = clean.split(/(?<=[.!?])\s/)[0] || clean;
+  return (first || 'Image').slice(0, 120);
+}
+
+function validateLinkedInRequest(text: string, imageCount: number): void {
+  if (text.length > LINKEDIN_MAX_TEXT_CHARS) {
+    throw new Error(`LinkedIn posts are limited to ${LINKEDIN_MAX_TEXT_CHARS} characters (you have ${text.length}).`);
+  }
+  if (imageCount > LINKEDIN_MAX_IMAGES) {
+    throw new Error(`LinkedIn allows 1 to ${LINKEDIN_MAX_IMAGES} images (you have ${imageCount}).`);
+  }
+}
+
+async function failLinkedIn(response: Response, message: string): Promise<never> {
+  if (response.status === 401) {
+    throw new LinkedInAuthError('LinkedIn access token expired or was revoked. Reconnect LinkedIn in Settings.');
+  }
+  throw new Error(message);
+}
+
 export interface LinkedInPublishRequest {
   accessToken: string;
   personUrn: string;
@@ -11,6 +52,8 @@ export interface LinkedInPublishRequest {
   imageUrl?: string;
   /** Multiple images: uses Posts API `multiImage` (2–20). Single image still uses `ugcPosts`. */
   imageUrls?: string[];
+  /** Optional per-image alt text aligned with the image list; blank entries fall back to text-derived alt. */
+  altTexts?: string[];
 }
 
 interface LinkedInPublishResponse {
@@ -31,17 +74,27 @@ interface LinkedInRegisterUploadResponse {
   message?: string;
 }
 
-function normalizeImageList(imageUrl: string | undefined, imageUrls: string[] | undefined): string[] {
-  const fromArray = (imageUrls || []).map((u) => String(u || '').trim()).filter(Boolean);
-  if (fromArray.length > 0) {
-    return fromArray;
-  }
-  const single = String(imageUrl || '').trim();
-  return single ? [single] : [];
+function normalizeImageList(
+  imageUrl: string | undefined,
+  imageUrls: string[] | undefined,
+  altTexts: string[] | undefined,
+): { urls: string[]; alts: string[] } {
+  const source = (imageUrls || []).some((u) => String(u || '').trim()) ? imageUrls! : imageUrl ? [imageUrl] : [];
+  const urls: string[] = [];
+  const alts: string[] = [];
+  source.forEach((raw, i) => {
+    const u = String(raw || '').trim();
+    if (!u) return;
+    urls.push(u);
+    alts.push(String(altTexts?.[i] ?? '').replace(/\s+/g, ' ').trim().slice(0, 4086));
+  });
+  return { urls, alts };
 }
 
 export async function publishLinkedInPost(request: LinkedInPublishRequest): Promise<{ postId: string | null }> {
-  const urls = normalizeImageList(request.imageUrl, request.imageUrls);
+  const { urls, alts } = normalizeImageList(request.imageUrl, request.imageUrls, request.altTexts);
+  validateLinkedInRequest(request.text, urls.length);
+  const altText = altTextFor(request.text);
 
   if (urls.length > 1) {
     const assets = await Promise.all(
@@ -58,7 +111,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
       },
       body: JSON.stringify({
         author: request.personUrn,
-        commentary: request.text,
+        commentary: escapeLinkedInCommentary(request.text),
         visibility: 'PUBLIC',
         distribution: {
           feedDistribution: 'MAIN_FEED',
@@ -69,9 +122,9 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
         isReshareDisabledByAuthor: false,
         content: {
           multiImage: {
-            images: assets.map((a) => ({
+            images: assets.map((a, i) => ({
               id: a.asset,
-              altText: request.text.slice(0, 120),
+              altText: alts[i] || altText,
             })),
           },
         },
@@ -86,7 +139,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
         payload?.errors?.[0]?.message ||
         response.statusText ||
         String(response.status);
-      throw new Error(`LinkedIn publish failed: ${message}`);
+      await failLinkedIn(response, `LinkedIn publish failed: ${message}`);
     }
 
     const postId = postIdHeader ? decodeURIComponent(postIdHeader.trim()) : payload?.id || null;
@@ -108,7 +161,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
       specificContent: {
         'com.linkedin.ugc.ShareContent': {
           shareCommentary: {
-            text: request.text,
+            text: escapeLinkedInCommentary(request.text),
           },
           shareMediaCategory: media ? 'IMAGE' : 'NONE',
           ...(media
@@ -118,7 +171,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
                     status: 'READY',
                     media: media.asset,
                     title: {
-                      text: 'Approved image',
+                      text: alts[0] || altText,
                     },
                     description: {
                       text: request.text.slice(0, 200),
@@ -138,7 +191,7 @@ export async function publishLinkedInPost(request: LinkedInPublishRequest): Prom
   const payload = (await response.json().catch(() => null)) as LinkedInPublishResponse | null;
   if (!response.ok) {
     const message = payload?.message || response.statusText || response.status;
-    throw new Error(`LinkedIn publish failed: ${message}`);
+    await failLinkedIn(response, `LinkedIn publish failed: ${message}`);
   }
 
   return {
@@ -170,7 +223,7 @@ async function uploadLinkedInImage(accessToken: string, personUrn: string, image
 
   const registerPayload = (await registerResponse.json().catch(() => null)) as LinkedInRegisterUploadResponse | null;
   if (!registerResponse.ok) {
-    throw new Error(`LinkedIn image registration failed: ${registerPayload?.message || registerResponse.status}`);
+    await failLinkedIn(registerResponse, `LinkedIn image registration failed: ${registerPayload?.message || registerResponse.status}`);
   }
 
   const asset = registerPayload?.value?.asset || '';

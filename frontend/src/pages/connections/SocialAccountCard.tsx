@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import type { SocialIntegration } from '@/services/backendApi';
 
@@ -11,6 +12,10 @@ interface SocialAccountCardProps {
   connecting: boolean;
   /** Optional — shown for Telegram/WhatsApp instead of OAuth name */
   configuredLabel?: string;
+  /** Token-based channels (Telegram/WhatsApp): connected state comes from Worker config and setup happens in Settings. */
+  tokenConnected?: boolean;
+  /** Settings deep-link for token channels. When set, the card shows "Set up" / "Manage" instead of OAuth actions. */
+  setupHref?: string;
 }
 
 function LinkedInLogo({ className }: { className?: string }) {
@@ -77,15 +82,18 @@ export function SocialAccountCard({
   onDisconnect,
   connecting,
   configuredLabel,
+  tokenConnected,
+  setupHref,
 }: SocialAccountCardProps) {
-  const isConnected = Boolean(integration);
+  const isTokenChannel = Boolean(setupHref);
+  const isConnected = isTokenChannel ? Boolean(tokenConnected) : Boolean(integration);
   const needsReauth = integration?.needsReauth ?? false;
   const displayName = integration?.displayName || configuredLabel || '';
 
   let statusLabel = 'Not connected';
   let statusClass = 'bg-slate-100 text-slate-500';
   if (isConnected && needsReauth) {
-    statusLabel = 'Needs reauth';
+    statusLabel = `Reconnect ${label}`;
     statusClass = 'bg-amber-100 text-amber-700';
   } else if (isConnected) {
     statusLabel = 'Connected';
@@ -138,7 +146,14 @@ export function SocialAccountCard({
 
       {/* Actions */}
       <div className="flex gap-2">
-        {!isConnected ? (
+        {isTokenChannel ? (
+          <Link
+            to={setupHref ?? '/settings'}
+            className="inline-flex h-9 flex-1 items-center justify-center rounded-lg border border-border bg-white px-3 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1"
+          >
+            {isConnected ? 'Manage in Settings' : 'Set up'}
+          </Link>
+        ) : !isConnected ? (
           <Button
             variant="primary"
             size="sm"
@@ -158,7 +173,7 @@ export function SocialAccountCard({
                 disabled={connecting}
                 className="flex-1 cursor-pointer bg-amber-500 hover:bg-amber-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Re-authorize
+                Reconnect {label}
               </Button>
             )}
             <Button

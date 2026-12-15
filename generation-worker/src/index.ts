@@ -11,12 +11,9 @@ import {
 import type { Env } from './types';
 import { getLlmProviderCatalog, resolveGenerationWorkerLlmRef } from './llmFromWorker';
 
+// Service-binding only: no CORS headers (browsers must never call this worker directly).
 function corsHeaders(): HeadersInit {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  };
+  return {};
 }
 
 function json(data: unknown, status = 200): Response {
@@ -34,11 +31,38 @@ function badRequest(message: string): Response {
   return json({ error: message }, 400);
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+/** Fails closed when WORKER_SHARED_SECRET is missing, unless ALLOW_INSECURE_DEV='true' (local dev only). */
 function checkAuth(request: Request, env: Env): boolean {
   const secret = String(env.WORKER_SHARED_SECRET ?? '').trim();
-  if (!secret) return true;
-  const auth = request.headers.get('Authorization') ?? '';
-  return auth === `Bearer ${secret}` || auth === secret;
+  if (!secret) return String(env.ALLOW_INSECURE_DEV ?? '').trim() === 'true';
+  const auth = (request.headers.get('Authorization') ?? '').trim();
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : auth;
+  return timingSafeEqual(token, secret);
+}
+
+/** Map a provider/pipeline error to a safe client payload (never echoes raw provider bodies). */
+function generationFailure(e: unknown): Response {
+  const raw = String(e);
+  let code = 'GENERATION_FAILED';
+  let message = 'Generation failed. Please try again.';
+  if (/\b429\b|rate.?limit|quota/i.test(raw)) {
+    code = 'LLM_RATE_LIMITED';
+    message = 'The AI provider is rate limiting requests. Try again shortly.';
+  } else if (/\b400\b.*(api.?key|key not valid|invalid)|api.?key.*(invalid|not valid)|\b401\b|\b403\b/i.test(raw)) {
+    code = 'LLM_KEY_INVALID';
+    message = 'The AI provider rejected the API key. Check the configured key.';
+  }
+  return json({ error: 'generation_failed', code, message }, 500);
 }
 
 type ParseResult<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -51,8 +75,8 @@ async function parseBody<T>(
     const raw = await request.json();
     const data = schema.parse(raw);
     return { ok: true, data };
-  } catch (e) {
-    return { ok: false, error: String(e) };
+  } catch {
+    return { ok: false, error: 'Invalid request body' };
   }
 }
 
@@ -96,7 +120,8 @@ export default {
         return json({ providers: catalog });
       } catch (e) {
         console.log(`[${new Date().toISOString()}] LLM/CATALOG ERROR after ${Date.now() - startTime}ms: ${e}`);
-        return json({ error: String(e) }, 500);
+        console.log(`ERROR: ${String(e).substring(0, 500)}`);
+        return json({ error: 'internal_error', message: 'Request failed.' }, 500);
       }
     }
 
@@ -120,10 +145,9 @@ export default {
         console.log(`[${new Date().toISOString()}] GENERATE: Pipeline complete after ${Date.now() - startTime}ms`);
         return json(result);
       } catch (e) {
-        const errorMsg = String(e);
         console.log(`[${new Date().toISOString()}] GENERATE: PIPELINE ERROR after ${Date.now() - startTime}ms`);
-        console.log(`ERROR DETAILS: ${errorMsg.substring(0, 500)}`);
-        return json({ error: errorMsg }, 500);
+        console.log(`ERROR DETAILS: ${String(e).substring(0, 500)}`);
+        return generationFailure(e);
       }
     }
 
@@ -145,7 +169,8 @@ export default {
         const id = await saveFeedback(env.GEN_DB, parsed.data, patternId);
         return json({ id, ok: true });
       } catch (e) {
-        return json({ error: String(e) }, 500);
+        console.log(`ERROR: ${String(e).substring(0, 500)}`);
+        return json({ error: 'internal_error', message: 'Request failed.' }, 500);
       }
     }
 
@@ -161,7 +186,8 @@ export default {
         const finder = await findPattern(repo, report, env, llmRef);
         return json({ requirementReport: report, ...finder });
       } catch (e) {
-        return json({ error: String(e) }, 500);
+        console.log(`ERROR: ${String(e).substring(0, 500)}`);
+        return json({ error: 'internal_error', message: 'Request failed.' }, 500);
       }
     }
 

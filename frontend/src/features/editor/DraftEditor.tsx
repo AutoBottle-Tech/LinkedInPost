@@ -6,6 +6,7 @@ import {
   DraftTextareaWithHighlight,
   ScopeModeToolbar,
   type FormattingAction,
+  getEffectiveScope,
   normalizeSelection,
 } from '@/features/draft-selection-target';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -34,10 +35,10 @@ interface DraftEditorProps {
   className?: string;
 }
 
-const FORMATTING_ACTIONS: Array<{ id: FormattingAction; label: string; icon: typeof ScanSearch }> = [
-  { id: 'tighten-spacing', label: 'Tighten spacing', icon: ScanSearch },
-  { id: 'bulletize', label: 'Bulletize', icon: List },
-  { id: 'emphasize', label: 'Unicode emphasis', icon: Highlighter },
+const FORMATTING_ACTIONS: Array<{ id: FormattingAction; label: string; hint: string; icon: typeof ScanSearch }> = [
+  { id: 'tighten-spacing', label: 'Tighten spacing', hint: 'Remove extra blank lines and spaces', icon: ScanSearch },
+  { id: 'bulletize', label: 'Bulletize', hint: 'Turn lines into bullet points', icon: List },
+  { id: 'emphasize', label: 'Bold text', hint: 'Bold the selected text', icon: Highlighter },
 ];
 
 const MAX_EDITOR_HISTORY = 100;
@@ -65,7 +66,7 @@ export function DraftEditor({
   const [, bumpHistoryUi] = useReducer((n: number) => n + 1, 0);
 
   if (historyRef.current === null) {
-    historyRef.current = [{ value, start: value.length, end: value.length }]; // eslint-disable-line react-hooks/refs
+    historyRef.current = [{ value, start: value.length, end: value.length }];
     historyIndexRef.current = 0; // eslint-disable-line react-hooks/refs
   }
 
@@ -182,6 +183,10 @@ export function DraftEditor({
   const taText = compact ? 'px-3 py-3 text-sm leading-6' : 'px-5 py-4 text-base leading-7';
   const fmtIcon = compact ? 'h-3.5 w-3.5' : 'h-4 w-4';
   const fmtBtn = compact ? 'p-1.5' : 'p-2';
+  const hasSelection = getEffectiveScope(preferredScope, selection) === 'selection';
+  const actionDisabled = (id: FormattingAction) => id === 'emphasize' && !hasSelection;
+  const actionTitle = (id: FormattingAction, label: string, hint: string) =>
+    actionDisabled(id) ? 'Select text to emphasize' : `${label}: ${hint}`;
 
   const undoRedoCompact = (
     <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Undo and redo">
@@ -216,18 +221,20 @@ export function DraftEditor({
 
   const formatToolbarCompact = (
     <div className="flex shrink-0 items-center gap-0.5" role="toolbar" aria-label="Formatting">
-      {FORMATTING_ACTIONS.map(({ id, label, icon: Icon }) => (
+      {FORMATTING_ACTIONS.map(({ id, label, hint, icon: Icon }) => (
         <Button
           key={id}
           type="button"
           variant="ghost"
           size="inline"
-          title={label}
+          title={actionTitle(id, label, hint)}
+          aria-label={label}
+          disabled={actionDisabled(id)}
           onClick={() => onFormatting(id)}
-          className={`inline-flex cursor-pointer items-center justify-center rounded-lg font-semibold text-ink transition-all duration-200 hover:bg-violet-100/50 hover:text-primary hover:shadow-md active:scale-95 active:shadow-sm focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1 ${fmtBtn}`}
+          className={`inline-flex cursor-pointer items-center justify-center rounded-lg font-semibold text-ink transition-all duration-200 hover:bg-violet-100/50 hover:text-primary hover:shadow-md active:scale-95 active:shadow-sm focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1 disabled:pointer-events-auto disabled:cursor-not-allowed disabled:opacity-40 ${fmtBtn}`}
         >
           <Icon className={fmtIcon} aria-hidden />
-          <span className="sr-only">{label}</span>
+          <span className="hidden text-xs xl:inline">{label}</span>
         </Button>
       ))}
     </div>
@@ -282,8 +289,8 @@ export function DraftEditor({
         sideOffset={6}
         className="mt-1 grid min-w-[220px] max-w-[min(100vw-2rem,280px)] gap-0.5"
       >
-        {FORMATTING_ACTIONS.map(({ id, label, icon: Icon }) => (
-          <DropdownMenuItem key={id} onClick={() => onFormatting(id)}>
+        {FORMATTING_ACTIONS.map(({ id, label, hint, icon: Icon }) => (
+          <DropdownMenuItem key={id} title={actionTitle(id, label, hint)} disabled={actionDisabled(id)} onClick={() => onFormatting(id)}>
             <Icon className="h-4 w-4" />
             {label}
           </DropdownMenuItem>

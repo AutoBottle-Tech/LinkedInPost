@@ -10,9 +10,34 @@ export interface WhatsAppSendRequest {
   imageUrls?: string[];
 }
 
+export const WHATSAPP_CAPTION_LIMIT = 1024;
+export const WHATSAPP_TEXT_LIMIT = 4096;
+
+/** Converts Markdown **bold** to WhatsApp *bold*. Pure function. */
+export function markdownToWhatsApp(text: string): string {
+  return String(text ?? '').replace(/\*\*([^*\n](?:[^*\n]|\*(?!\*))*?)\*\*/g, '*$1*');
+}
+
+/** Maps WhatsApp Graph errors to actionable messages. */
+export function formatWhatsAppError(error: { message?: string; code?: number } | undefined, status: number): string {
+  const code = error?.code;
+  const message = String(error?.message || '').trim();
+  if (code === 190) {
+    return 'WhatsApp access token expired. Reconnect WhatsApp in Settings.';
+  }
+  if (code === 131047) {
+    return 'Recipient must message your number first (24h window).';
+  }
+  if (code === 131030) {
+    return 'That phone number is not in the allowed recipient list for this WhatsApp account.';
+  }
+  return message || `WhatsApp delivery failed with status ${status}.`;
+}
+
 interface WhatsAppGraphResponse {
   error?: {
     message?: string;
+    code?: number;
   };
   messages?: Array<{
     id?: string;
@@ -45,7 +70,7 @@ async function postWhatsAppMessage(
 
   const payload = (await response.json().catch(() => null)) as WhatsAppGraphResponse | null;
   if (!response.ok) {
-    throw new Error(payload?.error?.message || `WhatsApp delivery failed with status ${response.status}.`);
+    throw new Error(formatWhatsAppError(payload?.error, response.status));
   }
 
   return payload?.messages?.[0]?.id || null;
@@ -60,17 +85,19 @@ export async function sendWhatsAppMessage(request: WhatsAppSendRequest): Promise
       to: request.to,
       type: 'text',
       text: {
-        body: request.text,
+        body: markdownToWhatsApp(request.text),
         preview_url: true,
       },
     });
     return { messageId: lastId };
   }
 
+  const text = markdownToWhatsApp(request.text || '');
+  const captionFits = text.length <= WHATSAPP_CAPTION_LIMIT;
   let lastId: string | null = null;
   for (let i = 0; i < urls.length; i += 1) {
     const link = urls[i]!;
-    const caption = i === 0 ? request.text : '';
+    const caption = i === 0 && captionFits ? text : '';
     lastId = await postWhatsAppMessage(request, {
       messaging_product: 'whatsapp',
       to: request.to,
@@ -86,5 +113,30 @@ export async function sendWhatsAppMessage(request: WhatsAppSendRequest): Promise
     });
   }
 
+  if (!captionFits) {
+    for (const chunk of chunkWhatsAppText(text)) {
+      lastId = await postWhatsAppMessage(request, {
+        messaging_product: 'whatsapp',
+        to: request.to,
+        type: 'text',
+        text: { body: chunk, preview_url: true },
+      });
+    }
+  }
+
   return { messageId: lastId };
+}
+
+function chunkWhatsAppText(text: string): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > WHATSAPP_TEXT_LIMIT) {
+    const window = rest.slice(0, WHATSAPP_TEXT_LIMIT);
+    let cut = Math.max(window.lastIndexOf('\n'), window.lastIndexOf(' '));
+    if (cut < WHATSAPP_TEXT_LIMIT * 0.5) cut = WHATSAPP_TEXT_LIMIT;
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.trim()) out.push(rest);
+  return out;
 }

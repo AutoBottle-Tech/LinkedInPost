@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ContentReviewReport } from './types';
+import { reviewCouldNotRun } from './reviewState';
 
 interface ContentReviewIndicatorProps {
   reviewJson?: string;
@@ -25,7 +26,11 @@ export function ContentReviewIndicator({ reviewJson, onClick }: ContentReviewInd
   let colorClass: string;
   let ariaLabel: string;
 
-  if (overallVerdict === 'pass') {
+  if (reviewCouldNotRun(report)) {
+    icon = '–';
+    colorClass = 'text-slate-500 bg-slate-50 border-slate-200 hover:bg-slate-100';
+    ariaLabel = 'Content review: check could not run';
+  } else if (overallVerdict === 'pass') {
     icon = '✓';
     colorClass = 'text-emerald-600 bg-emerald-50 border-emerald-200 hover:bg-emerald-100';
     ariaLabel = 'Content review: pass';

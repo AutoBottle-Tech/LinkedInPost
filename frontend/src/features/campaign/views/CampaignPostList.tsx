@@ -32,34 +32,34 @@ export function CampaignPostList({
       {posts.map((p, i) => (
         <li
           key={p._rowId ?? `post-${i}`}
-          className={`flex gap-3 px-3 py-3 text-sm transition-colors duration-100 ${selectedIndices.has(i) ? 'bg-indigo-50/60' : 'bg-white hover:bg-slate-50/70'}`}
+          className={`flex gap-3 px-3 py-3 text-sm transition-colors duration-100 ${selectedIndices.has(i) ? 'bg-primary/10/60' : 'bg-white hover:bg-slate-50/70'}`}
         >
           <label className="mt-0.5 flex shrink-0 cursor-pointer items-start pt-px">
             <input
               type="checkbox"
               checked={selectedIndices.has(i)}
               onChange={() => onToggleSelect(i)}
-              className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="size-4 rounded border-slate-300 text-primary focus:ring-primary"
               aria-label={`Select ${p.topic || `post ${i + 1}`}`}
             />
           </label>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span className="font-semibold text-slate-900">{p.topic}</span>
-              <span className="text-xs tabular-nums text-slate-400">{p.date}{p.postTime ? ` · ${p.postTime}` : ''}</span>
+              <span className="text-xs tabular-nums text-muted">{p.date}{p.postTime ? ` · ${p.postTime}` : ''}</span>
               {p.channels?.map((c) => (
-                <Badge key={c} variant="secondary" className="text-[10px] font-medium">
+                <Badge key={c} variant="secondary" className="text-xs font-medium">
                   {c}
                 </Badge>
               ))}
             </div>
-            <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-500">{previewBody(p)}</p>
+            <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs leading-relaxed text-muted">{previewBody(p)}</p>
           </div>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="mt-0.5 shrink-0 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+            className="mt-0.5 shrink-0 text-muted hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
             aria-label={`Delete ${p.topic || `post ${i + 1}`}`}
             onClick={() => onDeletePost(i)}
           >

@@ -135,3 +135,36 @@ export async function markSocialIntegrationNeedsReauth(
     .bind(userId, provider)
     .run();
 }
+
+/** Integrations of a provider whose token expires before `beforeIso` and still work (not already flagged). */
+export async function listExpiringIntegrations(
+  db: D1Database,
+  provider: string,
+  beforeIso: string,
+): Promise<DbSocialIntegration[]> {
+  const rows = await db
+    .prepare(
+      `SELECT * FROM social_integrations
+       WHERE provider = ?1 AND needs_reauth = 0 AND token_expires_at != '' AND token_expires_at <= ?2`,
+    )
+    .bind(provider, beforeIso)
+    .all<DbSocialIntegration>();
+  return rows.results ?? [];
+}
+
+/** Persist a refreshed access token and its new expiry. */
+export async function updateIntegrationToken(
+  db: D1Database,
+  userId: string,
+  provider: string,
+  accessTokenEnc: string,
+  tokenExpiresAt: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE social_integrations SET access_token_enc = ?1, token_expires_at = ?2, updated_at = datetime('now')
+       WHERE user_id = ?3 AND provider = ?4`,
+    )
+    .bind(accessTokenEnc, tokenExpiresAt, userId, provider)
+    .run();
+}

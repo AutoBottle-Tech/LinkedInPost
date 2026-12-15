@@ -137,7 +137,7 @@ export function useDashboardChannels({
       }
       setTelegramVerification({
         kind: 'success',
-        message: result.title ? `Verified ${result.title}${result.type ? ` (${result.type})` : ''}.` : result.username ? `Verified @${result.username}${result.type ? ` (${result.type})` : ''}.` : 'Telegram chat verified successfully.',
+        message: result.title ? `Connected to ${result.title}${result.type ? ` (${result.type})` : ''}` : result.username ? `Connected to @${result.username}${result.type ? ` (${result.type})` : ''}` : 'Connected to Telegram chat',
         result,
       });
     } catch (error) {

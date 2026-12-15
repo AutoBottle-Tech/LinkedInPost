@@ -56,22 +56,33 @@ function tightenSpacing(input: string): string {
     .trim();
 }
 
-function bulletize(input: string): string {
+const BULLET_PREFIX = /^[•▪●◦‣\-–—*]\s+/u;
+const NUMBER_PREFIX = /^\d{1,2}[.)]\s+/;
+const HASHTAG_ONLY = /^(?:#[\p{L}\p{N}_]+\s*)+$/u;
+const URL_ONLY = /^(?:https?:\/\/|www\.)\S+$/i;
+
+export function bulletize(input: string): string {
   return input
     .split('\n')
     .map((line) => {
       const trimmed = line.trim();
-      if (!trimmed) {
-        return '';
-      }
-
-      return trimmed.startsWith('• ') ? trimmed : `• ${trimmed}`;
+      if (!trimmed) return '';
+      if (HASHTAG_ONLY.test(trimmed) || URL_ONLY.test(trimmed)) return trimmed;
+      if (trimmed.startsWith('• ')) return trimmed;
+      if (BULLET_PREFIX.test(trimmed)) return `• ${trimmed.replace(BULLET_PREFIX, '')}`;
+      if (NUMBER_PREFIX.test(trimmed)) return `• ${trimmed.replace(NUMBER_PREFIX, '')}`;
+      return `• ${trimmed}`;
     })
     .join('\n');
 }
 
-function emphasize(input: string): string {
-  return Array.from(input).map((character) => BOLD_MAP[character] || character).join('');
+const EMPHASIS_SKIP = /(https?:\/\/\S+|www\.\S+|[#@][\p{L}\p{N}_]+)/gu;
+
+export function emphasize(input: string): string {
+  return input
+    .split(EMPHASIS_SKIP)
+    .map((part, i) => (i % 2 === 1 ? part : Array.from(part).map((c) => BOLD_MAP[c] || c).join('')))
+    .join('');
 }
 
 function formatTarget(value: string, action: FormattingAction): string {
