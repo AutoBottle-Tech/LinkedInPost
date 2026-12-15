@@ -109,6 +109,18 @@ describe('render publish', () => {
     expect(row().status).toBe('published');
   });
 
+  it('refuses an expired signed URL with a clear error instead of calling the publisher', async () => {
+    const expired = 'https://storage.googleapis.com/b/t.mp4?X-Goog-Date=20260101T000000Z&X-Goog-Expires=604800&X-Goog-Signature=a';
+    sqlite
+      .prepare("INSERT INTO render_jobs (job_id, spec_hash, status, outputs_json) VALUES ('j1','h','approved',?)")
+      .run(JSON.stringify({ 'telegram.mp4': { signed_url: expired } }));
+    deps.nowSeconds = () => Date.UTC(2026, 0, 9) / 1000; // 8 days later
+    const res = await publish({ job_id: 'j1', channels: [{ channel: 'telegram', recipientId: '1' }] });
+    expect(res.status).toBe(207);
+    expect(JSON.parse(row().publish_json).telegram.error).toMatch(/expired.*Re-render/);
+    expect(tg).not.toHaveBeenCalled();
+  });
+
   it('an unconfigured channel is recorded as failed, not silently skipped', async () => {
     seed('approved');
     const res = await publish({ job_id: 'j1', channels: [{ channel: 'whatsapp', recipientId: '1' }] });

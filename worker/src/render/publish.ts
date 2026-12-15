@@ -20,6 +20,23 @@ export const CHANNEL_VARIANT: Record<VideoChannel, string> = {
   whatsapp: 'whatsapp.mp4',
 };
 
+/**
+ * GCS v4 signed URLs carry X-Goog-Date + X-Goog-Expires (video/remote.py signs for 7 days). Returns true only
+ * when the URL says it has expired; URLs without those params are assumed valid.
+ */
+export function signedUrlExpired(url: string, nowSeconds: number): boolean {
+  try {
+    const q = new URL(url).searchParams;
+    const d = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(q.get('X-Goog-Date') || '');
+    const ttl = Number(q.get('X-Goog-Expires'));
+    if (!d || !Number.isFinite(ttl) || ttl <= 0) return false;
+    const start = Date.UTC(+d[1], +d[2] - 1, +d[3], +d[4], +d[5], +d[6]) / 1000;
+    return nowSeconds >= start + ttl;
+  } catch {
+    return false;
+  }
+}
+
 export type VideoPublisher = (args: { videoUrl: string; caption: string; recipientId?: string }) => Promise<{ id: string | null }>;
 
 export interface PublishDeps extends RenderDeps {
@@ -73,6 +90,8 @@ export async function publishRenderJobCore(deps: PublishDeps, body: PublishInput
       results[channel] = { status: 'failed', error: `${channel} video publishing is not configured.` };
     } else if (!videoUrl) {
       results[channel] = { status: 'failed', error: `No ${CHANNEL_VARIANT[channel]} output on this job.` };
+    } else if (signedUrlExpired(videoUrl, deps.nowSeconds())) {
+      results[channel] = { status: 'failed', error: `The signed URL for ${CHANNEL_VARIANT[channel]} has expired (7 day limit). Re-render the video (force) and approve the new job.` };
     } else {
       try {
         const r = await publisher({
