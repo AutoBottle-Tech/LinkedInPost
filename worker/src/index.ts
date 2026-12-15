@@ -4,6 +4,12 @@ import { fetchImageAsset, normalizeDeliveryImageUrl } from './integrations/media
 import { sendTelegramMessage, verifyTelegramChat as verifyTelegramChatRequest } from './integrations/telegram';
 import { sendWhatsAppMessage } from './integrations/whatsapp';
 import { sendGmailMessage, GmailAuthError } from './integrations/gmail';
+import { handleCreateRenderJob, handleRenderCallback, handleRenderJobStatus, type RenderDeps } from './render/handlers';
+import { handleRenderPublish, type PublishDeps } from './render/publish';
+import { publishInstagramReel } from './integrations/instagram/video';
+import { publishLinkedInVideo } from './integrations/linkedin/video';
+import { sendTelegramVideo } from './integrations/telegram/video';
+import { sendWhatsAppVideo } from './integrations/whatsapp/video';
 import {
   createRenderJobCore,
   handleCreateRenderJob,
