@@ -20,3 +20,7 @@ python -m pytest video -q
 Outputs in `--out`: `master.mp4` (1080x1920), `whatsapp.mp4` (under 16 MB), `telegram.mp4`, `thumbnail.jpg`, `captions.srt`, `qa.json`, `manifest.json`.
 Captions are burned into the video; use the SRT only on a channel that takes a sidecar, never both.
 Print the script schema with `python -m video schema`.
+
+## Bucket lifecycle
+
+Renders are stored under `video-renders/` and linked with 7 day signed URLs. `python -m video bucket-lifecycle --print` (needs `GOOGLE_CREDENTIALS_JSON` and `GOOGLE_CLOUD_STORAGE_BUCKET`) lists the existing lifecycle rules and flags any Delete rule that could match `video-renders/`: a rule without `matchesPrefix` applies to the whole bucket and could delete renders early or the image archive. `--apply` adds a 14 day Delete rule for `video-renders/` only when no such rule exists (existing rules are preserved); `--force` overrides the refusal. The manual workflow `video_bucket_lifecycle.yml` defaults to a dry run.

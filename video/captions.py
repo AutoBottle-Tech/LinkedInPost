@@ -1,9 +1,10 @@
 """Word timing and ASS caption generation.
 
-Timing source (MVP): per-line TTS gives exact scene audio durations, and words are spread
-across each line in proportion to length. This is approximate. The research doc calls for
-forced alignment (WhisperX) on the final mix; swap `word_timings` for it when available
-(model downloads were not reachable in the dev sandbox, so it is not wired in).
+Timing source: `audio_word_timings` measures the real per-line audio with ffmpeg silencedetect
+(leading/trailing silence, internal pauses) and spreads words over the voiced span, snapped to
+the pauses (see alignment.py). If the audio has no detectable speech it falls back to
+`word_timings`, which spreads words over the whole line by length. Neither is forced alignment;
+the research doc's WhisperX is the upgrade path (model downloads are not reachable here).
 """
 from __future__ import annotations
 
@@ -35,6 +36,19 @@ def word_timings(text: str, start: float, duration: float) -> list[Word]:
         out.append(Word(w, t, t + d))
         t += d
     return out
+
+
+def audio_word_timings(text: str, wav, start: float, duration: float) -> list[Word]:
+    """Word timings from the actual audio of one line; `start` is the line's offset in the video."""
+    from .alignment import audio_word_spans
+
+    try:
+        spans = audio_word_spans(text, wav, duration)
+    except Exception:  # ffmpeg trouble must never break a render; use the proportional estimate
+        spans = None
+    if not spans:
+        return word_timings(text, start, duration)
+    return [Word(w, start + a, start + min(b, duration)) for w, a, b in spans]
 
 
 def chunk_words(words: list[Word], max_words: int, max_chars: int) -> list[list[Word]]:
@@ -93,7 +107,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for chunk in chunks:
         s, e = chunk[0].start, chunk[-1].end
         if highlight:
-            body = "".join(f"{{\\k{max(1, int(round((w.end - w.start) * 100)))}}}{_esc(w.text)} " for w in chunk).strip()
+            parts, prev_end = [], chunk[0].start
+            for w in chunk:
+                gap = int(round((w.start - prev_end) * 100))
+                if gap > 0:  # a pause inside the chunk: hold the highlight so words stay in sync
+                    parts.append(f"{{\\k{gap}}}")
+                parts.append(f"{{\\k{max(1, int(round((w.end - w.start) * 100)))}}}{_esc(w.text)} ")
+                prev_end = w.end
+            body = "".join(parts).strip()
         else:
             body = _esc(" ".join(w.text for w in chunk))
         lines.append(f"Dialogue: 0,{_ts(s)},{_ts(e)},Caption,,0,0,0,,{body}")

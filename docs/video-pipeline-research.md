@@ -432,6 +432,10 @@ To turn it on (needs an owner):
 3. Confirm `VITE_WORKER_URL`, `GOOGLE_CREDENTIALS_JSON` and `GOOGLE_CLOUD_STORAGE_BUCKET` exist for the `video_render.yml` environment, and that bucket lifecycle rules cannot touch the `video-renders/` prefix or the existing image prefix.
 4. Choose a TTS provider and set `VIDEO_TTS_PROVIDER` (default `espeak` is a robotic test voice).
 
+### Bucket lifecycle safety
+
+`python -m video bucket-lifecycle --print|--apply` (`video/bucket_lifecycle.py`) builds a Delete rule for `video-renders/` at 14 days (signed URLs last 7) and checks existing rules first: any Delete rule without `matchesPrefix` (whole bucket, could delete renders early or the image archive) or with an overlapping prefix is flagged, and `--apply` refuses unless `--force`. Existing rules are preserved and the call is idempotent. Manual workflow `video_bucket_lifecycle.yml` (input `apply`, default dry run). Verified: unit tests with fake bucket objects. Not verified: a run against the real bucket (no credentials here); rule shape follows the google-cloud-storage `lifecycle_rules` dicts.
+
 ## 10. Sources
 
 Repo files (read):
