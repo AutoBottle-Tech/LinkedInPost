@@ -108,12 +108,12 @@ jobs:
           git diff --exit-code -- worker/src/generated/features.ts frontend/src/generated/features.ts
 
       - name: pytest (unit tests)
-        run: pytest -q --ignore-glob='tests/python/test_e2e_*.py' --ignore=tests/python/test_real_worker.py
+        run: pytest -q --ignore-glob=tests/python/test_e2e_*.py --ignore=tests/python/test_real_worker.py
 
       # Runs the real bot (draft / publish / timezone scheduling / failure modes / duplicate-post prevention)
       # against local fake Google, SerpApi, LinkedIn and Worker servers (tests/python/fakes). No secrets, no network.
       - name: pytest (offline end-to-end against fake upstreams)
-        run: pytest -q 'tests/python/test_e2e_*.py'
+        run: pytest -q tests/python/test_e2e_*.py
 
   # Real frontend (Vite, dev auth bypass) + Chromium against the in-memory mock worker. Fast; covers UI and failure states.
   e2e-mock:
