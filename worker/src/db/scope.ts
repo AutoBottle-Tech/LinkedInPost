@@ -1,6 +1,6 @@
 /**
  * Scoping for tables that predate multi-tenancy (workspace_llm_settings, news_snapshots,
- * template_assignments, post_templates). See migrations/0011_user_scoped_settings.sql.
+ * template_assignments, post_templates). See migrations/0013_user_scoped_settings.sql.
  *
  *   - Tenant with a connected Google Sheet  -> shared workspace row: (spreadsheet_id = sid, user_id = '')
  *   - Tenant without a sheet (D1-only)      -> per-user row:         (spreadsheet_id = '',  user_id = email)

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -8,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Plus, RefreshCw, MessageCircle, Trash2 } from 'lucide-react';
 import { type AppSession, type OAuthProvider } from '../../../services/backendApi';
 import { type GoogleModelOption } from '../../../services/configService';
@@ -139,6 +140,14 @@ type DashboardSettingsDrawerProps = {
   refreshOpenrouterModels?: () => void;
   llmCatalog?: Array<{ id: LlmProviderId; name: string; models: GoogleModelOption[] }> | null;
 };
+
+/** Sections shown under the "Advanced" heading; everything else is an essential. */
+const ADVANCED_SECTION_IDS = new Set([
+  'settings-github-actions',
+  'settings-enrichment',
+  'settings-news',
+  'settings-content-review',
+]);
 
 function SettingsSectionCard({
   id,
@@ -705,7 +714,11 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
       if (!session.isAdmin) {
         s = s.filter((sec) => sec.id !== 'settings-image-generation');
       }
-      return s;
+      const rank = (id: string) => (ADVANCED_SECTION_IDS.has(id) ? 1 : 0);
+      return s
+        .map((sec, i) => ({ sec, i }))
+        .sort((a, b) => rank(a.sec.id) - rank(b.sec.id) || a.i - b.i)
+        .map(({ sec }) => sec);
     }, [session.isAdmin]);
 
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -744,19 +757,50 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
     return () => observer.disconnect();
   }, [settingsSections]);
 
+  const location = useLocation();
+  useEffect(() => {
+    const hash = location.hash.replace(/^#/, '');
+    if (!hash) return;
+    const id = hash.startsWith('settings-') ? hash : `settings-${hash}`;
+    const el = document.getElementById(id);
+    if (!el) return;
+    const timer = window.setTimeout(() => {
+      setActiveSectionId(id);
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [location.hash]);
+
+  useEffect(() => {
+    if (!hasUnsavedSettingsChanges) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasUnsavedSettingsChanges]);
+
   const saveEnabled = session.isAdmin && hasUnsavedSettingsChanges && !savingConfig;
+  const canVerifyTelegramChat =
+    telegramDraftChatId.trim().length > 0 &&
+    (session.config.hasTelegramBotToken || telegramBotTokenInput.trim().length > 0);
 
   return (
-    <div className="flex min-h-0 flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
+    <div className="flex min-w-0 max-w-full flex-col gap-4 max-lg:[contain:inline-size]">
+    <div className="flex min-h-0 min-w-0 flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
       <aside className="sticky top-4 z-20 shrink-0 rounded-xl border border-border/60 bg-surface/95 p-3 shadow-sm backdrop-blur-md lg:w-52 lg:max-w-[13rem] lg:self-start">
         <nav
           className="flex flex-row gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0 lg:pr-1"
           aria-label="Settings sections"
         >
           <p className="mb-2 hidden text-xs font-bold uppercase tracking-[0.14em] text-muted lg:block">Jump to</p>
-          {settingsSections.map(({ id, label }) => (
+          {settingsSections.map(({ id, label }, index) => (
+            <Fragment key={id}>
+            {ADVANCED_SECTION_IDS.has(id) && !ADVANCED_SECTION_IDS.has(settingsSections[index - 1]?.id ?? '') ? (
+              <p className="mb-1 mt-3 hidden text-xs font-bold uppercase tracking-[0.14em] text-muted lg:block">Advanced</p>
+            ) : null}
             <Button
-              key={id}
               type="button"
               variant="ghost"
               size="sm"
@@ -770,29 +814,20 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
             >
               {label}
             </Button>
+            </Fragment>
           ))}
         </nav>
-        <div className="mt-3 border-t border-border pt-3">
-          <Button
-            type="button"
-            variant="primary"
-            size="md"
-            onClick={() => void saveSettings()}
-            disabled={!saveEnabled}
-            className="w-full rounded-xl font-semibold disabled:opacity-50"
-          >
-            {savingConfig ? 'Saving...' : 'Save settings'}
-          </Button>
-          {!session.isAdmin ? (
-            <p className="mt-2 text-center text-[11px] leading-snug text-muted">Only workspace admins can save shared settings.</p>
-          ) : null}
-        </div>
       </aside>
 
       <div
         ref={scrollRef}
         className="custom-scrollbar flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto lg:max-h-[min(72vh,calc(100vh-10rem))] lg:pr-1"
       >
+        <div className="flex items-center gap-3" role="presentation">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-muted">Essentials</p>
+          <div className="h-px flex-1 bg-border" />
+        </div>
+
         <SettingsSectionCard id="settings-workspace-core" title="Workspace core" variant="canvas">
           <div className="space-y-4">
             <div>
@@ -805,44 +840,6 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                 className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
               />
               <p className="mt-1.5 text-xs text-muted">Found in the URL of your Google Sheet.</p>
-            </div>
-          </div>
-        </SettingsSectionCard>
-
-        <SettingsSectionCard id="settings-github-actions" title="GitHub Actions">
-          <p className="text-xs leading-5 text-muted">
-            GitHub is still used for full draft jobs. Preview generation inside review uses the Worker model and workspace generation rules from the{' '}
-            <Link to={WORKSPACE_PATHS.rules} className="font-semibold text-primary underline-offset-2 hover:underline">
-              Rules
-            </Link>{' '}
-            page.
-          </p>
-          <div className="mt-4 space-y-4">
-            <div>
-              <label className="mb-1 block text-sm font-semibold text-ink">GitHub Repository</label>
-              <Input
-                type="text"
-                value={githubRepo}
-                onChange={(e) => setGithubRepo(e.target.value)}
-                placeholder="e.g. username/repo-name"
-                className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-sm font-semibold text-ink">Replace GitHub Personal Access Token</label>
-              <Input
-                type="password"
-                value={githubTokenInput}
-                onChange={(e) => setGithubTokenInput(e.target.value)}
-                placeholder={session.config.hasGitHubToken ? 'Leave blank to keep the current token' : 'ghp_xxxxxxxxxxxxxxxxxxxx'}
-                className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
-              />
-              <p className="mt-1.5 text-xs text-muted">
-                {session.config.hasGitHubToken
-                  ? 'A token is already stored. Enter a new one only when you want to rotate it.'
-                  : 'Required once so the backend can dispatch the GitHub workflows.'}
-              </p>
             </div>
           </div>
         </SettingsSectionCard>
@@ -1012,29 +1009,6 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                 }
               />
             ) : null}
-          </SettingsSectionCard>
-        ) : null}
-
-        {FEATURE_ENRICHMENT && session.isAdmin && multiLlmReady ? (
-          <SettingsSectionCard id="settings-enrichment" title="Enrichment" variant="canvas">
-            <p className="text-xs leading-relaxed text-muted">
-              Override the LLM provider and model for each enrichment module. These modules run during content generation to add emotional, psychological, and persuasion signals to your posts.
-            </p>
-            <div className="mt-4">
-              <EnrichmentLlmSettings
-                session={session}
-                backendApi={backendApi}
-                idToken={idToken}
-                adminModelCatalog={adminModelCatalog}
-                grokAdminCatalog={grokAdminCatalog!}
-                openrouterAdminCatalog={openrouterAdminCatalog ?? []}
-                primaryRef={
-                  llmPrimaryProvider && llmModelId
-                    ? { provider: llmPrimaryProvider, model: llmModelId }
-                    : null
-                }
-              />
-            </div>
           </SettingsSectionCard>
         ) : null}
 
@@ -1251,13 +1225,13 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
 
         <SettingsSectionCard id="settings-telegram" title="Telegram Delivery">
           <p className="text-xs leading-5 text-muted">This path sends approved content directly through the Telegram Bot API.</p>
-          <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+          <div className="mt-4 grid grid-cols-1 gap-4">
             <div className="space-y-4">
               <div className="rounded-2xl border border-border bg-surface px-5 py-4 shadow-sm">
                 <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-muted">Status</p>
                 <div className="flex items-center gap-3">
                   <div className={`h-2.5 w-2.5 rounded-full ${session.config.hasTelegramBotToken ? 'bg-[#0088cc]' : 'bg-border-strong'}`} />
-                  <p className="text-sm font-medium text-ink">
+                  <p className="break-words text-sm font-medium text-ink">
                     {session.config.hasTelegramBotToken
                       ? 'Telegram bot token is stored in the Worker.'
                       : 'No Telegram bot token stored yet.'}
@@ -1286,34 +1260,49 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
               <label className="mb-1 block text-sm font-semibold text-ink">Saved Chats</label>
               <div className="rounded-2xl border border-border bg-surface p-4 shadow-sm">
                 <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">Quick add</p>
-                <div className="mt-3 grid gap-3 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)_auto]">
-                  <Input
-                    type="text"
-                    value={telegramDraftLabel}
-                    onChange={(e) => {
-                      setTelegramDraftLabel(e.target.value);
-                      setTelegramVerification(null);
-                    }}
-                    placeholder="Team channel"
-                    className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                  <Input
-                    type="text"
-                    value={telegramDraftChatId}
-                    onChange={(e) => {
-                      setTelegramDraftChatId(e.target.value);
-                      setTelegramVerification(null);
-                    }}
-                    placeholder="@my_channel or 123456789 / -1001234567890"
-                    className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
-                  />
-                  <div className="grid gap-2 sm:grid-cols-2 md:grid-cols-1">
+                <div className="mt-3 grid min-w-0 grid-cols-1 gap-3">
+                  <div className="min-w-0">
+                    <label htmlFor="telegram-draft-label" className="mb-1 block text-xs font-semibold text-ink">Label</label>
+                    <Input
+                      id="telegram-draft-label"
+                      type="text"
+                      value={telegramDraftLabel}
+                      onChange={(e) => {
+                        setTelegramDraftLabel(e.target.value);
+                        setTelegramVerification(null);
+                      }}
+                      placeholder="Team channel"
+                      className="w-full min-w-0 rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label htmlFor="telegram-draft-chat-id" className="mb-1 block text-xs font-semibold text-ink">Chat ID or @channel</label>
+                    <Input
+                      id="telegram-draft-chat-id"
+                      type="text"
+                      value={telegramDraftChatId}
+                      onChange={(e) => {
+                        setTelegramDraftChatId(e.target.value);
+                        setTelegramVerification(null);
+                      }}
+                      aria-invalid={telegramVerification?.kind === 'error' ? true : undefined}
+                      aria-describedby={telegramVerification?.kind === 'error' ? 'telegram-chat-error' : undefined}
+                      placeholder="@my_channel or 123456789 / -1001234567890"
+                      className={`w-full min-w-0 rounded-xl border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50 ${telegramVerification?.kind === 'error' ? 'border-rose-300' : 'border-border'}`}
+                    />
+                    {telegramVerification?.kind === 'error' ? (
+                      <p id="telegram-chat-error" role="alert" className="mt-1.5 break-words text-xs font-medium text-rose-700">
+                        {telegramVerification.message}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="ghost"
                       size="md"
                       onClick={() => void handleVerifyTelegramChat()}
-                      disabled={verifyingTelegramChat}
+                      disabled={verifyingTelegramChat || !canVerifyTelegramChat}
                       className="gap-2 rounded-xl border-success-border bg-success-surface text-success-ink hover:bg-emerald-100/90 disabled:opacity-60"
                     >
                       <RefreshCw className={`h-4 w-4 ${verifyingTelegramChat ? 'animate-spin' : ''}`} />
@@ -1324,21 +1313,30 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
                       variant="ink"
                       size="md"
                       onClick={handleAddTelegramRecipient}
-                      className="gap-2 rounded-xl"
+                      disabled={!telegramDraftLabel.trim() || !telegramDraftChatId.trim()}
+                      className="gap-2 rounded-xl disabled:opacity-60"
                     >
                       <Plus className="h-4 w-4" /> Add chat
                     </Button>
                   </div>
+                  {!canVerifyTelegramChat ? (
+                    <p className="text-xs text-muted">
+                      {!telegramDraftChatId.trim()
+                        ? 'Enter a chat ID or @channel to verify it.'
+                        : 'Add a bot token above (paste it, then Save settings) before verifying a chat.'}
+                    </p>
+                  ) : null}
                 </div>
                 <p className="mt-2 text-xs text-muted">
                   Use @channelusername only for public channels or public supergroups. For people, private groups, and private channels, start or add the bot first and use the numeric chat ID instead.
                 </p>
-                {telegramVerification ? (
+                {telegramVerification?.kind === 'success' ? (
                   <div
-                    className={`mt-3 rounded-2xl border px-4 py-3 text-sm shadow-sm ${telegramVerification.kind === 'success' ? 'border-success-border bg-success-surface/90 text-success-ink' : 'border-rose-200 bg-rose-50/80 text-rose-700'}`}
+                    role="status"
+                    className="mt-3 break-words rounded-2xl border border-success-border bg-success-surface/90 px-4 py-3 text-sm text-success-ink shadow-sm"
                   >
                     <p className="font-semibold">{telegramVerification.message}</p>
-                    {telegramVerification.kind === 'success' && telegramVerification.result ? (
+                    {telegramVerification.result ? (
                       <p className="mt-1 text-xs opacity-80">
                         Saved target will use {telegramVerification.result.chatId}
                         {telegramVerification.result.username ? ` as @${telegramVerification.result.username}` : ''}.
@@ -1399,7 +1397,7 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
 
         <SettingsSectionCard id="settings-whatsapp" title="WhatsApp Delivery">
           <p className="text-xs leading-5 text-muted">This path sends non-template WhatsApp messages directly through Meta Cloud API.</p>
-          <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+          <div className="mt-4 grid grid-cols-1 gap-4">
             <div className="space-y-4">
               <div className="rounded-2xl border border-border bg-surface px-5 py-4 shadow-sm">
                 <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-muted">Status</p>
@@ -1505,7 +1503,7 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
 
         <SettingsSectionCard id="settings-gmail" title="Gmail Delivery">
           <p className="text-xs leading-5 text-muted">This path sends emails directly through the Gmail API.</p>
-          <div className="mt-4 grid gap-4 xl:grid-cols-2">
+          <div className="mt-4 grid grid-cols-1 gap-4">
             <div className="space-y-4">
               <div className="rounded-2xl border border-border bg-surface px-5 py-4 shadow-sm">
                 <p className="mb-3 text-xs font-bold uppercase tracking-[0.16em] text-muted">Status</p>
@@ -1616,6 +1614,72 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
           </div>
         </SettingsSectionCard>
 
+        <div className="flex items-center gap-3 pt-2" role="presentation">
+          <p className="text-xs font-bold uppercase tracking-[0.14em] text-muted">Advanced</p>
+          <div className="h-px flex-1 bg-border" />
+        </div>
+
+        <SettingsSectionCard id="settings-github-actions" title="GitHub Actions">
+          <p className="text-xs leading-5 text-muted">
+            GitHub is still used for full draft jobs. Preview generation inside review uses the Worker model and workspace generation rules from the{' '}
+            <Link to={WORKSPACE_PATHS.rules} className="font-semibold text-primary underline-offset-2 hover:underline">
+              Rules
+            </Link>{' '}
+            page.
+          </p>
+          <div className="mt-4 space-y-4">
+            <div>
+              <label className="mb-1 block text-sm font-semibold text-ink">GitHub Repository</label>
+              <Input
+                type="text"
+                value={githubRepo}
+                onChange={(e) => setGithubRepo(e.target.value)}
+                placeholder="e.g. username/repo-name"
+                className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-sm font-semibold text-ink">Replace GitHub Personal Access Token</label>
+              <Input
+                type="password"
+                value={githubTokenInput}
+                onChange={(e) => setGithubTokenInput(e.target.value)}
+                placeholder={session.config.hasGitHubToken ? 'Leave blank to keep the current token' : 'ghp_xxxxxxxxxxxxxxxxxxxx'}
+                className="w-full rounded-xl border border-border bg-canvas px-4 py-3 text-ink transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/50"
+              />
+              <p className="mt-1.5 text-xs text-muted">
+                {session.config.hasGitHubToken
+                  ? 'A token is already stored. Enter a new one only when you want to rotate it.'
+                  : 'Required once so the backend can dispatch the GitHub workflows.'}
+              </p>
+            </div>
+          </div>
+        </SettingsSectionCard>
+
+        {FEATURE_ENRICHMENT && session.isAdmin && multiLlmReady ? (
+          <SettingsSectionCard id="settings-enrichment" title="Enrichment" variant="canvas">
+            <p className="text-xs leading-relaxed text-muted">
+              Override the LLM provider and model for each enrichment module. These modules run during content generation to add emotional, psychological, and persuasion signals to your posts.
+            </p>
+            <div className="mt-4">
+              <EnrichmentLlmSettings
+                session={session}
+                backendApi={backendApi}
+                idToken={idToken}
+                adminModelCatalog={adminModelCatalog}
+                grokAdminCatalog={grokAdminCatalog!}
+                openrouterAdminCatalog={openrouterAdminCatalog ?? []}
+                primaryRef={
+                  llmPrimaryProvider && llmModelId
+                    ? { provider: llmPrimaryProvider, model: llmModelId }
+                    : null
+                }
+              />
+            </div>
+          </SettingsSectionCard>
+        ) : null}
+
         {FEATURE_NEWS_RESEARCH && newsResearch && setNewsResearch && newsProviderKeys ? (
           <SettingsSectionCard id="settings-news" title="News">
             <NewsResearchSettingsSection
@@ -1641,6 +1705,36 @@ export const DashboardSettingsDrawer = forwardRef<DashboardSettingsDrawerHandle,
           </SettingsSectionCard>
         ) : null}
       </div>
+    </div>
+
+    <div
+      className="sticky bottom-0 z-30 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/95 px-4 py-3 shadow-lift backdrop-blur-md"
+      role="region"
+      aria-label="Save settings"
+    >
+      <p className="min-w-0 break-words text-sm text-muted" role="status" aria-live="polite">
+        {!session.isAdmin ? (
+          'Only workspace admins can save shared settings.'
+        ) : hasUnsavedSettingsChanges ? (
+          <span className="inline-flex items-center gap-2 font-medium text-ink">
+            <span className="h-2 w-2 rounded-full bg-amber-500" aria-hidden />
+            Unsaved changes
+          </span>
+        ) : (
+          'All changes saved'
+        )}
+      </p>
+      <Button
+        type="button"
+        variant="primary"
+        size="md"
+        onClick={() => void saveSettings()}
+        disabled={!saveEnabled}
+        className="rounded-xl font-semibold disabled:opacity-50"
+      >
+        {savingConfig ? 'Saving...' : 'Save settings'}
+      </Button>
+    </div>
     </div>
   );
   }

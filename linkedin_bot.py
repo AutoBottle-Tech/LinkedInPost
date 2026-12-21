@@ -1098,6 +1098,10 @@ class LinkedInImageError(Exception):
 
 LINKEDIN_URN_RE = re.compile(r'urn:li:(?:share|ugcPost|activity):\d+')
 MAX_LINKEDIN_IMAGES = 20
+LINKEDIN_MAX_TEXT_CHARS = 3000  # LinkedIn rejects longer commentary
+LINKEDIN_RETRY_STATUSES = {429, 500, 502, 503, 504}
+LINKEDIN_MAX_ATTEMPTS = 3
+LINKEDIN_RETRY_SLEEP_SECONDS = 2
 
 
 def _linkedin_headers(rest=False):
@@ -1146,6 +1150,29 @@ def classify_linkedin_failure(response):
     return LinkedInResult('failed', f"LinkedIn returned HTTP {status}: {message}", http_status=status)
 
 
+def _request_with_retry(method, url, **kwargs):
+    """requests.request with a timeout and bounded retry on 429/5xx and connection errors.
+
+    Only for idempotent steps (asset registration, byte upload). The final post is never retried: a timed-out
+    POST may still have been accepted by LinkedIn and a retry could double-post.
+    """
+    kwargs.setdefault('timeout', LINKEDIN_POST_TIMEOUT_SECONDS)
+    last_error = None
+    for attempt in range(1, LINKEDIN_MAX_ATTEMPTS + 1):
+        try:
+            response = requests.request(method, url, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as error:
+            last_error = error
+            response = None
+        if response is not None and response.status_code not in LINKEDIN_RETRY_STATUSES:
+            return response
+        if attempt < LINKEDIN_MAX_ATTEMPTS:
+            time.sleep(LINKEDIN_RETRY_SLEEP_SECONDS * attempt)
+        elif response is not None:
+            return response
+    raise last_error
+
+
 def upload_linkedin_image(image_url):
     """Register + upload one image with LinkedIn's assets API and return its asset URN. Raises LinkedInImageError."""
     try:
@@ -1164,9 +1191,9 @@ def upload_linkedin_image(image_url):
         }
     }
     try:
-        register = requests.post(
-            f"{LINKEDIN_API_BASE_URL}/v2/assets?action=registerUpload",
-            headers=_linkedin_headers(), json=register_payload, timeout=LINKEDIN_POST_TIMEOUT_SECONDS,
+        register = _request_with_retry(
+            'POST', f"{LINKEDIN_API_BASE_URL}/v2/assets?action=registerUpload",
+            headers=_linkedin_headers(), json=register_payload,
         )
     except requests.RequestException as error:
         raise LinkedInImageError(f"image registration failed (network error): {error}") from error
@@ -1183,13 +1210,13 @@ def upload_linkedin_image(image_url):
         raise LinkedInImageError(f"image registration returned an unexpected payload: {register.text[:300]}") from error
 
     try:
-        upload = requests.put(
-            upload_url,
+        upload = _request_with_retry(
+            'PUT', upload_url,
             headers={"Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}", "Content-Type": mime_type},
-            data=content, timeout=LINKEDIN_POST_TIMEOUT_SECONDS,
+            data=content,
         )
         if upload.status_code in (401, 403):  # pre-signed upload URLs reject a Bearer header
-            upload = requests.put(upload_url, headers={"Content-Type": mime_type}, data=content, timeout=LINKEDIN_POST_TIMEOUT_SECONDS)
+            upload = _request_with_retry('PUT', upload_url, headers={"Content-Type": mime_type}, data=content)
     except requests.RequestException as error:
         raise LinkedInImageError(f"image upload failed (network error): {error}") from error
     if not upload.ok:
@@ -1210,6 +1237,14 @@ def post_to_linkedin(text, image_urls=None):
     if isinstance(image_urls, str):
         image_urls = [image_urls]
     image_urls = [u.strip() for u in (image_urls or []) if (u or '').strip()][:MAX_LINKEDIN_IMAGES]
+    text = (text or '').strip()
+    if not text:
+        print('Refusing to post empty text to LinkedIn.')
+        return LinkedInResult('failed', 'Not posting: the post text is empty.')
+    if len(text) > LINKEDIN_MAX_TEXT_CHARS:
+        message = f'Post text is {len(text)} chars, over the LinkedIn limit of {LINKEDIN_MAX_TEXT_CHARS}. Not posting.'
+        print(message)
+        return LinkedInResult('failed', message)
 
     if is_dry_run():
         preview = text if len(text) <= 200 else text[:200] + '...'
@@ -1222,7 +1257,9 @@ def post_to_linkedin(text, image_urls=None):
         for image_url in image_urls:
             assets.append(upload_linkedin_image(image_url))
     except LinkedInImageError as error:
-        result = getattr(error, 'result', None) or LinkedInResult('failed', f"Not posting: {error}")
+        result = getattr(error, 'result', None)  # NB: not `or` - a failed LinkedInResult is falsy
+        if result is None:
+            result = LinkedInResult('failed', f"Not posting: {error}")
         print(f"Failed to post to LinkedIn: {result.message}")
         return result
 
@@ -1563,6 +1600,9 @@ def selected_image_urls_from_row(row):
     return [single] if single else []
 
 
+parse_selected_image_urls = selected_image_urls_from_row  # name used by the older bot API / its tests
+
+
 def mark_published_in_d1(payload, attempts=3):
     """Persist Published status in D1 right after LinkedIn accepted the post. Returns True on success.
 
@@ -1765,6 +1805,8 @@ def process_publishing(sheets_service, docs_service, storage_bucket):
         # --- 2. post ---
         print(f"Time to post topic: {topic}")
         li_result = post_to_linkedin(selected_text, selected_urls)
+        if isinstance(li_result, bool):  # tolerate the legacy bool-returning API (e.g. a patched post_to_linkedin)
+            li_result = LinkedInResult('posted' if li_result else 'failed', '' if li_result else 'post_to_linkedin returned False')
         if not li_result.published:
             failures += 1
             print(f"ERROR: '{topic}' was not posted and stays Approved: {li_result.message}")

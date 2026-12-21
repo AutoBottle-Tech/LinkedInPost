@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { BarChart2, DollarSign, Cpu, Activity, User } from 'lucide-react';
 import type { BackendApi, UsageSummaryRow, AppSession } from '../services/backendApi';
 
@@ -150,16 +151,18 @@ export function UsagePage({
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
             <BarChart2 className="h-5 w-5" aria-hidden />
           </span>
-          <h1 className="font-heading text-xl font-semibold text-ink">Usage &amp; Cost</h1>
+          <h2 className="font-heading text-xl font-semibold text-ink">Usage &amp; Cost</h2>
         </div>
         {/* Day range picker */}
-        <div className="flex items-center gap-1 rounded-xl border border-white/40 bg-white/30 p-1 backdrop-blur-sm">
+        <div role="group" aria-label="Date range" className="flex items-center gap-1 rounded-xl border border-white/40 bg-white/30 p-1 backdrop-blur-sm">
           {DAY_OPTIONS.map((d) => (
             <button
               key={d}
               type="button"
+              aria-pressed={selectedDays === d}
+              aria-label={`Last ${d} days`}
               onClick={() => setSelectedDays(d)}
-              className={`rounded-lg px-3 py-1 text-sm font-semibold transition-colors duration-150 ${
+              className={`min-h-8 rounded-lg px-3 py-1 text-sm font-semibold transition-colors duration-150 ${
                 selectedDays === d
                   ? 'bg-primary text-primary-fg shadow-sm'
                   : 'text-muted hover:bg-white/50 hover:text-ink'
@@ -185,11 +188,17 @@ export function UsagePage({
         </div>
       ) : rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-20 text-center">
-          <BarChart2 className="h-10 w-10 text-muted/40" aria-hidden />
-          <p className="font-semibold text-ink">No usage data yet</p>
+          <BarChart2 className="h-10 w-10 text-muted" aria-hidden />
+          <p className="font-semibold text-ink">No usage in the last {selectedDays} days</p>
           <p className="text-sm text-muted">
-            Usage will appear here once API calls are made in the last {selectedDays} days.
+            Costs show up here once you generate drafts or images.
           </p>
+          <Link
+            to="/topics"
+            className="mt-1 inline-flex min-h-10 items-center rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-fg no-underline shadow-card hover:bg-primary-hover"
+          >
+            Create your first post
+          </Link>
         </div>
       ) : (
         <>

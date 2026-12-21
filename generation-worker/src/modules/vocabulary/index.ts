@@ -1,3 +1,4 @@
+import { joinList } from '../_shared/safeText';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import { buildKnowledgeContext } from '../_shared/knowledgeLoader';
 import type { EnrichmentModule, ModuleContext, VocabularySignal } from '../_shared/types';
@@ -38,7 +39,7 @@ export const vocabularyModule: EnrichmentModule<VocabularySignal> = {
     const personaContext = ctx.persona
       ? `Persona: ${ctx.persona.name}
 Language Style: ${ctx.persona.language}
-Concerns: ${ctx.persona.concerns.join(', ')}
+Concerns: ${joinList(ctx.persona.concerns, ', ')}
 Current Focus: ${ctx.persona.currentFocus}`
       : 'Persona: not specified';
 

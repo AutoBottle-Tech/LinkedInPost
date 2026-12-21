@@ -58,51 +58,40 @@ export function EditorVariantBar() {
   if (sheetVariants.length === 0) return null;
 
   return (
-    <div ref={rootRef} className="shrink-0 border-b border-violet-200/35 bg-canvas/98 backdrop-blur-sm">
-      {/* Tab bar — whole row expands when collapsed (variant buttons still load / toggle as before) */}
-      <div
-        role="presentation"
-        className={cn('flex cursor-pointer items-center gap-2 px-4 py-2')}
-        onClick={() => setExpanded((v) => !v)}
-      >
+    <div ref={rootRef} className="relative shrink-0 border-b border-violet-200/35 bg-canvas/98 backdrop-blur-sm">
+      <div className="flex items-center gap-2 px-4 py-2">
         <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider text-ink/50">
           Variants
         </span>
 
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto scrollbar-none">
+        <div
+          role="tablist"
+          aria-label="Post variants"
+          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto scrollbar-none"
+        >
           {sheetVariants.map((variant, index) => {
             const variantMeta = variantMetaForSlot(generationMeta, variant.originalIndex, variant.text);
             const isHighlighted = index === highlightedVariantIndex;
+            const full = (variant.text || '').replace(/\s+/g, ' ').trim();
+            const snippet = full.length > 40 ? `${full.slice(0, 40).trimEnd()}…` : full;
             return (
               <button
                 key={index}
                 type="button"
-                onClick={(e) => {
-                  if (expanded) {
-                    e.stopPropagation();
-                    if (index === pickCarouselIndex) {
-                      setExpanded(false);
-                    } else {
-                      setPickCarouselIndex(index);
-                    }
-                    return;
-                  }
-                  if (index === editorVariantIndex) {
-                    e.stopPropagation();
-                    setExpanded((x) => !x);
-                    return;
-                  }
-                  handleLoadSheetVariant(index);
-                }}
+                role="tab"
+                aria-selected={isHighlighted}
+                title={full ? `Variant ${index + 1}: ${snippet} (${full.length} chars)` : `Variant ${index + 1}`}
+                onClick={() => handleLoadSheetVariant(index)}
                 className={cn(
-                  'shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
+                  'flex max-w-[15rem] shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-primary/50',
                   isHighlighted
                     ? 'bg-primary text-white shadow-sm ring-2 ring-primary/20'
                     : 'bg-violet-100/70 text-ink/65 hover:bg-violet-200/80 hover:text-ink/85',
                 )}
-                aria-pressed={isHighlighted}
               >
-                Variant {index + 1}
+                <span className="shrink-0">V{index + 1}</span>
+                {snippet ? <span className="min-w-0 truncate font-normal opacity-80">{snippet}</span> : null}
+                <span className="shrink-0 font-normal tabular-nums opacity-70">{full.length}</span>
                 <ReviewVerdictDot review={variantMeta?.review} />
               </button>
             );
@@ -113,12 +102,10 @@ export function EditorVariantBar() {
           type="button"
           variant="ghost"
           size="icon-sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            setExpanded((x) => !x);
-          }}
+          onClick={() => setExpanded((x) => !x)}
           className="ml-auto shrink-0 size-7 min-h-0 min-w-0 rounded-lg text-ink/50 hover:text-ink/80"
-          aria-label={expanded ? 'Collapse variants' : 'Expand variants'}
+          aria-label={expanded ? 'Collapse variant previews' : 'Expand variant previews'}
+          title={expanded ? 'Hide previews' : 'Compare variants'}
           aria-expanded={expanded}
         >
           {expanded ? (
@@ -132,10 +119,10 @@ export function EditorVariantBar() {
       {/* Pattern, generation warnings and the "Generate images" action */}
       <GenerationNotices row={row} meta={generationMeta} firstVariantText={sheetVariants[0]?.text ?? ''} compact />
 
-      {/* Expanded carousel */}
+      {/* Overlay so the editor below is never pushed off screen */}
       {expanded && (
-        <div className="px-4 pb-5 pt-1">
-          <VariantCarousel />
+        <div className="absolute inset-x-0 top-full z-30 max-h-[320px] overflow-y-auto overscroll-contain border-b border-violet-200/50 bg-canvas px-4 pb-3 pt-2 shadow-lg">
+          <VariantCarousel compact />
         </div>
       )}
     </div>

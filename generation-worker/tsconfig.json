@@ -8,6 +8,7 @@
     "noEmit": true,
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types"],
+    "typeRoots": ["../worker/node_modules/@types", "../worker/node_modules", "../node_modules/@types", "../node_modules"],
     "resolveJsonModule": true,
     "baseUrl": ".",
     "paths": {

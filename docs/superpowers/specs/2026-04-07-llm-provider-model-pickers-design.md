@@ -1,7 +1,5 @@
 # LLM Provider & Model Picker Components — Design Spec
 
-**Status:** Implemented
-
 **Date:** 2026-04-07
 
 **Goal:** Replace every ad-hoc provider/model select in the UI with two reusable components — `LlmProviderSelect` (button-group) and `LlmModelCombobox` (searchable, alphabetically-sorted popover picker) — and use them in all four locations where provider/model selection exists.

@@ -1,8 +1,6 @@
 import type { LlmRef } from '../../llmFromWorker';
 import type { Env, Pattern, RequirementReport } from '../../types';
 import type { EnrichmentBundle, ModuleContext } from './types';
-import { pickLlm } from './llmSelect';
-import type { LlmByModule } from './llmSelect';
 
 import { personaModule } from '../persona/index';
 import { emotionModule } from '../emotion/index';
@@ -21,14 +19,7 @@ export async function runEnrichment(
   pattern: Pattern,
   env: Env,
   llmRef: LlmRef,
-  llmByModule?: LlmByModule,
 ): Promise<EnrichmentBundle> {
-  /** Per-module model override (request.llmByModule), falling back to the run's default model. */
-  const withLlm = (ctx: ModuleContext, moduleName: string): ModuleContext => ({
-    ...ctx,
-    llmRef: pickLlm(llmByModule, moduleName, llmRef),
-  });
-
   // Phase 1: Persona (must run first — all other modules depend on it)
   const baseCtx: ModuleContext = {
     report,
@@ -40,21 +31,21 @@ export async function runEnrichment(
     llmRef,
   };
 
-  const persona = await personaModule.enrich(withLlm(baseCtx, personaModule.name));
+  const persona = await personaModule.enrich(baseCtx);
 
   // Phase 2: Run 7 enrichment modules in parallel (all get persona context)
   const ctxWithPersona: ModuleContext = { ...baseCtx, persona };
 
   const [emotion, psychology, persuasion, copy, story, typography, imageStrategy, vocabulary, trending] = await Promise.all([
-    emotionModule.enrich(withLlm(ctxWithPersona, emotionModule.name)),
-    psychologyDeepModule.enrich(withLlm(ctxWithPersona, psychologyDeepModule.name)),
-    persuasionModule.enrich(withLlm(ctxWithPersona, persuasionModule.name)),
-    copywritingModule.enrich(withLlm(ctxWithPersona, copywritingModule.name)),
-    storytellingModule.enrich(withLlm(ctxWithPersona, storytellingModule.name)),
-    typographyModule.enrich(withLlm(ctxWithPersona, typographyModule.name)),
-    imageStrategyModule.enrich(withLlm(ctxWithPersona, imageStrategyModule.name)),
-    vocabularyModule.enrich(withLlm(ctxWithPersona, vocabularyModule.name)),
-    trendingModule.enrich(withLlm(ctxWithPersona, trendingModule.name)),
+    emotionModule.enrich(ctxWithPersona),
+    psychologyDeepModule.enrich(ctxWithPersona),
+    persuasionModule.enrich(ctxWithPersona),
+    copywritingModule.enrich(ctxWithPersona),
+    storytellingModule.enrich(ctxWithPersona),
+    typographyModule.enrich(ctxWithPersona),
+    imageStrategyModule.enrich(ctxWithPersona),
+    vocabularyModule.enrich(ctxWithPersona),
+    trendingModule.enrich(ctxWithPersona),
   ]);
 
   // Phase 3: Color-emotion (pure logic, depends on EmotionSignal)

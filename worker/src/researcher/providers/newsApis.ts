@@ -1,10 +1,13 @@
 import type { Env } from '../../index';
 import type { ResearchArticle } from '../types';
+import { isInWindow, windowEndMs, windowStartMs } from '../window';
 
-function inWindow(iso: string, startMs: number, endMs: number): boolean {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return true;
-  return t >= startMs && t <= endMs;
+/** Re-exported for callers; a window bound that does not parse is treated as open on that side. */
+export const inWindow = isInWindow;
+
+function toIso(raw: unknown): string {
+  const t = Date.parse(String(raw || ''));
+  return Number.isNaN(t) ? new Date().toISOString() : new Date(t).toISOString();
 }
 
 /** Trimmed env override (no trailing slash) or the real provider host; lets local fakes stand in for the news APIs. */
@@ -40,15 +43,15 @@ export async function fetchNewsApiEverything(
     throw new Error(`NewsAPI ${res.status}: ${t.slice(0, 120)}`);
   }
   const data = (await res.json()) as { articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> };
-  const startMs = Date.parse(windowStart);
-  const endMs = Date.parse(windowEnd);
+  const startMs = windowStartMs(windowStart);
+  const endMs = windowEndMs(windowEnd);
   const articles = data.articles || [];
   const out: ResearchArticle[] = [];
   for (const a of articles) {
     const title = String(a.title || '').trim();
     const url = String(a.url || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.publishedAt || new Date().toISOString());
+    const publishedAt = toIso(a.publishedAt);
     const row: ResearchArticle = {
       title,
       url,
@@ -91,15 +94,15 @@ export async function fetchGNewsSearch(
     throw new Error(`GNews ${res.status}: ${t.slice(0, 120)}`);
   }
   const data = (await res.json()) as { articles?: Array<{ title?: string; url?: string; description?: string; publishedAt?: string; source?: { name?: string } }> };
-  const startMs = Date.parse(windowStart);
-  const endMs = Date.parse(windowEnd);
+  const startMs = windowStartMs(windowStart);
+  const endMs = windowEndMs(windowEnd);
   const articles = data.articles || [];
   const out: ResearchArticle[] = [];
   for (const a of articles) {
     const title = String(a.title || '').trim();
     const url = String(a.url || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.publishedAt || new Date().toISOString());
+    const publishedAt = toIso(a.publishedAt);
     const row: ResearchArticle = {
       title,
       url,
@@ -121,7 +124,7 @@ export async function fetchNewsDataIo(
   windowStart: string,
   windowEnd: string,
 ): Promise<ResearchArticle[]> {
-  const apikey = String(env.NEWSDATA_API_KEY || '').trim();
+  const apikey = String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim();
   if (!apikey) return [];
   const from = windowStart.slice(0, 10);
   const to = windowEnd.slice(0, 10);
@@ -140,15 +143,15 @@ export async function fetchNewsDataIo(
     throw new Error(`NewsData.io ${res.status}: ${t.slice(0, 120)}`);
   }
   const data = (await res.json()) as { results?: Array<{ title?: string; link?: string; description?: string; pubDate?: string; source_id?: string }> };
-  const startMs = Date.parse(windowStart);
-  const endMs = Date.parse(windowEnd);
+  const startMs = windowStartMs(windowStart);
+  const endMs = windowEndMs(windowEnd);
   const results = data.results || [];
   const out: ResearchArticle[] = [];
   for (const a of results) {
     const title = String(a.title || '').trim();
     const url = String(a.link || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.pubDate || new Date().toISOString());
+    const publishedAt = toIso(a.pubDate);
     const row: ResearchArticle = {
       title,
       url,
@@ -200,9 +203,7 @@ export async function fetchSerpApiGoogleNews(env: Env, query: string): Promise<R
     const title = String(n.title || '').trim();
     const url = String(n.link || '').trim();
     if (!title || !url) continue;
-    const publishedAtRaw = String(n.date || new Date().toISOString());
-    const parsed = Date.parse(publishedAtRaw);
-    const iso = Number.isNaN(parsed) ? new Date().toISOString() : new Date(parsed).toISOString();
+    const iso = toIso(n.date);
     out.push({
       title,
       url,

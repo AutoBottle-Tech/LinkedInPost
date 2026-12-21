@@ -4,9 +4,9 @@
  * The researcher exists twice: `packages/researcher` (generation-worker) and `worker/src/researcher` (main worker).
  * The two trees are only ever READ here (never imported for side effects beyond pure modules). The test fails when:
  *   - a shared module gains/loses an export on one side only,
- *   - a shared module's source diverges from its twin by anything other than the frozen, reviewed differences below,
+ *   - a shared module's source diverges from its twin (after normalising the env type name/imports/comments),
  *   - identical inputs stop producing identical outputs (config normalisation, rss parsing, provider fetches, dedupe, trim).
- * When a failure is intentional, apply the same change to both trees (preferred) or update KNOWN_* below in the same commit.
+ * When a failure is intentional, apply the same change to both trees in the same commit.
  * `researcherParity.test.ts` next to this file covers dedupe/trim/window cases in more depth.
  */
 import fs from 'node:fs';
@@ -70,42 +70,10 @@ function lineDiff(a: string[], b: string[]): { onlyPkg: string[]; onlyWorker: st
 }
 
 /** Files that exist in both trees and must stay byte-for-byte equal after normalisation. */
-const IDENTICAL_FILES = ['config.ts', 'dedupe.ts', 'trim.ts', 'types.ts', 'providers/rss.ts'];
-
-/**
- * Reviewed divergences (frozen). `providers/newsApis.ts`: the package filters through `window.ts` (a date-only end is
- * inclusive of the whole day) while the main-worker copy still uses plain `Date.parse` (a date-only end means 00:00Z, so
- * same-day articles are dropped). Port `window.ts` into worker/src/researcher to close this, then empty this entry.
- */
-const KNOWN_DIVERGENCE: Record<string, { onlyPkg: string[]; onlyWorker: string[] }> = {
-  'providers/newsApis.ts': {
-    onlyPkg: [
-      'const endMs = windowEndMs(windowEnd);',
-      'const endMs = windowEndMs(windowEnd);',
-      'const endMs = windowEndMs(windowEnd);',
-      "import { isInWindow as inWindow, windowEndMs, windowStartMs } from '../window';",
-      'const startMs = windowStartMs(windowStart);',
-      'const startMs = windowStartMs(windowStart);',
-      'const startMs = windowStartMs(windowStart);',
-    ].sort(),
-    onlyWorker: [
-      'const endMs = Date.parse(windowEnd);',
-      'const endMs = Date.parse(windowEnd);',
-      'const endMs = Date.parse(windowEnd);',
-      'const startMs = Date.parse(windowStart);',
-      'const startMs = Date.parse(windowStart);',
-      'const startMs = Date.parse(windowStart);',
-      'function inWindow(iso: string, startMs: number, endMs: number): boolean {',
-      'const t = Date.parse(iso);',
-      'if (Number.isNaN(t)) return true;',
-      'return t >= startMs && t <= endMs;',
-      '}',
-    ].sort(),
-  },
-};
+const IDENTICAL_FILES = ['config.ts', 'dedupe.ts', 'trim.ts', 'types.ts', 'window.ts', 'providers/rss.ts', 'providers/newsApis.ts'];
 
 /** Files intentionally present in the package only (the worker tree must have no extra files). */
-const PKG_ONLY = ['env.ts', 'index.ts', 'window.ts', 'researcherParity.test.ts', 'drift.test.ts'];
+const PKG_ONLY = ['env.ts', 'index.ts', 'researcherParity.test.ts', 'drift.test.ts'];
 
 function listTs(root: string, rel = ''): string[] {
   const out: string[] = [];
@@ -122,7 +90,7 @@ describe('researcher drift: file layout', () => {
     const pkg = listTs(PKG);
     const worker = listTs(WORKER);
     const shared = pkg.filter((f) => worker.includes(f));
-    for (const f of [...IDENTICAL_FILES, 'search.ts', 'providers/newsApis.ts']) expect(shared, `${f} must exist in both trees`).toContain(f);
+    for (const f of [...IDENTICAL_FILES, 'search.ts']) expect(shared, `${f} must exist in both trees`).toContain(f);
     const onlyPkg = pkg.filter((f) => !worker.includes(f) && !f.endsWith('.test.ts'));
     const onlyWorker = worker.filter((f) => !pkg.includes(f));
     expect(onlyPkg.sort()).toEqual(PKG_ONLY.filter((f) => !f.endsWith('.test.ts')).sort());
@@ -131,7 +99,7 @@ describe('researcher drift: file layout', () => {
 });
 
 describe('researcher drift: exports', () => {
-  it.each([...IDENTICAL_FILES, 'providers/newsApis.ts'])('%s exports the same names in both trees', (file) => {
+  it.each(IDENTICAL_FILES)('%s exports the same names in both trees', (file) => {
     expect(exportedNames(read(WORKER, file))).toEqual(exportedNames(read(PKG, file)));
   });
 
@@ -158,12 +126,6 @@ describe('researcher drift: exports', () => {
 describe('researcher drift: source', () => {
   it.each(IDENTICAL_FILES)('%s is identical after normalisation', (file) => {
     expect(lineDiff(normalize(read(PKG, file)), normalize(read(WORKER, file)))).toEqual({ onlyPkg: [], onlyWorker: [] });
-  });
-
-  it('providers/newsApis.ts differs only by the frozen, reviewed window-handling divergence', () => {
-    expect(lineDiff(normalize(read(PKG, 'providers/newsApis.ts')), normalize(read(WORKER, 'providers/newsApis.ts')))).toEqual(
-      KNOWN_DIVERGENCE['providers/newsApis.ts'],
-    );
   });
 
   it('both search.ts files call the same providers with the same warning prefixes where they overlap', () => {
@@ -257,14 +219,13 @@ describe('researcher drift: behavior', () => {
     expect(seen).toHaveLength(3);
   });
 
-  it('KNOWN DIVERGENCE: a date-only window end is inclusive in the package but excludes same-day articles in the worker copy', async () => {
+  it('a date-only window end is inclusive in both trees (same-day articles are kept)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(newsApiBody('2026-05-10T15:00:00Z')), { status: 200 })));
     const env = { NEWSAPI_KEY: 'K' } as never;
     const a = await pkgApis.fetchNewsApiEverything(env, 'q', '2026-05-01', '2026-05-10');
     const b = await wApis.fetchNewsApiEverything(env, 'q', '2026-05-01', '2026-05-10');
     expect(a).toHaveLength(1);
-    // When the worker copy is fixed this flips to length 1: delete this test and KNOWN_DIVERGENCE['providers/newsApis.ts'].
-    expect(b).toHaveLength(0);
+    expect(b).toEqual(a);
   });
 
   it('dedupe and trim produce identical output on a mixed batch', () => {

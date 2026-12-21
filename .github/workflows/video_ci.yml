@@ -1,0 +1,77 @@
+name: Video and Worker CI
+
+on:
+  pull_request:
+    paths:
+      - 'video/**'
+      - 'worker/**'
+      - 'frontend/**'
+      - '.github/workflows/video_ci.yml'
+      - '.github/workflows/video_render.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core
+      - run: pip install -r video/requirements.txt
+      - run: python -m pytest video -q
+
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22 # node:sqlite is used by the render job tests
+      - run: npm ci
+      - name: Install PyYAML (worker pretypecheck generates feature flags from features.yaml)
+        run: pip install "PyYAML>=6.0.1,<7.0.0"
+      - name: Typecheck
+        working-directory: worker
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: worker
+        run: npm test
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: pip install "PyYAML>=6.0.1,<7.0.0"
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Generate feature flags and model lists
+        working-directory: frontend
+        run: |
+          python3 ../scripts/generate_features.py
+          node scripts/generate-google-models.mjs
+      - name: Typecheck
+        working-directory: frontend
+        run: npx tsc -b
+      - name: Unit tests
+        working-directory: frontend
+        run: npm test

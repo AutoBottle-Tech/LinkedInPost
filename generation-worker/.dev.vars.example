@@ -1,0 +1,7 @@
+# Local `wrangler dev` (npm run dev). Copy to .dev.vars.
+# The worker FAILS CLOSED when WORKER_SHARED_SECRET is unset. For local dev either set it
+# (and set the same value as GENERATION_WORKER_SECRET on the main worker) or opt out explicitly:
+WORKER_SHARED_SECRET=change-me
+# ALLOW_UNAUTHENTICATED_DEV=true   # local only: accept unauthenticated calls when no secret is set. Never in production.
+# GEMINI_API_KEY=
+# XAI_API_KEY=

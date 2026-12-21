@@ -1,9 +1,10 @@
+import { joinList } from '../modules/_shared/safeText';
 import type { LlmRef } from '../llmFromWorker';
 import { generateLlmParsedJson } from '../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport, TextVariant } from '../types';
+import { channelWriterGuidance } from '../modules/channel-adapter/guidance';
+import { getChannelTextLimit, resolveTargetChars, truncateAtBoundary } from '../modules/_shared/channelLimits';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
-import { getChannelLimit, resolveTargetChars } from '../modules/_shared/channelLimits';
-import { hookFormulasForPattern } from '../modules/copywriting/index';
 
 interface LlmVariantsResponse {
   variants: Array<{
@@ -11,6 +12,7 @@ interface LlmVariantsResponse {
     text: string;
   }>;
 }
+
 
 function buildResearchBlock(articles: ResearchArticleRef[]): string {
   if (articles.length === 0) return 'No research — write from general knowledge.';
@@ -38,8 +40,7 @@ export async function createVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<TextVariant[]> {
-  const targetChars = resolveTargetChars(report.channel, pattern.maxPostChars);
-  const hardChars = getChannelLimit(report.channel).hard;
+  const maxPostChars = resolveTargetChars(report.channel, pattern.maxPostChars);
 
   const prompt = `You are an expert content writer. Write 4 comparable post variants using the pattern below.
 
@@ -59,8 +60,8 @@ POST REQUIREMENTS:
 - Audience: ${report.audience || 'general professionals'}
 - Tone: ${report.tone || 'professional'}
 - Job-to-be-done: ${report.jtbd || 'not specified'}
-${report.mustInclude?.length ? `- Must include: ${report.mustInclude.join(', ')}` : ''}
-${report.mustAvoid?.length ? `- Must avoid: ${report.mustAvoid.join(', ')}` : ''}
+${joinList(report.mustInclude) ? `- Must include: ${joinList(report.mustInclude)}` : ''}
+${joinList(report.mustAvoid) ? `- Must avoid: ${joinList(report.mustAvoid)}` : ''}
 ${report.cta ? `- CTA: ${report.cta}` : ''}
 ${report.constraints ? `- Constraints: ${report.constraints}` : ''}
 
@@ -83,16 +84,17 @@ ${JSON.stringify(
 ${buildAssetsBlock(assets)}
 
 ---
+CHANNEL RULES (${report.channel}):
+${channelWriterGuidance(report.channel)}
+
 INSTRUCTIONS:
 Write exactly 4 variants. Each variant MUST:
 1. Follow the same pattern (${pattern.name}) — same structure, different hook/angle/emphasis
 2. Be platform-native for ${report.channel} (appropriate length, formatting, tone)
 3. Be complete and publication-ready
 4. Ground any factual claims in the research material if provided
-5. Aim for about ${targetChars} characters and NEVER exceed ${hardChars} (hard channel limit — cut content before exceeding it)
-6. Use real paragraph breaks: short paragraphs separated by blank lines
-7. Open with a strong hook (one of the formulas below; fill brackets with specifics):
-${hookFormulasForPattern(pattern.id)}
+5. Stay under ${maxPostChars} characters (hard limit — cut content before exceeding this)
+6. Never invent statistics, quotes or names; open with a standalone hook line (no emoji/hashtag)
 
 Return JSON with this exact shape:
 {
@@ -110,16 +112,15 @@ Return JSON with this exact shape:
     maxOutputTokens: 8192,
   });
 
-  const usable = (Array.isArray(result.variants) ? result.variants : []).filter(
-    (v) => typeof v?.text === 'string' && v.text.trim().length > 0,
-  );
+  const raw = Array.isArray(result?.variants) ? result.variants : [];
+  const usable = raw.filter((v) => v && typeof v.text === 'string' && v.text.trim().length > 0);
   if (usable.length === 0) {
-    throw new Error('Creator: the model returned no usable variants. Try again or pick a different model.');
+    throw new Error('Creator: LLM returned no usable variants');
   }
 
   return usable.map((v, i) => ({
     index: i,
-    label: v.label ?? `Variant ${String.fromCharCode(65 + i)}`,
-    text: v.text,
+    label: typeof v.label === 'string' && v.label.trim() ? v.label : `Variant ${String.fromCharCode(65 + i)}`,
+    text: truncateAtBoundary(v.text.trim(), getChannelTextLimit(report.channel).hardMax),
   }));
 }

@@ -1,7 +1,7 @@
 /**
  * Worker-core hardening tests: error envelope codes, REAUTH_REQUIRED, scheduled-publish atomic claim,
  * cancel ownership, D1-only (spreadsheet_id = '') per-user scoping, OAuth start/callback origin+state checks,
- * generateVariantsPreview, and migration 0011 data preservation. Real worker fetch() + fake Env.
+ * generateVariantsPreview, and migration 0013 data preservation. Real worker fetch() + fake Env.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +30,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url.includes('api.linkedin.com/v2/ugcPosts')) {
+      if (url.includes('api.linkedin.com/rest/posts')) {
         linkedinCalls += 1;
         return new Response(JSON.stringify({ id: 'urn:li:share:9' }), { status: 201, headers: { 'x-restli-id': 'urn:li:share:9' } });
       }
@@ -166,7 +166,7 @@ describe('REAUTH_REQUIRED (409)', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).includes('api.linkedin.com/v2/ugcPosts')) calls.push(init);
+        if (String(input).includes('api.linkedin.com/rest/posts')) calls.push(init);
         return new Response('{}', { status: 201, headers: { 'x-restli-id': 'urn:li:share:7' } });
       }),
     );
@@ -335,7 +335,7 @@ describe('OAuth start / callback validation', () => {
   });
 });
 
-describe('migration 0011 preserves existing data', () => {
+describe('migration 0013 preserves existing data', () => {
   it('copies LLM settings, template assignments, news snapshots and pipeline rows through the rebuild', () => {
     const dir = path.join(root, 'worker/migrations');
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
@@ -349,7 +349,7 @@ describe('migration 0011 preserves existing data', () => {
     expect(snapCols.map((c) => c.name)).not.toContain('user_id');
     db.prepare("INSERT INTO pipeline_state (user_id, spreadsheet_id, topic_id, topic, status, selected_text) VALUES ('u@x', 'sheet-1', 't1', 'Topic', 'Approved', 'Body')").run();
 
-    db.exec(fs.readFileSync(path.join(dir, '0011_user_scoped_settings.sql'), 'utf8'));
+    db.exec(fs.readFileSync(path.join(dir, '0013_user_scoped_settings.sql'), 'utf8'));
 
     expect(db.prepare('SELECT spreadsheet_id, user_id, setting_key, provider, model FROM workspace_llm_settings').all()).toEqual([
       { spreadsheet_id: 'sheet-1', user_id: '', setting_key: 'generation', provider: 'gemini', model: 'gemini-x' },

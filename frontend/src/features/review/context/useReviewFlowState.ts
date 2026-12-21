@@ -14,7 +14,7 @@ import { type SheetRow } from '../../../services/sheets';
 import { getVariantSlotContent } from '../../topic-navigation/utils/topicRoute';
 import { getEffectiveScope, getTargetText, isSelectionScopeWaitingForRange } from '@/features/draft-selection-target';
 import { useWorkspaceChrome, useRegisterUnsavedChanges } from '../../../components/workspace/WorkspaceChromeContext';
-import { parseRowImageUrls } from '../../../services/selectedImageUrls';
+import { parseRowImageUrls, type ImageAltByUrl } from '../../../services/selectedImageUrls';
 import { topicNeedsTruncation } from '../../../lib/topicDisplay';
 import { type ReviewRoutedNavigation } from '../ReviewWorkspace';
 
@@ -88,6 +88,7 @@ const formatLocalDateTimeForInput = (d: Date): string => {
 
 /** Empty means "publish now"; only a previously saved schedule is pre-filled. */
 const getInitialPostTime = (rowPostTime: string | undefined): string => {
+  // Leave the schedule empty by default: empty means "publish now".
   if (!rowPostTime?.trim()) return '';
   const match = rowPostTime.trim().match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
   if (!match) return '';
@@ -383,6 +384,8 @@ export function useReviewFlowState(props: ReviewFlowProviderProps) {
   // postTemplates and researchContextArticles are independently managed — not part of row init
   const [postTemplates, setPostTemplates] = useState<PostTemplate[]>([]);
   const [researchContextArticles, setResearchContextArticles] = useState<ResearchArticleRef[]>([]);
+  /** Per-image alt text (carousel slides) keyed by uploaded image URL; sent as `altTexts` on publish. */
+  const [imageAltByUrl, setImageAltByUrl] = useState<ImageAltByUrl>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -555,5 +558,7 @@ export function useReviewFlowState(props: ReviewFlowProviderProps) {
     postTemplates,
     researchContextArticles,
     setResearchContextArticles,
+    imageAltByUrl,
+    setImageAltByUrl,
   };
 }

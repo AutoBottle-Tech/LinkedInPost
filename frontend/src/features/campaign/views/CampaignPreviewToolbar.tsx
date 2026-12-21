@@ -34,9 +34,9 @@ export function CampaignPreviewToolbar({
           onClick={onSelectAll}
           className={clsx(
             'inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700',
-            'hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-40',
+            'hover:border-primary/25 hover:bg-primary/10 hover:text-primary-hover disabled:cursor-not-allowed disabled:opacity-40',
             'transition-colors duration-150 cursor-pointer',
-            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
+            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary',
           )}
         >
           <ListChecks className="h-3.5 w-3.5" aria-hidden />
@@ -57,7 +57,7 @@ export function CampaignPreviewToolbar({
         </button>
 
         {/* Count badge */}
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs tabular-nums text-slate-500">
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs tabular-nums text-muted">
           {selectedCount}/{postCount}
         </span>
 
@@ -70,10 +70,10 @@ export function CampaignPreviewToolbar({
           disabled={noneSelected}
           onClick={onOpenSetSchedule}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700',
-            'hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40',
+            'inline-flex items-center gap-1 rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary-hover',
+            'hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-40',
             'transition-colors duration-150 cursor-pointer',
-            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
+            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary',
           )}
         >
           <CalendarClock className="h-3.5 w-3.5" aria-hidden />
@@ -84,10 +84,10 @@ export function CampaignPreviewToolbar({
           disabled={noneSelected}
           onClick={onOpenSetChannels}
           className={clsx(
-            'inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700',
-            'hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40',
+            'inline-flex items-center gap-1 rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1.5 text-xs font-medium text-primary-hover',
+            'hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-40',
             'transition-colors duration-150 cursor-pointer',
-            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
+            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary',
           )}
         >
           Channels
@@ -127,9 +127,9 @@ export function CampaignPreviewToolbar({
         </button>
       </div>
 
-      <p className="text-[10px] leading-snug text-slate-400">
-        <kbd className="rounded border border-slate-200 bg-slate-100 px-1 font-mono text-[10px]">⌘</kbd>/
-        <kbd className="rounded border border-slate-200 bg-slate-100 px-1 font-mono text-[10px]">Ctrl</kbd>+click
+      <p className="text-xs leading-snug text-muted">
+        <kbd className="rounded border border-slate-200 bg-slate-100 px-1 font-mono text-xs">⌘</kbd>/
+        <kbd className="rounded border border-slate-200 bg-slate-100 px-1 font-mono text-xs">Ctrl</kbd>+click
         a calendar event to toggle selection without opening it.
       </p>
     </div>

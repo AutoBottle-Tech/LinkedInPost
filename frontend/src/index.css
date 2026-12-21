@@ -7,6 +7,32 @@
 @source "../index.html";
 @source "../src";
 
+/*
+ * Theme tokens as CSS variables so `.dark` can swap them. These override the
+ * hex values in tailwind.config.js (same names); keep the two in sync.
+ */
+@theme {
+  --color-canvas: #faf5ff;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f3e8ff;
+  --color-ink: #1e1b4b;
+  --color-ink-hover: #312e81;
+  --color-muted: #475569;
+  --color-border: #e9d5ff;
+  --color-border-strong: #ddd6fe;
+  --color-primary: #7c3aed;
+  --color-primary-hover: #6d28d9;
+  --color-secondary: #a78bfa;
+  --color-success-surface: #ecfdf5;
+  --color-success-border: #a7f3d0;
+  --color-success-ink: #065f46;
+  --color-ai-surface: #ecfeff;
+  --color-ai-border: #a5f3fc;
+  --color-ai-ink: #155e75;
+  --color-deep-indigo: #312e81;
+  --color-deep-purple: #4c1d95;
+}
+
 @layer base {
   html {
     @apply scroll-smooth font-sans;
@@ -15,7 +41,10 @@
   }
 
   body {
-    @apply min-h-screen font-sans text-ink antialiased bg-fixed;
+    @apply min-h-screen font-sans text-ink antialiased;
+    background-attachment: fixed;
+    background-repeat: no-repeat;
+    background-size: cover;
     background-color: #ede9fe;
     background-image:
       radial-gradient(ellipse 130% 90% at 0% -15%, rgba(124, 58, 237, 0.42), transparent 55%),
@@ -26,6 +55,17 @@
 
   h1, h2, h3, h4, h5, h6 {
     @apply font-heading text-ink tracking-tight;
+  }
+
+  /* One global keyboard focus indicator (WCAG 2.4.7 / 2.4.11). */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--ring);
   }
 
   code {
@@ -53,7 +93,7 @@
     --destructive: oklch(0.577 0.245 27.325);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
+    --ring: oklch(0.541 0.247 293);
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
@@ -69,39 +109,16 @@
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
   }
-  .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
-  }
+}
+
+.dark body,
+.dark .bg-app-mesh {
+  background-color: #14111f;
+  background-image:
+    radial-gradient(ellipse 130% 90% at 0% -15%, rgba(124, 58, 237, 0.28), transparent 55%),
+    radial-gradient(ellipse 95% 75% at 100% 5%, rgba(99, 102, 241, 0.18), transparent 52%),
+    radial-gradient(ellipse 75% 55% at 72% 100%, rgba(168, 85, 247, 0.16), transparent 58%),
+    linear-gradient(158deg, #14111f 0%, #17132a 50%, #1a1530 100%);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -116,6 +133,119 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Dark theme. Activated by `class="dark"` on <html> (see index.html inline
+ * script + src/lib/theme.ts). Tokens above are swapped; Tailwind's built-in
+ * slate/gray/violet/indigo scales are inverted so existing utilities keep
+ * working without touching every component.
+ * ------------------------------------------------------------------------- */
+.dark {
+  color-scheme: dark;
+  --color-canvas: #14111f;
+  --color-surface: #1d1a31;
+  --color-surface-muted: #272241;
+  --color-ink: #ede9fe;
+  --color-ink-hover: #c4b5fd;
+  --color-muted: #b4bdd0;
+  --color-border: #3d3566;
+  --color-border-strong: #4d4380;
+  --color-primary-hover: #8b5cf6;
+  --color-secondary: #a78bfa;
+  --color-success-surface: #0f2e25;
+  --color-success-border: #1f6b55;
+  --color-success-ink: #6ee7b7;
+  --color-ai-surface: #0d2f38;
+  --color-ai-border: #1d6678;
+  --color-ai-ink: #67e8f9;
+  --color-deep-indigo: #c4b5fd;
+  --color-deep-purple: #ddd6fe;
+  --dark-glass: #1d1a31;
+  --background: #14111f;
+  --foreground: #ede9fe;
+  --card: #1d1a31;
+  --card-foreground: #ede9fe;
+  --popover: #1d1a31;
+  --popover-foreground: #ede9fe;
+  --primary-foreground: #ffffff;
+  --secondary: #272241;
+  --secondary-foreground: #ede9fe;
+  --muted: #272241;
+  --muted-foreground: #b4bdd0;
+  --accent: #2d2850;
+  --accent-foreground: #ede9fe;
+  --border: #3d3566;
+  --input: #3d3566;
+  --ring: #a78bfa;
+  --sidebar: #18152a;
+  --sidebar-foreground: #ede9fe;
+  --sidebar-border: #3d3566;
+
+  --color-slate-50: #1a1730; --color-slate-100: #221e3a; --color-slate-200: #2d2850;
+  --color-slate-300: #433b70; --color-slate-400: #8d92aa; --color-slate-500: #a1a8bd;
+  --color-slate-600: #b9c0d1; --color-slate-700: #cfd5e2; --color-slate-800: #e2e6ef;
+  --color-slate-900: #f1f3f8; --color-slate-950: #f8f9fc;
+  --color-gray-50: #1a1730; --color-gray-100: #221e3a; --color-gray-200: #2d2850;
+  --color-gray-300: #433b70; --color-gray-400: #8d92aa; --color-gray-500: #a1a8bd;
+  --color-gray-600: #b9c0d1; --color-gray-700: #cfd5e2; --color-gray-800: #e2e6ef;
+  --color-gray-900: #f1f3f8;
+  --color-neutral-50: #1a1730; --color-neutral-100: #221e3a; --color-neutral-200: #2d2850;
+  --color-neutral-300: #433b70; --color-neutral-400: #8d92aa; --color-neutral-500: #a1a8bd;
+  --color-neutral-600: #b9c0d1; --color-neutral-700: #cfd5e2; --color-neutral-800: #e2e6ef;
+  --color-violet-50: #221a45; --color-violet-100: #2a2057; --color-violet-200: #3a2d73;
+  --color-violet-300: #55429c; --color-violet-400: #8b6fe0; --color-violet-500: #9b82ee;
+  --color-violet-600: #b39df5; --color-violet-700: #c4b5fd; --color-violet-800: #d6ccfd;
+  --color-violet-900: #e6e0fe; --color-violet-950: #f3f0ff;
+  --color-indigo-50: #1d1c47; --color-indigo-100: #26245c; --color-indigo-200: #36327f;
+  --color-indigo-300: #4d489f; --color-indigo-400: #7f7bd8; --color-indigo-500: #8e8bf0;
+  --color-indigo-600: #4f46e5; --color-indigo-700: #a5a1fb; --color-indigo-800: #c7c4fd;
+  --color-indigo-950: #e0e0ff;
+  --color-purple-400: #b58bf3;
+  --color-red-50: #3a1620; --color-red-100: #4a1a27; --color-red-200: #6b2335;
+  --color-red-300: #a13a53; --color-red-600: #f87171; --color-red-700: #fca5a5;
+  --color-amber-50: #33270d; --color-amber-100: #40300d; --color-amber-200: #5c4412;
+  --color-amber-300: #8a6518; --color-amber-400: #d9a21e; --color-amber-500: #f0b429;
+  --color-amber-600: #f5c04a; --color-amber-700: #fcd34d; --color-amber-800: #fde68a;
+  --color-amber-900: #fef3c7; --color-amber-950: #fef9e7;
+  --color-emerald-50: #0f2e25; --color-emerald-100: #123a2e; --color-emerald-200: #1b5645;
+  --color-emerald-300: #2a8068; --color-emerald-700: #6ee7b7; --color-emerald-800: #a7f3d0;
+  --color-emerald-900: #d1fae5; --color-emerald-950: #ecfdf5;
+  --color-blue-50: #12263f; --color-blue-100: #173153; --color-blue-200: #214575;
+  --color-blue-700: #93c5fd;
+  --color-green-100: #123a2e; --color-green-800: #a7f3d0;
+  --color-orange-50: #3a2010; --color-orange-100: #4a2a12; --color-orange-200: #6b3d18;
+  --color-cyan-50: #0d2f38; --color-cyan-100: #114050;
+  --color-fuchsia-50: #351636;
+}
+
+/* `white` is both a surface (bg-/from-/to-white) and a foreground (text-white on
+ * coloured buttons). Redefine it only on elements that use it as a surface or
+ * border, and pin text-white explicitly so inheritance cannot darken text. */
+.dark [class*='border-white'],
+.dark [class*='ring-white'],
+.dark [class*='divide-white'] {
+  --color-white: #6d5fb0;
+}
+.dark [class*='bg-white'],
+.dark [class*='from-white'],
+.dark [class*='to-white'],
+.dark [class*='via-white'] {
+  --color-white: var(--dark-glass);
+}
+.dark .text-white,
+.dark [class~='text-white'] {
+  color: #fff;
+}
+.dark .bg-ink,
+.dark .hover\:bg-ink-hover:hover {
+  color: #1e1b4b;
+}
+.dark .text-primary {
+  color: #b39df5;
+}
+.dark .bg-black\/5 {
+  background-color: rgb(255 255 255 / 0.06);
 }
 
 @keyframes refresh-hint-glow {
@@ -164,6 +294,22 @@
     @apply border border-violet-200/45 bg-white/60 backdrop-blur-md;
   }
 
+  /* Expands a small control's pointer hit area to 44x44 without changing its layout box. */
+  .hit-44 {
+    position: relative;
+  }
+  .hit-44::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    min-width: 44px;
+    min-height: 44px;
+    width: 100%;
+    height: 100%;
+    transform: translate(-50%, -50%);
+  }
+
   .custom-scrollbar::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -193,7 +339,7 @@
     @apply transition-[box-shadow,border-color,background-color] duration-200;
     @apply hover:border-primary/40 hover:bg-white hover:shadow-md;
     @apply focus:border-primary focus:ring-2 focus:ring-primary/25 focus:ring-offset-2 focus:ring-offset-canvas;
-    @apply disabled:cursor-not-allowed disabled:opacity-45;
+    @apply disabled:cursor-not-allowed disabled:opacity-60;
   }
 
   .ui-select-lg {
@@ -209,4 +355,38 @@
   .ui-select-success {
     @apply border-success-border bg-success-surface/90 focus:border-cta focus:ring-cta/30;
   }
+}
+
+/* Dark overrides for @apply-built glass surfaces and the native select. */
+.dark .glass-panel {
+  border-color: rgb(255 255 255 / 0.1);
+  background-color: rgb(29 26 49 / 0.82);
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+.dark .glass-panel-strong {
+  border-color: rgb(255 255 255 / 0.12);
+  background-color: rgb(29 26 49 / 0.92);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.5);
+}
+.dark .glass-sidebar {
+  border-color: rgb(255 255 255 / 0.08);
+  background-color: rgb(24 21 42 / 0.85);
+  box-shadow: 4px 0 28px rgba(0, 0, 0, 0.35);
+}
+.dark .glass-header {
+  border-color: rgb(255 255 255 / 0.08);
+  background-color: rgb(24 21 42 / 0.85);
+}
+.dark .glass-inset {
+  border-color: rgb(255 255 255 / 0.1);
+  background-color: rgb(255 255 255 / 0.04);
+}
+.dark .ui-select {
+  background-color: rgb(39 34 65 / 0.9);
+  border-color: #3d3566;
+  color: #ede9fe;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%23b4bdd0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+.dark .ui-select:hover {
+  background-color: #2f2950;
 }

@@ -35,6 +35,8 @@ export interface PipelineStateDbRow {
   pattern_id: string;
   pattern_name: string;
   pattern_rationale: string;
+  carousel_plans_json?: string;
+  image_alt_texts_json?: string;
   publish_error?: string;
   created_at: string;
   updated_at: string;

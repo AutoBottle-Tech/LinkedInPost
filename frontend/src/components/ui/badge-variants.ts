@@ -22,8 +22,8 @@ export const badgeVariants = cva(
       },
       size: {
         default: "px-3 py-1 text-xs",
-        xs: "px-2 py-0.5 text-[10px] uppercase tracking-wide",
-        sm: "px-2.5 py-0.5 text-[11px] uppercase tracking-wide",
+        xs: "px-2 py-0.5 text-xs uppercase tracking-wide",
+        sm: "px-2.5 py-0.5 text-xs uppercase tracking-wide",
         md: "px-3 py-1 text-xs",
       },
     },

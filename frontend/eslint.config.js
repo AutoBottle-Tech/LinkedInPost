@@ -19,5 +19,9 @@ export default defineConfig([
       ecmaVersion: 2020,
       globals: globals.browser,
     },
+    rules: {
+      // shadcn-style files export variants/hooks next to components; this only affects HMR, not correctness.
+      'react-refresh/only-export-components': 'warn',
+    },
   },
 ])

@@ -106,8 +106,6 @@ export async function startStack(opts = {}) {
     NEWSAPI_KEY: 'fake-newsapi',
     NEWSAPI_BASE_URL: `${fakeUrl}/newsapi`,
     GNEWS_API_KEY: 'fake-gnews',
-    NEWSDATA_API_KEY: 'fake-newsdata',
-    GNEWS_API_KEY: 'fake-gnews',
     GNEWS_BASE_URL: `${fakeUrl}/gnews`,
     NEWSDATA_API_KEY: 'fake-newsdata',
     NEWSDATA_BASE_URL: `${fakeUrl}/newsdata`,
@@ -127,6 +125,7 @@ export async function startStack(opts = {}) {
     GEMINI_API_KEY: 'fake-gemini-key',
     XAI_API_KEY: 'fake-xai-key',
     GEMINI_API_BASE_URL: `${fakeUrl}/gemini/v1beta`,
+    GEMINI_BASE: `${fakeUrl}/gemini`,
     XAI_API_BASE_URL: `${fakeUrl}/xai/v1`,
     OPENROUTER_API_BASE_URL: `${fakeUrl}/openrouter/api/v1`,
     LLM_REQUEST_TIMEOUT_MS: '5000',
@@ -137,6 +136,10 @@ export async function startStack(opts = {}) {
     LINKEDIN_PERSON_URN: LINKEDIN_URN,
     ALLOW_LOCAL_IMAGE_URLS: 'true', // the fake image server is plain http on loopback (blocked by the production SSRF guard)
     LINKEDIN_API_BASE_URL: `${fakeUrl}/linkedin`,
+    // Main's env-driven integration bases (worker/src/integrations/config.ts) use these names; both spellings are set so
+    // whichever the worker reads lands on the fake (the Instagram / Telegram / WhatsApp fakes live in scripts/mock-channels.mjs).
+    LINKEDIN_API_BASE: `${fakeUrl}/linkedin`,
+    GEMINI_BASE: `${fakeUrl}/gemini`,
     LINKEDIN_OAUTH_BASE_URL: `${fakeUrl}/linkedin-oauth`,
     LINKEDIN_CLIENT_ID: 'fake-li-client',
     LINKEDIN_CLIENT_SECRET: 'fake-li-secret',

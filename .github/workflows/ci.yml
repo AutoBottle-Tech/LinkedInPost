@@ -1,7 +1,9 @@
 name: CI
 
-# Everything here runs OFFLINE: no repository secrets, no Cloudflare/Google/LinkedIn account. The real Workers run under
-# `wrangler dev --local` against the fake upstreams in scripts/fake-upstream. `npm run verify` runs the same checks locally.
+# Every verification job runs OFFLINE: no repository secrets, no Cloudflare/Google/LinkedIn account. The real Workers run
+# under `wrangler dev --local` against the fake upstreams in scripts/fake-upstream. `npm run verify` runs the same checks
+# locally. The final `deploy-worker` job (push to main only) applies D1 migrations, syncs the render callback secret and
+# deploys the Worker, but only after every verification job passed and only when the Cloudflare secrets exist.
 on:
   pull_request:
   push:
@@ -16,7 +18,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20"
+  # 22: the worker render tests use node:sqlite (same as .github/workflows/video_ci.yml).
+  NODE_VERSION: "22"
   PYTHON_VERSION: "3.11"
   # Wrangler: no telemetry, no update checks, never try to log in.
   WRANGLER_SEND_METRICS: "false"
@@ -251,3 +254,60 @@ jobs:
           path: e2e-artifacts/real
           retention-days: 7
           if-no-files-found: ignore
+
+  # Applies pending D1 migrations, syncs the render callback secret, then deploys the Worker.
+  # Needs repository secrets CLOUDFLARE_API_TOKEN (D1 edit + Workers scripts edit) and CLOUDFLARE_ACCOUNT_ID
+  # (optional RENDER_CALLBACK_SECRET). Without the first two the job reports a notice and skips, so it never turns CI red
+  # on forks. Runs only for pushes (or manual runs) on main, after all verification jobs above succeeded.
+  deploy-worker:
+    name: Worker migrate and deploy (main only)
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [actionlint, node, python, e2e-mock, e2e-real]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Never run two deploys at once, and never cancel one half-way through a migration.
+    concurrency:
+      group: worker-deploy
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check credentials
+        id: creds
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not set; skipping migrate and deploy."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.creds.outputs.go == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install
+        if: steps.creds.outputs.go == 'true'
+        run: npm ci
+
+      - name: Apply D1 migrations
+        if: steps.creds.outputs.go == 'true'
+        working-directory: worker
+        run: npx wrangler d1 migrations apply PIPELINE_DB --remote
+
+      - name: Sync render callback secret
+        if: steps.creds.outputs.go == 'true' && env.RENDER_CALLBACK_SECRET != ''
+        working-directory: worker
+        run: printf '%s' "$RENDER_CALLBACK_SECRET" | npx wrangler secret put RENDER_CALLBACK_SECRET
+
+      - name: Deploy
+        if: steps.creds.outputs.go == 'true'
+        working-directory: worker
+        run: npx wrangler deploy --env ""

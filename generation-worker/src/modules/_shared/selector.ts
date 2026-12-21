@@ -1,3 +1,4 @@
+import { joinList } from './safeText';
 import type { LlmRef } from '../../llmFromWorker';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import type { Env, RequirementReport } from '../../types';
@@ -5,82 +6,48 @@ import type { EnrichmentBundle, EnrichedTextVariant, ScoredVariant, VariantScore
 import { successFramework } from '../stickiness/index';
 import { viralStructures, engagementTriggers } from '../viral-patterns/index';
 import { buildKnowledgeContext } from './knowledgeLoader';
-import { getChannelLimit } from './channelLimits';
+import { getChannelTextLimit } from './channelLimits';
 
 // ---------------------------------------------------------------------------
 // Stage 1: Rule-based pre-filter
 // ---------------------------------------------------------------------------
 
 function hasHook(text: string): boolean {
-  const firstLine = text.split('\n').find((l) => l.trim())?.trim() ?? '';
+  const firstLine = text.split('\n')[0]?.trim() ?? '';
   return firstLine.split(/\s+/).length >= 3;
 }
 
-function hookKey(text: string): string {
-  return text.trim().slice(0, 50).toLowerCase();
+/** Hard rules: a variant violating these cannot be published/approved as-is. */
+function passesHardRules(v: EnrichedTextVariant, report: RequirementReport): boolean {
+  if (v.text.length > getChannelTextLimit(report.channel).hardMax) return false;
+  const textLower = v.text.toLowerCase();
+  if (report.mustInclude?.some((term) => !textLower.includes(term.toLowerCase()))) return false;
+  if (report.mustAvoid?.some((term) => term && textLower.includes(term.toLowerCase()))) return false;
+  return true;
 }
 
 /**
- * Violations that make a variant unusable no matter what: empty, over the channel's hard limit,
- * or containing a term the author explicitly banned. These are NEVER returned, not even as fallback.
+ * Hard rules filter everything; soft rules (hook present, no duplicate opening)
+ * are applied first but relaxed to backfill up to `minKeep` so the user still
+ * gets a full set of options.
  */
-export function hardViolations(text: string, report: RequirementReport): string[] {
-  const out: string[] = [];
-  if (!text.trim()) out.push('empty');
-  if (text.length > getChannelLimit(report.channel).hard) out.push('over-length');
-  if (report.mustAvoid?.length) {
-    const lower = text.toLowerCase();
-    if (report.mustAvoid.some((term) => term.trim() && lower.includes(term.trim().toLowerCase()))) out.push('must-avoid');
-  }
-  return out;
-}
-
-/** Violations that lower quality but can be surfaced to the user (per-variant review flags them). */
-function softViolations(text: string, report: RequirementReport): string[] {
-  const out: string[] = [];
-  if (!hasHook(text)) out.push('no-hook');
-  if (report.mustInclude?.length) {
-    const lower = text.toLowerCase();
-    if (report.mustInclude.some((term) => term.trim() && !lower.includes(term.trim().toLowerCase()))) out.push('must-include');
-  }
-  return out;
-}
-
-/** Strict filter: keeps only variants that satisfy every rule (hard limit, hook, unique hook, mustInclude, mustAvoid). */
-export function ruleFilter(
+function ruleFilter(
   variants: EnrichedTextVariant[],
   report: RequirementReport,
+  minKeep: number,
 ): EnrichedTextVariant[] {
+  const hard = variants.filter((v) => passesHardRules(v, report));
   const seenHookStarts = new Set<string>();
-
-  return variants.filter((v) => {
-    if (hardViolations(v.text, report).length > 0) return false;
-    if (softViolations(v.text, report).length > 0) return false;
-
-    // No duplicate hook openings (first 50 chars)
-    const key = hookKey(v.text);
-    if (seenHookStarts.has(key)) return false;
-    seenHookStarts.add(key);
-
+  const strict = hard.filter((v) => {
+    if (!hasHook(v.text)) return false;
+    const hookStart = v.text.slice(0, 50).toLowerCase();
+    if (seenHookStarts.has(hookStart)) return false;
+    seenHookStarts.add(hookStart);
     return true;
   });
-}
-
-/**
- * Candidates rejected by the strict filter that are still safe to show (no hard violation).
- * Ordered by fewest soft violations so the best "almost passing" variants top up first.
- */
-function topUpCandidates(
-  all: EnrichedTextVariant[],
-  strict: EnrichedTextVariant[],
-  report: RequirementReport,
-): EnrichedTextVariant[] {
-  const strictSet = new Set(strict);
-  return all
-    .filter((v) => !strictSet.has(v) && hardViolations(v.text, report).length === 0)
-    .map((v, order) => ({ v, order, soft: softViolations(v.text, report).length }))
-    .sort((a, b) => a.soft - b.soft || a.order - b.order)
-    .map((x) => x.v);
+  if (strict.length >= minKeep) return strict;
+  const rest = hard.filter((v) => !strict.includes(v));
+  return [...strict, ...rest].slice(0, Math.max(minKeep, strict.length));
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +63,11 @@ interface LlmJudgeResponse {
     emotionalImpact: number;
     rationale: string;
   }>;
+}
+
+function clampScore(n: unknown): number {
+  const x = typeof n === 'number' ? n : Number(n);
+  return Number.isFinite(x) ? Math.min(10, Math.max(0, x)) : 5;
 }
 
 function defaultScores(rationale: string): VariantScores {
@@ -122,7 +94,7 @@ async function llmJudge(
   });
 
   const variantList = variants
-    .map((v, i) => `[${i}] ${v.label}\n${v.text.slice(0, 800)}`)
+    .map((v, i) => `[${i}] ${v.label}\n${v.text.slice(0, 1500)}`)
     .join('\n\n---\n\n');
 
   const prompt = `You are a content evaluation expert. Score each variant on 4 dimensions.
@@ -131,7 +103,7 @@ SCORING RUBRICS:
 ${rubrics}
 
 TARGET PERSONA: ${bundle.persona.name}
-Persona concerns: ${bundle.persona.concerns.slice(0, 3).join(', ')}
+Persona concerns: ${joinList(bundle.persona.concerns, ', ', 3)}
 Target emotion: ${bundle.emotion.primaryEmotion} (intensity ${bundle.emotion.intensity}/10)
 Emotional arc: ${bundle.emotion.arc}
 
@@ -153,15 +125,17 @@ Return JSON:
 
   const result = await generateLlmParsedJson<LlmJudgeResponse>(env, llmRef, prompt, {
     temperature: 0.3,
-    maxOutputTokens: 2000,
+    maxOutputTokens: 3000,
   });
 
   const scored: ScoredVariant[] = variants.map((v, i) => {
-    const score = result.scores?.find((s) => s.variantIndex === i);
-    const stickiness = score?.stickiness ?? 5;
-    const viralPotential = score?.viralPotential ?? 5;
-    const personaFit = score?.personaFit ?? 5;
-    const emotionalImpact = score?.emotionalImpact ?? 5;
+    const score = Array.isArray(result?.scores)
+      ? result.scores.find((s) => Number(s?.variantIndex) === i)
+      : undefined;
+    const stickiness = clampScore(score?.stickiness);
+    const viralPotential = clampScore(score?.viralPotential);
+    const personaFit = clampScore(score?.personaFit);
+    const emotionalImpact = clampScore(score?.emotionalImpact);
     const weightedTotal = stickiness * 0.3 + viralPotential * 0.3 + personaFit * 0.2 + emotionalImpact * 0.2;
 
     const scores: VariantScores = {
@@ -170,7 +144,7 @@ Return JSON:
       personaFit,
       emotionalImpact,
       weightedTotal,
-      rationale: score?.rationale ?? '',
+      rationale: typeof score?.rationale === 'string' ? score.rationale : '',
     };
 
     return { ...v, scores };
@@ -180,23 +154,46 @@ Return JSON:
 }
 
 // ---------------------------------------------------------------------------
+// Stage 3: diversity
+// ---------------------------------------------------------------------------
+
+/**
+ * Pick `topN` variants (input assumed best-first) so that the result spans as
+ * many distinct emphasis groups, then hook types, as possible. Each pass takes
+ * the best remaining variant whose emphasis group and hook type are both new;
+ * then relaxes to a new group only, a new hook type only, and finally to rank
+ * order. Final order is by original rank.
+ */
+export function pickDiverse<T extends { emphasisGroup?: string; hookType?: string }>(ranked: T[], topN: number): T[] {
+  if (ranked.length <= 1 || topN <= 0) return ranked.slice(0, Math.max(0, topN));
+  const norm = (x?: string) => (x ?? '').trim().toLowerCase();
+  const chosen = new Set<number>();
+  const groups = new Set<string>();
+  const hooks = new Set<string>();
+  const take = (i: number) => {
+    chosen.add(i);
+    groups.add(norm(ranked[i].emphasisGroup));
+    hooks.add(norm(ranked[i].hookType));
+  };
+  const passes: Array<(v: T) => boolean> = [
+    (v) => !groups.has(norm(v.emphasisGroup)) && !hooks.has(norm(v.hookType)),
+    (v) => !groups.has(norm(v.emphasisGroup)),
+    (v) => !hooks.has(norm(v.hookType)),
+    () => true,
+  ];
+  take(0);
+  for (const ok of passes) {
+    for (let i = 0; i < ranked.length && chosen.size < topN; i++) {
+      if (!chosen.has(i) && ok(ranked[i])) take(i);
+    }
+  }
+  return [...chosen].sort((a, b) => a - b).map((i) => ranked[i]);
+}
+
+// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
-export interface SelectionResult {
-  variants: ScoredVariant[];
-  warnings: string[];
-}
-
-function withDefaults(vs: EnrichedTextVariant[], rationale: string): ScoredVariant[] {
-  return vs.map((v) => ({ ...v, scores: defaultScores(rationale) }));
-}
-
-/**
- * Pick up to `topN` variants. Strict rule-filtered variants rank first (LLM-judged when a provider exists); when fewer
- * than `topN` survive, the gap is topped up from rejected candidates that have no hard violation. Result `index`
- * values are renumbered 0..n-1 so the UI index equals the array position.
- */
 export async function selectTopVariants(
   variants: EnrichedTextVariant[],
   bundle: EnrichmentBundle,
@@ -204,46 +201,34 @@ export async function selectTopVariants(
   env: Env,
   llmRef: LlmRef,
   topN = 4,
-): Promise<SelectionResult> {
-  const warnings: string[] = [];
+): Promise<ScoredVariant[]> {
+  // Stage 1: Rule filter
+  const filtered = ruleFilter(variants, report, topN);
 
-  // Stage 1: Rule filter (+ safe top-up candidates)
-  const strict = ruleFilter(variants, report);
-  const extras = topUpCandidates(variants, strict, report);
+  if (filtered.length === 0) {
+    // Nothing satisfies the hard rules: prefer the shortest (closest to the limit) so
+    // downstream review flags the real problem instead of hiding it.
+    return [...variants].sort((a, b) => a.text.length - b.text.length).slice(0, topN).map((v) => ({
+      ...v,
+      scores: defaultScores('No variants passed rule filter; using fallback'),
+    }));
+  }
 
   // Stage 2: LLM judge (if available)
-  let ranked: ScoredVariant[];
-  if (strict.length === 0) {
-    ranked = withDefaults(extras, 'No variant passed every rule; using closest candidates');
-  } else if (!hasAnyLlmProvider(env)) {
-    ranked = withDefaults(strict, 'No LLM available; using rule-filtered order');
-  } else {
-    try {
-      ranked = await llmJudge(strict, bundle, env, llmRef);
-    } catch {
-      ranked = withDefaults(strict, 'LLM judge failed; using rule-filtered order');
-      warnings.push('Variant scoring failed; variants are shown in generation order.');
-    }
+  if (!hasAnyLlmProvider(env)) {
+    return pickDiverse(filtered, topN).map((v) => ({
+      ...v,
+      scores: defaultScores('No LLM available; using rule-filtered order'),
+    }));
   }
 
-  let picked = ranked.slice(0, topN);
-  let toppedUp = 0;
-  if (strict.length > 0 && picked.length < topN) {
-    const fill = withDefaults(extras.slice(0, topN - picked.length), 'Topped up: did not meet every rule');
-    toppedUp = fill.length;
-    picked = [...picked, ...fill];
+  try {
+    const scored = await llmJudge(filtered, bundle, env, llmRef);
+    return pickDiverse(scored, topN);
+  } catch {
+    return pickDiverse(filtered, topN).map((v) => ({
+      ...v,
+      scores: defaultScores('LLM judge failed; using rule-filtered order'),
+    }));
   }
-  if (strict.length === 0) toppedUp = picked.length;
-
-  if (toppedUp > 0) {
-    warnings.push(`${toppedUp} variant(s) did not satisfy every rule (hook / must-include) and were included to reach ${topN}; see per-variant review.`);
-  }
-  if (picked.length < topN) {
-    warnings.push(`Only ${picked.length} of ${topN} variants are available: the rest were empty, over the channel limit, or used banned terms.`);
-  }
-
-  return {
-    variants: picked.map((v, i) => ({ ...v, index: i })),
-    warnings,
-  };
 }

@@ -5,9 +5,9 @@ import { googleLogout } from '@react-oauth/google'
 import { GoogleLoginButton } from './components/GoogleLoginButton'
 import { Button } from '@/components/ui/button'
 import { lazyWithReload } from '@/lib/lazyWithReload'
-const Dashboard = lazyWithReload(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
 import { AlertProvider } from './components/AlertProvider'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { useAlert } from './components/useAlert'
 import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { toastError, toastInfo, toastSuccess } from './lib/toast'
 import { ToastHost } from './lib/ToastHost'
@@ -36,10 +36,22 @@ import {
   isActiveDevGoogleAuthBypassToken,
   isDevGoogleAuthBypassEnabled,
 } from './plugins/dev-google-auth-bypass'
-import { OnboardingModal } from './features/onboarding/OnboardingModal'
-import { PrivacyPolicy } from './components/PrivacyPolicy'
 import { LegalFooterLinks } from './components/LegalFooterLinks'
-import { TermsOfServicePage } from './pages/TermsOfServicePage'
+import { PageLoading } from './components/PageLoading'
+
+// Route/page code splitting. `lazyWithReload` recovers from a stale chunk after a new deploy by reloading once.
+const Dashboard = lazyWithReload(() => import('./components/dashboard').then((m) => ({ default: m.Dashboard })))
+const OnboardingModal = lazyWithReload(() =>
+  import('./features/onboarding/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+)
+const PrivacyPolicy = lazyWithReload(() => import('./components/PrivacyPolicy').then((m) => ({ default: m.PrivacyPolicy })))
+const TermsOfServicePage = lazyWithReload(() =>
+  import('./pages/TermsOfServicePage').then((m) => ({ default: m.TermsOfServicePage })),
+)
+
+function RouteFallback() {
+  return <PageLoading className="min-h-[40vh] w-full flex-1 justify-center p-8" />
+}
 import {
   POST_LOGIN_REDIRECT_KEY,
   shouldCapturePathForPostLogin,
@@ -58,6 +70,22 @@ function readInitialIdToken(): string | null {
     return null
   }
 }
+
+const WORKSPACE_NAV_PATHS: Record<WorkspaceNavPage, string> = {
+  topics: WORKSPACE_PATHS.topics,
+  settings: WORKSPACE_PATHS.settings,
+  rules: WORKSPACE_PATHS.rules,
+  campaign: WORKSPACE_PATHS.campaign,
+  usage: WORKSPACE_PATHS.usage,
+  connections: WORKSPACE_PATHS.connections,
+  videos: WORKSPACE_PATHS.videos,
+}
+const WORKSPACE_PAGE_TITLES: Partial<Record<WorkspaceNavPage, string>> = {
+  usage: 'Usage',
+  connections: 'Connections',
+  videos: 'Videos',
+}
+const CALENDAR_PATH = '/calendar'
 
 type LlmProviderCatalog = Array<{ id: LlmProviderId; name: string; models: GoogleModelOption[] }>;
 
@@ -92,23 +120,32 @@ function WorkspaceSession({
 }) {
   const location = useLocation()
   const path = normalizeWorkspacePathname(location.pathname)
-  const workspacePage: WorkspaceNavPage = path.startsWith(WORKSPACE_PATHS.settings)
-    ? 'settings'
-    : path.startsWith(WORKSPACE_PATHS.rules)
-      ? 'rules'
-      : path.startsWith(WORKSPACE_PATHS.campaign)
-        ? 'campaign'
-        : path.startsWith(WORKSPACE_PATHS.usage)
-          ? 'usage'
-          : path.startsWith(WORKSPACE_PATHS.connections)
-            ? 'connections'
-            : 'topics'
+  const workspacePage: WorkspaceNavPage =
+    (Object.keys(WORKSPACE_NAV_PATHS) as WorkspaceNavPage[]).find(
+      (page) => page !== 'topics' && path.startsWith(WORKSPACE_NAV_PATHS[page]),
+    ) ?? 'topics'
+  const { showToast } = useAlert()
+  const navigate = useNavigate()
+  const isKnownPath =
+    path === '/' ||
+    Object.values(WORKSPACE_NAV_PATHS).some((p) => path === p || path.startsWith(`${p}/`)) ||
+    path === CALENDAR_PATH
   const lockMainScroll = isWorkspaceTopicReviewPath(location.pathname)
   const autoCollapseMainSidebar = isTopicEditorWorkspacePath(location.pathname)
 
   useEffect(() => {
-    document.title = getWorkspaceDocumentTitle(location.pathname)
-  }, [location.pathname])
+    const base = getWorkspaceDocumentTitle(location.pathname)
+    const extra = WORKSPACE_PAGE_TITLES[workspacePage]
+    document.title = base === 'Channel Bot' && extra ? `${extra} — Channel Bot` : base
+  }, [location.pathname, workspacePage])
+
+  useEffect(() => {
+    if (path === CALENDAR_PATH) {
+      navigate(`${WORKSPACE_PATHS.topics}?view=calendar`, { replace: true })
+    } else if (!isKnownPath) {
+      showToast({ message: `Page not found: ${path}. Showing Topics instead.`, tone: 'info' })
+    }
+  }, [path, isKnownPath, navigate, showToast])
 
   return (
     <WorkspaceShell
@@ -124,7 +161,7 @@ function WorkspaceSession({
       }}
     >
       <PageErrorBoundary resetKey={location.pathname}>
-      <Suspense fallback={<div className="p-8 text-sm text-muted-foreground" role="status">Loading workspace…</div>}>
+      <Suspense fallback={<PageLoading label="Loading workspace…" />}>
       <Dashboard
         idToken={idToken}
         session={session}
@@ -476,6 +513,7 @@ function App() {
       <BrowserRouter {...(routerBasename ? { basename: routerBasename } : {})}>
         <PostLoginDeepLinkRestore idToken={idToken} session={session} />
         <OAuthReturnHandler idToken={idToken && session ? idToken : null} api={api} setIntegrations={setIntegrations} />
+        <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/oauth/callback" element={<OAuthCallbackPage />} />
           <Route path="/terms" element={<TermsOfServicePage />} />
@@ -520,6 +558,7 @@ function App() {
                 {idToken && session ? (
                   <>
                   {showOnboarding && (
+                    <Suspense fallback={null}>
                     <OnboardingModal
                       integrations={integrations}
                       onConnect={handleConnect}
@@ -527,6 +566,7 @@ function App() {
                       onComplete={handleCompleteOnboarding}
                       connecting={connecting}
                     />
+                    </Suspense>
                   )}
                   <WorkspaceSession
                     idToken={idToken}
@@ -665,6 +705,7 @@ function App() {
             }
           />
         </Routes>
+        </Suspense>
       </BrowserRouter>
       <ToastHost />
     </AlertProvider>

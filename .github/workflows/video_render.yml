@@ -1,0 +1,121 @@
+name: Video Render
+
+# Two entry points:
+#  * workflow_dispatch  - manual render of a script file in this repo; artifact only.
+#  * repository_dispatch (render_video) - sent by the Worker (/internal/render-jobs) with the spec inline;
+#    outputs go to GCS under video-renders/<job_id>/ and status is reported back to the Worker (HMAC-signed).
+# Nothing is published by this workflow. Approval and publishing are separate steps.
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_path:
+        description: Path to a VideoScript JSON file in this repo (ignored when a topic is given)
+        required: true
+        default: video/examples/reel_short.example.json
+      topic:
+        description: Optional. Draft the script from this topic with Gemini (needs GEMINI_API_KEY), then render it
+        required: false
+        default: ''
+      profile:
+        description: Profile used when generating from a topic
+        required: false
+        default: reel_short
+        type: choice
+        options: [reel_short, linkedin_b2b]
+      tts:
+        description: TTS provider (espeak is a robotic dry-run voice, not for publishing)
+        required: true
+        default: espeak
+        type: choice
+        options: [espeak, silent, openai, google]
+  repository_dispatch:
+    types: [render_video]
+
+concurrency:
+  group: video-render-${{ github.event.client_payload.job_id || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ vars.ENVIRONMENT_STAGE || 'production' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: pip install -r video/requirements.txt
+
+      - name: Unit tests
+        run: python -m pytest video -q
+
+      - name: Generate script from topic (manual run)
+        if: github.event_name == 'workflow_dispatch' && inputs.topic != ''
+        env:
+          TOPIC: ${{ inputs.topic }}
+          PROFILE: ${{ inputs.profile }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_MODEL: ${{ vars.GOOGLE_MODEL || secrets.GOOGLE_MODEL }}
+        run: python -m video generate --topic "$TOPIC" --profile "$PROFILE" --out video/out/script.json
+
+      - name: Validate script (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SCRIPT_PATH: ${{ inputs.topic != '' && 'video/out/script.json' || inputs.script_path }}
+        run: python -m video validate "$SCRIPT_PATH"
+
+      - name: Render (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          SCRIPT_PATH: ${{ inputs.topic != '' && 'video/out/script.json' || inputs.script_path }}
+          TTS: ${{ inputs.tts }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON || vars.GOOGLE_CREDENTIALS_JSON }}
+          VIDEO_TTS_VOICE: ${{ vars.VIDEO_TTS_VOICE }}
+        run: python -m video render "$SCRIPT_PATH" --out video/out --tts "$TTS"
+
+      - name: Render job (dispatched by the Worker)
+        if: github.event_name == 'repository_dispatch'
+        env:
+          # The spec is untrusted input: it only ever reaches Python through env vars, never a shell command line.
+          RENDER_SPEC: ${{ github.event.client_payload.spec }}
+          RENDER_TOPIC: ${{ github.event.client_payload.topic }}
+          RENDER_PROFILE: ${{ github.event.client_payload.profile }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_MODEL: ${{ vars.GOOGLE_MODEL || secrets.GOOGLE_MODEL }}
+          RENDER_JOB_ID: ${{ github.event.client_payload.job_id }}
+          RENDER_OUTPUT_PREFIX: ${{ github.event.client_payload.output_prefix }}
+          RENDER_CALLBACK_SECRET: ${{ secrets.RENDER_CALLBACK_SECRET || vars.RENDER_CALLBACK_SECRET }}
+          VITE_WORKER_URL: ${{ vars.VITE_WORKER_URL || secrets.VITE_WORKER_URL }}
+          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_CREDENTIALS_JSON || vars.GOOGLE_CREDENTIALS_JSON }}
+          GOOGLE_CLOUD_STORAGE_BUCKET: ${{ vars.GOOGLE_CLOUD_STORAGE_BUCKET || secrets.GOOGLE_CLOUD_STORAGE_BUCKET }}
+          VIDEO_TTS_PROVIDER: ${{ vars.VIDEO_TTS_PROVIDER || 'espeak' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          VIDEO_TTS_VOICE: ${{ vars.VIDEO_TTS_VOICE }}
+        run: python -m video job --out video/out
+
+      - name: Upload render (manual run)
+        if: github.event_name == 'workflow_dispatch' && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: video-render
+          path: |
+            video/out/master.mp4
+            video/out/whatsapp.mp4
+            video/out/telegram.mp4
+            video/out/thumbnail.jpg
+            video/out/captions.srt
+            video/out/manifest.json
+            video/out/qa.json
+            video/out/script.json
+          retention-days: 14

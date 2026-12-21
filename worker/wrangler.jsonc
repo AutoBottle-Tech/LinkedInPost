@@ -40,8 +40,8 @@
     }
   ],
   "vars": {
-    "ALLOWED_EMAILS": "replace-me-admin@example.invalid",
-    "ADMIN_EMAILS": "replace-me-admin@example.invalid",
+    "ALLOWED_EMAILS": "99pratyush@gmail.com kanuhr7@gmail.com 99jbphome@gmail.com",
+    "ADMIN_EMAILS": "99pratyush@gmail.com kanuhr7@gmail.com",
     "GOOGLE_CLIENT_ID": "718831604482-adir3bqc7u5qcme92hhjcuo72tsimjmf.apps.googleusercontent.com",
     "GOOGLE_CLOUD_STORAGE_BUCKET": "linkedin-image-archive-742",
     "DELETE_UNUSED_GENERATED_IMAGES": "true",
@@ -80,8 +80,8 @@
         }
       ],
       "vars": {
-        "ALLOWED_EMAILS": "replace-me-admin@example.invalid",
-        "ADMIN_EMAILS": "replace-me-admin@example.invalid",
+        "ALLOWED_EMAILS": "99pratyush@gmail.com kanuhr7@gmail.com 99jbphome@gmail.com",
+        "ADMIN_EMAILS": "99pratyush@gmail.com kanuhr7@gmail.com",
         "GOOGLE_CLIENT_ID": "718831604482-adir3bqc7u5qcme92hhjcuo72tsimjmf.apps.googleusercontent.com",
         "GOOGLE_CLOUD_STORAGE_BUCKET": "linkedin-image-archive-742",
         "DELETE_UNUSED_GENERATED_IMAGES": "true",

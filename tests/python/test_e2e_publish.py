@@ -208,9 +208,16 @@ class TestPublishLinkedInFailures:
         assert sorted(r['status'] for r in world.d1_rows.values()) == ['Approved', 'Published']
 
     def test_422_invalid_post_is_reported_and_not_marked_published(self, world, run_bot):
+        seed_approved(world)
+        res = run_bot('publish', env={'LINKEDIN_PERSON_URN': 'urn:li:organization:1'})  # the fake rejects non-person authors
+        assert res.rc == 1 and 'HTTP 422' in res.out and 'Invalid author' in res.out
+        assert world.d1_rows[TID]['status'] == 'Approved' and not world.linkedin_posts
+
+    def test_text_over_the_linkedin_limit_is_refused_locally_and_not_marked_published(self, world, run_bot):
         seed_approved(world, selectedText='x' * 3500)
         res = run_bot('publish')
-        assert res.rc == 1 and 'HTTP 422' in res.out
+        assert res.rc == 1 and 'over the LinkedIn limit of 3000' in res.out
+        assert len(li_attempts(world)) == 0  # never sent
         assert world.d1_rows[TID]['status'] == 'Approved'
 
     def test_timeout_that_linkedin_accepted_is_not_double_posted_on_retry(self, world, run_bot):

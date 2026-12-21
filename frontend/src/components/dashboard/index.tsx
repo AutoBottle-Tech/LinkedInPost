@@ -4,7 +4,7 @@ import { type AppSession, type BackendApi, type SocialIntegration, type Telegram
 import { type SheetRow } from '../../services/sheets';
 import { type BotConfig, type BotConfigUpdate, type LlmRef, type GoogleModelOption } from '../../services/configService';
 import type { LlmProviderId } from '@repo/llm-core';
-import { getNormalizedRowStatus, queueStatusToBadgeVariant } from './utils';
+import { getNormalizedRowStatus, queueStatusToBadgeVariant, shouldShowDraftedQueueActions } from './utils';
 import { type QueueFilter, type DeliverySummary } from './types';
 import { useDashboardSettings } from './hooks/useDashboardSettings';
 import { useDashboardChannels } from './hooks/useDashboardChannels';
@@ -14,7 +14,7 @@ import { SettingsConnectionsCard } from './components/SettingsConnectionsCard';
 import { DashboardQueue } from './tabs/DashboardQueue';
 import { DashboardDelivery } from './tabs/DashboardDelivery';
 import { TopicsHomePanels, TopicsRightRail } from './components/TopicsRightRail';
-import { getChannelOption } from '../../integrations/channels';
+import { getChannelOption, type ChannelId } from '../../integrations/channels';
 import { useRegisterWorkspaceChrome } from '../workspace/WorkspaceChromeContext';
 import { normalizeTelegramChatId, parseTelegramRecipientsInput } from '../../integrations/telegram';
 import { normalizePhoneNumber } from '../../integrations/whatsapp';
@@ -36,6 +36,8 @@ import { PageErrorBoundary } from '../PageErrorBoundary';
 import { PageLoading } from '../PageLoading';
 import { FirstRunChecklist } from '../../features/onboarding/FirstRunChecklist';
 import { GenerationActionsContext, type GenerationActions } from '../../features/generation/GenerationActionsContext';
+import { sendTestMessage } from '../../services/testMessage';
+import { ReviewHostContext, type ReviewHostValue } from '../../features/review/context/reviewHostContext';
 import { topicNeedsFullTooltip, truncateTopicForUi } from '../../lib/topicDisplay';
 import type { TopicRescheduleCommitPayload } from '@/features/content-schedule-calendar';
 
@@ -53,6 +55,7 @@ const TopicEditorPage = lazyWithReload(() =>
 );
 const GlobalRulesPage = lazyWithReload(() => import('../../pages/GlobalRulesPage').then((m) => ({ default: m.GlobalRulesPage })));
 const UsagePage = lazyWithReload(() => import('../../pages/UsagePage').then((m) => ({ default: m.UsagePage })));
+const VideosPage = lazyWithReload(() => import('../../pages/VideosPage').then((m) => ({ default: m.VideosPage })));
 const ConnectionsPage = lazyWithReload(() =>
   import('../../pages/connections/ConnectionsPage').then((m) => ({ default: m.ConnectionsPage })),
 );
@@ -242,14 +245,14 @@ export function Dashboard({
     onAfterApprove: () => navigate(WORKSPACE_PATHS.topics),
     onDraftWorkflowStarted,
     onReauthRequired: () => navigate(WORKSPACE_PATHS.connections),
+    onGoToConnections: () => navigate(WORKSPACE_PATHS.connections),
   });
-
-  // Destructure the stable callbacks so hook dependency arrays can list them without depending on the whole (per-render) queueHook object.
   const {
-    loadData: queueLoadData,
-    handleSaveTopicDeliveryPreferences: queueSaveTopicDeliveryPreferences,
-    applyOptimisticPostSchedule: queueApplyOptimisticPostSchedule,
+    loadData: reloadQueue,
+    applyOptimisticPostSchedule,
+    handleSaveTopicDeliveryPreferences,
     rows: queueRows,
+    lastAddedTopicId,
   } = queueHook;
 
   const queueCounts = queueHook.rows.reduce<Record<QueueFilter, number>>((acc, row) => {
@@ -317,8 +320,8 @@ export function Dashboard({
   const refreshQueue = useCallback(() => {
     setHighlightRefreshQueue(false);
     clearRefreshGlowTimers();
-    void queueLoadData();
-  }, [queueLoadData, clearRefreshGlowTimers]);
+    void reloadQueue();
+  }, [reloadQueue, clearRefreshGlowTimers]);
 
   const publishingHealth = useMemo(
     () => ({
@@ -330,6 +333,60 @@ export function Dashboard({
     }),
     [linkedinConfigured, instagramConfigured, telegramConfigured, whatsappConfigured, gmailConfigured],
   );
+
+  const channelReadiness: Record<ChannelId, boolean> = useMemo(
+    () => ({
+      linkedin: linkedinConfigured,
+      instagram: instagramConfigured,
+      telegram: telegramConfigured,
+      whatsapp: whatsappConfigured,
+      gmail: gmailConfigured,
+    }),
+    [linkedinConfigured, instagramConfigured, telegramConfigured, whatsappConfigured, gmailConfigured],
+  );
+
+  // Default the delivery target to the first connected channel (once) when the current default isn't ready.
+  const channelDefaultedRef = useRef(false);
+  const { selectedChannel: currentChannel, setSelectedChannel: setCurrentChannel } = channelsHook;
+  useEffect(() => {
+    if (channelDefaultedRef.current) return;
+    channelDefaultedRef.current = true;
+    if (channelReadiness[currentChannel]) return;
+    const firstReady = (['linkedin', 'instagram', 'telegram', 'whatsapp', 'gmail'] as ChannelId[]).find(
+      (c) => channelReadiness[c],
+    );
+    if (firstReady) setCurrentChannel(firstReady);
+  }, [channelReadiness, currentChannel, setCurrentChannel]);
+
+  // Select the topic that was just added so the right rail shows its next step immediately.
+  useEffect(() => {
+    if (lastAddedTopicId) setSelectedTopicsPanelTopicId(lastAddedTopicId);
+  }, [lastAddedTopicId]);
+
+  // On first load, select the newest drafted topic (else the newest topic) so the rail preview is populated.
+  const autoSelectedRef = useRef(false);
+  useEffect(() => {
+    if (autoSelectedRef.current || queueHook.initialLoading || openPreviewForTopicKey) return;
+    autoSelectedRef.current = true;
+    const pick = queueRows.find((r) => shouldShowDraftedQueueActions(r)) ?? queueRows[0];
+    if (pick) setSelectedTopicsPanelTopicId((prev) => prev ?? String(pick.topicId).trim());
+  }, [queueHook.initialLoading, queueRows, openPreviewForTopicKey]);
+
+  const generateDraftForRow = async (row: SheetRow) => {
+    if (session.config.hasGenerationWorker) {
+      try {
+        await queueHook.draftWithGenerationWorker(row, {
+          topicId: row.topicId,
+          topic: row.topic,
+          channel: effectiveChannel(row, channelsHook.selectedChannel),
+        });
+      } catch {
+        /* surfaced by the hook's alert */
+      }
+      return;
+    }
+    await queueHook.triggerRowGithubAction(row, 'draft');
+  };
 
   const topicChromeRow = topicIdFromPath
     ? findRowByTopicRouteId(queueHook.rows, topicIdFromPath)
@@ -366,6 +423,8 @@ export function Dashboard({
     onDownloadImage: queueHook.handleDownloadReviewImage,
     isAdmin: session.isAdmin,
     onSaveTopicGenerationRules: queueHook.handleSaveTopicGenerationRules,
+    onGenerateCarouselPlans: queueHook.handleGenerateCarouselPlans,
+    onSaveCarouselPlans: queueHook.handleSaveCarouselPlans,
     loadPostTemplates: queueHook.loadPostTemplates,
     onSaveGenerationTemplateId: queueHook.handleSaveGenerationTemplateId,
     pendingScheduledPublish: queueHook.pendingScheduledPublish,
@@ -379,7 +438,9 @@ export function Dashboard({
     ...(FEATURE_CONTENT_REVIEW
       ? {
           onRunContentReview: queueHook.handleRunContentReview,
-          onAfterContentReview: () => queueHook.loadData(true),
+          onAfterContentReview: async () => {
+            await reloadQueue(true);
+          },
         }
       : {}),
   };
@@ -481,20 +542,20 @@ export function Dashboard({
         // continue with remaining rows
       }
     }
-    void queueLoadData(true);
-  }, [api, idToken, queueLoadData]);
+    void reloadQueue(true);
+  }, [api, idToken, reloadQueue]);
 
   const handleBulkSetChannel = useCallback(async (rows: SheetRow[], channel: string) => {
     for (const row of rows) {
-      await queueSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel });
+      await handleSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel });
     }
-  }, [queueSaveTopicDeliveryPreferences]);
+  }, [handleSaveTopicDeliveryPreferences]);
 
   const handleBulkSetModel = useCallback(async (rows: SheetRow[], model: string) => {
     for (const row of rows) {
-      await queueSaveTopicDeliveryPreferences(row, { topicGenerationModel: model });
+      await handleSaveTopicDeliveryPreferences(row, { topicGenerationModel: model });
     }
-  }, [queueSaveTopicDeliveryPreferences]);
+  }, [handleSaveTopicDeliveryPreferences]);
 
   const handleBulkSetSchedule = useCallback(async (rows: SheetRow[], date: string, time: string) => {
     const postTime = time ? `${date} ${time}` : date;
@@ -505,8 +566,8 @@ export function Dashboard({
         // continue
       }
     }
-    void queueLoadData(true);
-  }, [api, idToken, queueLoadData]);
+    void reloadQueue(true);
+  }, [api, idToken, reloadQueue]);
 
   const handleUpdatePostSchedule = useCallback(async (row: SheetRow, postTime: string) => {
     try {
@@ -514,8 +575,8 @@ export function Dashboard({
     } catch {
       // ignore; queue refresh still runs so UI can reconcile
     }
-    void queueLoadData(true);
-  }, [api, idToken, queueLoadData]);
+    void reloadQueue(true);
+  }, [api, idToken, reloadQueue]);
 
   const handleCalendarRescheduleCommit = useCallback(
     async ({ topicIds, date, time }: TopicRescheduleCommitPayload) => {
@@ -527,7 +588,7 @@ export function Dashboard({
         return row && getNormalizedRowStatus(row.status) !== 'published';
       });
       if (nonPublishedIds.length) {
-        queueApplyOptimisticPostSchedule(nonPublishedIds, d, timeNorm);
+        applyOptimisticPostSchedule(nonPublishedIds, d, timeNorm);
       }
       for (const id of topicIds) {
         const row = queueRows.find((r) => String(r.topicId).trim() === String(id).trim());
@@ -553,9 +614,9 @@ export function Dashboard({
           // continue with remaining topics
         }
       }
-      void queueLoadData(true);
+      void reloadQueue(true);
     },
-    [api, idToken, queueRows, queueLoadData, queueApplyOptimisticPostSchedule],
+    [api, idToken, queueRows, reloadQueue, applyOptimisticPostSchedule],
   );
 
   const queueContent = (
@@ -565,7 +626,7 @@ export function Dashboard({
       queueCounts={queueCounts}
       filteredRows={filteredRows}
       rows={queueHook.rows}
-      queueLoading={queueHook.loading && !queueHook.hasLoaded}
+      initialLoading={queueHook.initialLoading}
       firstPostStage={queueHook.firstPostStage}
       onCreateFirstPost={async (topic) => {
         const row = await queueHook.createFirstPost(topic);
@@ -612,8 +673,11 @@ export function Dashboard({
       modelPickerLocked={settingsHook.modelPickerLocked}
       providerLabel={settingsHook.llmPrimaryProvider === 'grok' ? 'Grok (xAI)' : 'Google Gemini'}
       previewAuthorName={previewAuthorDisplayName(session.email)}
-      onSaveTopicDeliveryPreferences={queueHook.handleSaveTopicDeliveryPreferences}
+      onSaveTopicDeliveryPreferences={handleSaveTopicDeliveryPreferences}
       onOpenEditor={(row) => navigate(topicEditorPathForRow(row))}
+      onGenerateDraft={generateDraftForRow}
+      generateDraftBusy={queueHook.actionLoading !== null}
+      channelReadiness={channelReadiness}
     />
   );
 
@@ -636,8 +700,8 @@ export function Dashboard({
       onCancelScheduledPublish={() => void queueHook.cancelPendingScheduledPublish()}
       embedded
       channelCredentialsConfigured={selectedChannelCredentialsConfigured}
-      isAdmin={session.isAdmin}
-      onOpenSettings={() => navigate(WORKSPACE_PATHS.settings)}
+      onOpenConnections={() => navigate(WORKSPACE_PATHS.connections)}
+      channelReadiness={channelReadiness}
       compact
     />
   );
@@ -795,6 +859,15 @@ export function Dashboard({
     </div>
   );
 
+  const reviewHost = useMemo<ReviewHostValue>(
+    () => ({
+      saveDeliveryChannel: (row, channel) => handleSaveTopicDeliveryPreferences(row, { topicDeliveryChannel: channel }),
+      isChannelConnected: queueHook.isChannelConnected,
+      sendTestMessage: (channel) => sendTestMessage(idToken, channel),
+    }),
+    [handleSaveTopicDeliveryPreferences, queueHook.isChannelConnected, idToken],
+  );
+
   const isReviewRoute =
     pathNorm.startsWith(`${WORKSPACE_PATHS.topics}/`) && pathNorm !== WORKSPACE_PATHS.topics;
 
@@ -803,6 +876,7 @@ export function Dashboard({
       className={`flex w-full flex-1 flex-col ${isReviewRoute ? 'min-h-0' : ''} ${isReviewRoute ? '' : 'pb-12'}`}
     >
       <GenerationActionsContext.Provider value={generationActions}>
+      <ReviewHostContext.Provider value={reviewHost}>
       <PageErrorBoundary resetKey={location.pathname}>
       <Suspense fallback={<PageLoading label="Loading…" />}>
       <Routes>
@@ -849,6 +923,10 @@ export function Dashboard({
           }
         />
         <Route
+          path={WORKSPACE_ROUTE_PATHS.videos}
+          element={<VideosPage idToken={idToken} api={api} />}
+        />
+        <Route
           path={WORKSPACE_ROUTE_PATHS.usage}
           element={<UsagePage idToken={idToken} session={session} api={api} />}
         />
@@ -869,6 +947,7 @@ export function Dashboard({
       </Routes>
       </Suspense>
       </PageErrorBoundary>
+      </ReviewHostContext.Provider>
       </GenerationActionsContext.Provider>
 
     </div>

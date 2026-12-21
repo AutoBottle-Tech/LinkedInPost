@@ -6,7 +6,7 @@
  *   /gemini/v1beta/...            Gemini  (models list + :generateContent, text + multimodal + image generation)
  *   /xai/v1/...                   xAI Grok (OpenAI-style /models + /chat/completions)
  *   /openrouter/api/v1/...        OpenRouter (OpenAI-style)
- *   /linkedin/...                 LinkedIn REST (v2/ugcPosts, rest/posts, v2/assets registerUpload, v2/userinfo, v2/me)
+ *   /linkedin/...                 LinkedIn REST (v2/ugcPosts, rest/posts [needs Linkedin-Version], rest/documents initializeUpload, v2/assets registerUpload, v2/userinfo, v2/me)
  *   /linkedin-oauth/oauth/v2/...  LinkedIn OAuth token endpoint
  *   /github/repos/:o/:r/dispatches GitHub repository_dispatch
  *   /serpapi/search.json          SerpApi (google, google_images, google_news engines)
@@ -201,7 +201,7 @@ export function createFakeUpstream({ publicUrl = '' } = {}) {
   const state = {
     modes: DEFAULT_MODES(),
     llm: { requests: [] },
-    linkedin: { posts: [], uploads: [], registrations: 0, tokenExchanges: 0 },
+    linkedin: { posts: [], uploads: [], documents: [], registrations: 0, tokenExchanges: 0 },
     github: { dispatches: [] },
     serpapi: { requests: [] },
     news: { requests: [] },
@@ -215,6 +215,7 @@ export function createFakeUpstream({ publicUrl = '' } = {}) {
     state.llm.requests.length = 0
     state.linkedin.posts.length = 0
     state.linkedin.uploads.length = 0
+    state.linkedin.documents.length = 0
     state.linkedin.registrations = 0
     state.linkedin.tokenExchanges = 0
     state.github.dispatches.length = 0
@@ -343,10 +344,21 @@ export function createFakeUpstream({ publicUrl = '' } = {}) {
           state.linkedin.uploads.push({ id: path.split('/').pop(), bytes: raw.length, contentType: req.headers['content-type'] })
           return send(201, '')
         }
+        // LinkedIn Documents API (PDF carousels): initializeUpload reserves a document URN + upload URL; bytes arrive by PUT.
+        if (path === '/linkedin/rest/documents' && req.method === 'POST' && url.searchParams.get('action') === 'initializeUpload') {
+          if (!req.headers['linkedin-version']) return send(400, { status: 400, message: 'Missing Linkedin-Version header' })
+          state.linkedin.registrations += 1
+          const id = `doc${state.linkedin.registrations}`
+          state.linkedin.documents.push({ id, owner: body?.initializeUploadRequest?.owner })
+          return send(200, { value: { uploadUrl: `${base}/linkedin/upload/${id}`, document: `urn:li:document:${id}`, uploadUrlExpiresAt: Date.now() + 3_600_000 } })
+        }
+        if (path === '/linkedin/rest/posts' && req.method === 'POST' && !req.headers['linkedin-version']) {
+          return send(400, { status: 400, code: 'NONEXISTENT_VERSION', message: 'Missing Linkedin-Version header (rest/posts requires a versioned API call)' })
+        }
         if ((path === '/linkedin/v2/ugcPosts' || path === '/linkedin/rest/posts') && req.method === 'POST') {
           const id = `urn:li:share:${(nextShare += 1)}`
           const commentary = body?.specificContent?.['com.linkedin.ugc.ShareContent']?.shareCommentary?.text ?? body?.commentary ?? ''
-          state.linkedin.posts.push({ id, endpoint: path, author: body.author, text: commentary, lifecycleState: body.lifecycleState, media: JSON.stringify(body.specificContent?.['com.linkedin.ugc.ShareContent']?.media ?? body.content ?? null), at: new Date().toISOString() })
+          state.linkedin.posts.push({ id, endpoint: path, author: body.author, text: commentary, lifecycleState: body.lifecycleState, media: JSON.stringify(body.specificContent?.['com.linkedin.ugc.ShareContent']?.media ?? body.content ?? null), content: JSON.stringify(body.content ?? null), at: new Date().toISOString() })
           return send(201, { id }, { 'x-restli-id': id })
         }
         return send(404, { message: `fake linkedin: no route ${req.method} ${path}` })

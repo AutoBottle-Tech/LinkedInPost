@@ -1,7 +1,5 @@
 # LLM Provider & Model Picker Components Implementation Plan
 
-> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context.
-
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Create `LlmProviderSelect` and `LlmModelCombobox` reusable components and replace all ad-hoc provider/model selects across the UI with them.

@@ -92,5 +92,21 @@ export default defineConfig({
       zod: path.resolve(__dirname, "./node_modules/zod"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        /** Stable vendor chunks: better long-term caching and a smaller app/dashboard chunk. */
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('@schedule-x') || id.includes('preact') || id.includes('temporal-polyfill')) return 'vendor-calendar'
+          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('/scheduler/')) return 'vendor-react'
+          if (id.includes('react-router') || id.includes('@remix-run')) return 'vendor-router'
+          if (id.includes('@base-ui') || id.includes('lucide-react')) return 'vendor-ui'
+          if (id.includes('zod')) return 'vendor-zod'
+          return undefined
+        },
+      },
+    },
+  },
   base: process.env.VITE_BASE_PATH || '/',
 })

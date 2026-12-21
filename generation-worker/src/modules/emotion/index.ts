@@ -1,3 +1,4 @@
+import { joinList } from '../_shared/safeText';
 import { generateLlmParsedJson, hasAnyLlmProvider } from '../../llmFromWorker';
 import { buildKnowledgeContext } from '../_shared/knowledgeLoader';
 import type { EnrichmentModule, ModuleContext, EmotionSignal } from '../_shared/types';
@@ -35,11 +36,11 @@ export const emotionModule: EnrichmentModule<EmotionSignal> = {
 
     const personaContext = ctx.persona
       ? `Persona: ${ctx.persona.name}
-Concerns: ${ctx.persona.concerns.join(', ')}
-Ambitions: ${ctx.persona.ambitions.join(', ')}
+Concerns: ${joinList(ctx.persona.concerns, ', ')}
+Ambitions: ${joinList(ctx.persona.ambitions, ', ')}
 Current Focus: ${ctx.persona.currentFocus}
-Pain Points: ${ctx.persona.painPoints.join(', ')}
-Decision Drivers: ${ctx.persona.decisionDrivers.join(', ')}`
+Pain Points: ${joinList(ctx.persona.painPoints, ', ')}
+Decision Drivers: ${joinList(ctx.persona.decisionDrivers, ', ')}`
       : 'Persona: not specified';
 
     const prompt = `You are an expert content strategist specializing in emotional resonance. Using the knowledge below, select the optimal emotion strategy for the given content.

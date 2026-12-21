@@ -1,7 +1,14 @@
 import type { ResearcherEnv } from '../env';
 import type { ResearchArticle } from '../types';
+import { isInWindow, windowEndMs, windowStartMs } from '../window';
 
-import { isInWindow as inWindow, windowEndMs, windowStartMs } from '../window';
+/** Re-exported for callers; a window bound that does not parse is treated as open on that side. */
+export const inWindow = isInWindow;
+
+function toIso(raw: unknown): string {
+  const t = Date.parse(String(raw || ''));
+  return Number.isNaN(t) ? new Date().toISOString() : new Date(t).toISOString();
+}
 
 /** Trimmed env override (no trailing slash) or the real provider host; lets local fakes stand in for the news APIs. */
 function baseUrl(override: string | undefined, fallback: string): string {
@@ -44,7 +51,7 @@ export async function fetchNewsApiEverything(
     const title = String(a.title || '').trim();
     const url = String(a.url || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.publishedAt || new Date().toISOString());
+    const publishedAt = toIso(a.publishedAt);
     const row: ResearchArticle = {
       title,
       url,
@@ -95,7 +102,7 @@ export async function fetchGNewsSearch(
     const title = String(a.title || '').trim();
     const url = String(a.url || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.publishedAt || new Date().toISOString());
+    const publishedAt = toIso(a.publishedAt);
     const row: ResearchArticle = {
       title,
       url,
@@ -117,7 +124,7 @@ export async function fetchNewsDataIo(
   windowStart: string,
   windowEnd: string,
 ): Promise<ResearchArticle[]> {
-  const apikey = String(env.NEWSDATA_API_KEY || '').trim();
+  const apikey = String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim();
   if (!apikey) return [];
   const from = windowStart.slice(0, 10);
   const to = windowEnd.slice(0, 10);
@@ -144,7 +151,7 @@ export async function fetchNewsDataIo(
     const title = String(a.title || '').trim();
     const url = String(a.link || '').trim();
     if (!title || !url) continue;
-    const publishedAt = String(a.pubDate || new Date().toISOString());
+    const publishedAt = toIso(a.pubDate);
     const row: ResearchArticle = {
       title,
       url,
@@ -196,9 +203,7 @@ export async function fetchSerpApiGoogleNews(env: ResearcherEnv, query: string):
     const title = String(n.title || '').trim();
     const url = String(n.link || '').trim();
     if (!title || !url) continue;
-    const publishedAtRaw = String(n.date || new Date().toISOString());
-    const parsed = Date.parse(publishedAtRaw);
-    const iso = Number.isNaN(parsed) ? new Date().toISOString() : new Date(parsed).toISOString();
+    const iso = toIso(n.date);
     out.push({
       title,
       url,

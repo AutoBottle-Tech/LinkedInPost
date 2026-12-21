@@ -63,14 +63,13 @@ export function PostGenerateSettings({
     }
   }, [providers, internalSettings.provider, internalSettings.model]);
 
-  const currentProvider = providers.find((p) => p.id === settings.provider);
-  const catalogModels = useMemo(() => currentProvider?.models ?? [], [currentProvider]);
   const modelOptions = useMemo(() => {
+    const catalogModels = providers.find((p) => p.id === settings.provider)?.models ?? [];
     if (settings.model && !catalogModels.some((m) => m.value === settings.model)) {
       return [{ value: settings.model, label: settings.model }, ...catalogModels];
     }
     return catalogModels;
-  }, [catalogModels, settings.model]);
+  }, [providers, settings.provider, settings.model]);
 
   const handleProviderChange = (provider: LlmProviderId) => {
     if (disabled) return;

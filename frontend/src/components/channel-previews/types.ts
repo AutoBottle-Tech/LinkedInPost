@@ -25,4 +25,8 @@ export interface ChannelPreviewProps {
   gmailTo?: string;
   /** Gmail compose-style header: subject line. */
   gmailSubject?: string;
+  /** Topic used to compute the Gmail subject fallback (emailSubject || topic || 'New Message'). */
+  topic?: string;
+  /** Real author profile for LinkedIn preview; falls back to a neutral skeleton when absent. */
+  profile?: { name?: string; headline?: string; avatarUrl?: string };
 }

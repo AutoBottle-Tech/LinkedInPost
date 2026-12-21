@@ -151,11 +151,13 @@ export const GenerateRequestSchema = z.object({
   /** Optional override; otherwise first model from provider catalog (same as dashboard listLlmModels). */
   llm: LlmOverrideSchema.optional(),
   /**
-   * Optional per-module model overrides, keyed by module name (e.g. 'persona', 'emotion', 'copywriting',
-   * 'creator', 'selector'). Modules without an entry use `llm` / the catalog default.
+   * Optional per-module model overrides, keyed by module name. Accepted and bounded for wire compatibility with the
+   * main worker; the pipeline currently routes every module through `llm` / the catalog default.
    */
   llmByModule: z.record(z.string().max(60), LlmOverrideSchema).refine((r) => Object.keys(r).length <= 20, 'at most 20 module overrides').optional(),
   skipImages: z.boolean().optional(),
+  /** 'carousel' additionally plans slide structure (Instagram carousel / LinkedIn document). */
+  format: z.enum(['single', 'carousel']).default('single'),
   /** Built-in persona id (e.g. `startup-founder`). Wired into the persona enrichment module via RequirementReport. */
   personaId: z.string().max(100).optional(),
   imageGen: z.object({
@@ -172,34 +174,10 @@ export interface TextVariant {
   index: number;
   label: string;
   text: string;
-  /** Per-variant review, attached by the pipeline after formatting. */
-  review?: VariantReview;
-}
-
-export type ReviewSeverity = 'info' | 'warn' | 'block';
-
-export interface ReviewIssue {
-  code:
-    | 'empty_text'
-    | 'over_length'
-    | 'missing_must_include'
-    | 'banned_term'
-    | 'hook_missing'
-    | 'hook_too_long'
-    | 'too_many_hashtags'
-    | 'external_url';
-  severity: ReviewSeverity;
-  message: string;
-}
-
-export interface VariantReview {
-  status: 'pass' | 'flag' | 'block';
-  issues: ReviewIssue[];
 }
 
 export interface ImageCandidate {
   id: string;
-  /** Always set: candidates without a usable URL are dropped (no placeholder/stub candidates). */
   url?: string;
   searchQuery?: string;
   generationPrompt?: string;
@@ -215,16 +193,9 @@ export interface PerVariantImageCandidates {
 
 export interface ReviewResult {
   passed: boolean;
-  /**
-   * pass: every variant is clean. flag: at least one variant has warnings or is blocked but another is usable.
-   * block: no variant is publishable (all variants blocked).
-   */
   verdict: 'pass' | 'flag' | 'block';
-  /** Flattened "[label] message" strings across all variants (kept for existing consumers). */
   issues: string[];
   summary: string;
-  /** Count of variants per status. */
-  counts: { pass: number; flag: number; block: number };
 }
 
 export interface GenerateResponse {
@@ -237,8 +208,10 @@ export interface GenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: ReviewResult;
-  /** Non-fatal problems the user should know about (fewer than 4 variants, image providers missing/failing, ...). */
-  warnings: string[];
+  /** Present only when request.format === 'carousel' and the channel supports it. */
+  carouselPlans?: Array<{ variantIndex: number; plan: import('./players/carousel').CarouselPlan }>;
+  /** Non-fatal issues (e.g. research returned nothing). Additive; absent when empty. */
+  warnings?: string[];
   trace: Record<string, unknown>;
 }
 

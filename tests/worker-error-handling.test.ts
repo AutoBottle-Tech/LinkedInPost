@@ -142,7 +142,7 @@ describe('upstream publish failures are typed (never a bare 500)', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url.includes('/v2/ugcPosts')) {
+      if (url.includes('/rest/posts')) {
         return liStatus === 201
           ? new Response(JSON.stringify({ id: 'urn:li:share:1' }), { status: 201 })
           : new Response(JSON.stringify({ message: 'upstream said no' }), { status: liStatus });

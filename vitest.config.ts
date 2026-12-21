@@ -35,6 +35,8 @@ export default defineConfig({
     include: [
       '{frontend/src,worker/src,generation-worker/src,packages/*/src}/**/*.test.ts',
       'tests/**/*.test.ts',
+      // main's channel-mock integration test (starts scripts/mock-channels.mjs on a random port)
+      'worker/src/**/*.test.mjs',
     ],
     exclude: ['**/node_modules/**', '**/dist/**', 'tests/python/**'],
   },

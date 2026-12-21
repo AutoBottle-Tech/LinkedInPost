@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { googleLogout } from '@react-oauth/google';
 import { WorkspaceChromeProvider } from './WorkspaceChromeProvider';
 import { AppSidebar, type WorkspaceNavPage } from './AppSidebar';
@@ -30,6 +31,20 @@ export function WorkspaceShell({
 }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed());
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const menuOpenerRef = useRef<HTMLElement | null>(null);
+  const openMobileSidebar = () => {
+    menuOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMobileSidebarOpen(true);
+  };
+  const changeMobileSidebarOpen = (open: boolean) => {
+    setMobileSidebarOpen(open);
+    if (!open) {
+      const opener = menuOpenerRef.current;
+      menuOpenerRef.current = null;
+      // Restore focus after the drawer becomes inert so it is not stolen back.
+      if (opener) window.setTimeout(() => opener.focus(), 0);
+    }
+  };
   /** On the editor route, user may expand the rail via toggle; otherwise we keep it collapsed for width. */
   const [editorSidebarExpanded, setEditorSidebarExpanded] = useState(false);
 
@@ -68,9 +83,10 @@ export function WorkspaceShell({
 
   return (
     <WorkspaceChromeProvider>
+      <KeyboardShortcutsDialog />
       <a
         href="#workspace-main"
-        className="sr-only left-4 top-4 z-[100] rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-primary-fg shadow-lg ring-2 ring-primary/60 focus:fixed focus:not-sr-only focus:outline-none"
+        className="sr-only left-4 top-4 z-[100] rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-primary-fg shadow-lg focus:fixed focus:not-sr-only"
       >
         Skip to main content
       </a>
@@ -81,13 +97,13 @@ export function WorkspaceShell({
           session={session}
           googleProfile={googleProfile ?? null}
           mobileOpen={effectiveMobileSidebarOpen}
-          onMobileOpenChange={setMobileSidebarOpen}
+          onMobileOpenChange={changeMobileSidebarOpen}
         />
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <WorkspaceHeader
             workspacePage={workspacePage}
-            onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+            onOpenMobileSidebar={openMobileSidebar}
             onLogout={handleLogout}
           />
           <main
@@ -95,8 +111,8 @@ export function WorkspaceShell({
             tabIndex={-1}
             className={
               lockMainScroll
-                ? 'flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-6 outline-none focus-visible:ring-2 focus-visible:ring-primary/35 sm:px-6'
-                : 'custom-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-6 outline-none focus-visible:ring-2 focus-visible:ring-primary/35 sm:px-6'
+                ? 'flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-6 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6'
+                : 'flex min-h-0 flex-1 flex-col px-4 py-6 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-6'
             }
           >
             {children}

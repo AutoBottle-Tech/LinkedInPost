@@ -13,6 +13,7 @@
  *   E2E_ARTIFACTS_DIR=/some/dir npm run e2e:real  # where screenshots + backend logs go
  *   E2E_HEADED=1 npm run e2e:real                 # watch it run
  *   E2E_SKIP_SCHEDULE=1 npm run e2e:real          # skip the (slow) real alarm-driven scheduled publish
+ *   E2E_ONLY_SCHEDULE=1 npm run e2e:real          # run only that scheduled-publish case (debugging)
  */
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -80,6 +81,7 @@ try {
     artifactsDir,
     headed: process.env.E2E_HEADED === '1',
     skipSchedule: process.env.E2E_SKIP_SCHEDULE === '1',
+    onlySchedule: process.env.E2E_ONLY_SCHEDULE === '1',
   })
   exitCode = result.failures.length === 0 ? 0 : 1
   if (exitCode !== 0) console.error(`[e2e:real] backend logs: ${stack.logs.worker} ${stack.logs.gen}`)

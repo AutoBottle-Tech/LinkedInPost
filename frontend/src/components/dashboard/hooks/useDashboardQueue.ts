@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { type DraftPreviewSelection, type SheetRow } from '../../../services/sheets';
 import type {
+  CarouselPlanResult,
   NewsResearchSearchPayload,
   NewsResearchSearchResult,
   GenWorkerGenerateRequest,
@@ -68,6 +69,7 @@ export function useDashboardQueue({
   /** Called after a draft GitHub dispatch succeeds and the queue refresh finishes — e.g. to hint “refresh again” in the header. */
   onDraftWorkflowStarted,
   onReauthRequired,
+  onGoToConnections,
 }: {
   idToken: string;
   api: BackendApi;
@@ -91,15 +93,19 @@ export function useDashboardQueue({
   onDraftWorkflowStarted?: () => void;
   /** Called when the user accepts the "Reconnect <provider>" call to action (navigate to /connections). */
   onReauthRequired?: (provider: string) => void;
+  /** Called when the user accepts the “Connect <channel> to publish” prompt. */
+  onGoToConnections?: () => void;
 }) {
   const [rows, setRows] = useState<SheetRow[]>([]);
   /** Start true when a sheet is configured so first paint does not run “loaded” logic before loadData runs. */
   const [loading, setLoading] = useState(true);
-  /** Flips to true once the first topics fetch has settled (success or failure); never goes back. */
-  const [hasLoaded, setHasLoaded] = useState(false);
+  /** True until the first rows fetch settles; drives skeleton rows (background refreshes keep existing rows visible). */
+  const [initialLoading, setInitialLoading] = useState(true);
   /** True only while add-topic API + follow-up refresh run (not general queue loads). */
   const [addingTopic, setAddingTopic] = useState(false);
   const [newTopic, setNewTopic] = useState('');
+  /** Topic id of the row most recently added in this session; the dashboard auto-selects it. */
+  const [lastAddedTopicId, setLastAddedTopicId] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [deletingRowIndex, setDeletingRowIndex] = useState<number | null>(null);
   /** Topic IDs with a draft GitHub dispatch already sent; row stays busy until sheet leaves Pending or timeout. */
@@ -180,25 +186,28 @@ export function useDashboardQueue({
   });
 
   // Topics live in D1 (a Google Sheet is optional), so rows are always loaded when authenticated.
-  const loadData = useCallback(async (quiet = false) => {
+  const loadData = useCallback(async (quiet = false): Promise<SheetRow[] | null> => {
     if (!idToken) {
       setRows([]);
       setLoading(false);
-      return;
+      return null;
     }
     setLoading(true);
     try {
       const data = await api.getRows(idToken);
-      setRows([...data].reverse());
+      const next = [...data].reverse();
+      setRows(next);
+      return next;
     } catch (error) {
       if (!quiet) {
         handleFailure(error, 'Failed to load topics. Verify the backend deployment and try again.');
       } else if (isUnauthorizedError(error)) {
         onAuthExpired();
       }
+      return null;
     } finally {
       setLoading(false);
-      setHasLoaded(true);
+      setInitialLoading(false);
     }
   }, [api, idToken, handleFailure, onAuthExpired]);
 
@@ -213,15 +222,56 @@ export function useDashboardQueue({
     return () => window.removeEventListener('lip:refresh-topics', onRefresh);
   }, [loadData]);
 
+  const isChannelConnected = useCallback(
+    (ch: ChannelId): boolean => {
+      switch (ch) {
+        case 'telegram':
+          return telegramConfigured;
+        case 'whatsapp':
+          return whatsappConfigured;
+        case 'instagram':
+          return instagramConfigured;
+        case 'linkedin':
+          return linkedinConfigured;
+        case 'gmail':
+          return gmailConfigured;
+        default:
+          return true;
+      }
+    },
+    [telegramConfigured, whatsappConfigured, instagramConfigured, linkedinConfigured, gmailConfigured],
+  );
+
+  /** Shows “Connect X to publish” with a primary “Go to Connections” action. */
+  const promptConnectChannel = useCallback(
+    async (ch: ChannelId) => {
+      const label = getChannelLabel(ch);
+      const go = await showConfirm({
+        title: `Connect ${label} to publish`,
+        description: `${label} is not connected yet. Connect it on the Connections page, then publish again.`,
+        confirmLabel: 'Go to Connections',
+        cancelLabel: 'Not now',
+      });
+      if (go) onGoToConnections?.();
+    },
+    [showConfirm, onGoToConnections],
+  );
+
   const handleAddTopic = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTopic.trim()) return;
+    if (!newTopic.trim() || addingTopic) return;
 
     setAddingTopic(true);
     try {
-      await api.addTopic(idToken, newTopic.trim());
+      const title = newTopic.trim();
+      const knownIds = new Set(rows.map((r) => String(r.topicId).trim()));
+      await api.addTopic(idToken, title);
       setNewTopic('');
-      await loadData(true);
+      const next = await loadData(true);
+      const added =
+        next?.find((r) => !knownIds.has(String(r.topicId).trim()) && r.topic.trim() === title) ??
+        next?.find((r) => !knownIds.has(String(r.topicId).trim()));
+      if (added) setLastAddedTopicId(String(added.topicId).trim());
     } catch (error) {
       handleFailure(error, 'Failed to add topic.');
     } finally {
@@ -347,7 +397,7 @@ export function useDashboardQueue({
   ): Promise<boolean> => {
     if (!session.config.githubRepo || !session.config.hasGitHubToken) {
       if (session.isAdmin) {
-        void showAlert({ title: 'Notice', description: 'Complete the GitHub settings in the workspace drawer first.' });
+        void showAlert({ title: 'Notice', description: 'Complete the GitHub settings on the Settings page first.' });
       } else {
         void showAlert({ title: 'Notice', description: 'A workspace admin still needs to configure GitHub dispatch settings.' });
       }
@@ -581,6 +631,15 @@ export function useDashboardQueue({
     }
   };
 
+  /** Errors are returned to the carousel builder, which shows its own inline message (no global alert). */
+  const handleGenerateCarouselPlans = (request: GenerationRequest): Promise<CarouselPlanResult[]> =>
+    api.generateCarouselPlans(idToken, request);
+
+  /** Silent best-effort persistence; the builder keeps a sessionStorage copy as fallback. */
+  const handleSaveCarouselPlans = async (row: SheetRow, plans: CarouselPlanResult[]): Promise<void> => {
+    await api.saveCarouselPlans(idToken, row.topicId, plans);
+  };
+
   const handleRunContentReview = async (
     row: SheetRow,
     editorText: string,
@@ -748,27 +807,27 @@ export function useDashboardQueue({
         const chOpt = getChannelOption(ch);
         if (ch === 'telegram' && !telegramConfigured) {
           return session.isAdmin
-            ? 'Complete the Telegram delivery settings in the workspace drawer first.'
+            ? 'Complete the Telegram delivery settings on the Connections page first.'
             : 'A workspace admin still needs to configure Telegram delivery settings.';
         }
         if (ch === 'whatsapp' && !whatsappConfigured) {
           return session.isAdmin
-            ? 'Complete the WhatsApp settings in the workspace drawer first.'
+            ? 'Complete the WhatsApp settings on the Connections page first.'
             : 'A workspace admin still needs to configure WhatsApp delivery settings.';
         }
         if (ch === 'instagram' && !instagramConfigured) {
           return session.isAdmin
-            ? 'Complete the Instagram publishing settings in the workspace drawer first.'
+            ? 'Complete the Instagram publishing settings on the Connections page first.'
             : 'A workspace admin still needs to configure Instagram publishing settings.';
         }
         if (ch === 'linkedin' && !linkedinConfigured) {
           return session.isAdmin
-            ? 'Complete the LinkedIn publishing settings in the workspace drawer first.'
+            ? 'Complete the LinkedIn publishing settings on the Connections page first.'
             : 'A workspace admin still needs to configure LinkedIn publishing settings.';
         }
         if (ch === 'gmail' && !gmailConfigured) {
           return session.isAdmin
-            ? 'Connect Gmail in the workspace settings drawer first.'
+            ? 'Connect Gmail on the Connections page first.'
             : 'A workspace admin still needs to connect Gmail for this workspace.';
         }
         if (chOpt.requiresRecipient && !resolvedRecipientId) {
@@ -815,6 +874,11 @@ export function useDashboardQueue({
         description:
           'This topic is already queued for that scheduled time on the selected channel. Cancel it in the delivery panel first, or open Edit and change the schedule before publishing again.',
       });
+      return;
+    }
+
+    if (!isChannelConnected(rowChannel)) {
+      await promptConnectChannel(rowChannel);
       return;
     }
 
@@ -884,6 +948,7 @@ export function useDashboardQueue({
     emailBcc?: string,
     emailSubject?: string,
     selectedImageUrlsJson?: string,
+    altTexts?: string[],
   ) => {
     if (actionLoading !== null) return;
 
@@ -899,6 +964,12 @@ export function useDashboardQueue({
         description:
           'This topic is already queued for that scheduled time on the selected channel. Cancel it in the delivery panel first, or change the schedule above before publishing again.',
       });
+      return;
+    }
+
+    const reviewChannel = effectiveChannel(row, selectedChannel);
+    if (!isChannelConnected(reviewChannel)) {
+      await promptConnectChannel(reviewChannel);
       return;
     }
 
@@ -986,6 +1057,7 @@ export function useDashboardQueue({
         message,
         imageUrl: primaryId || undefined,
         imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
+        ...(altTexts && altTexts.length === imageUrls.length ? { altTexts } : {}),
       });
 
       if (result.deliveryMode === 'sent') {
@@ -1085,6 +1157,9 @@ export function useDashboardQueue({
   return {
     rows,
     loading,
+    initialLoading,
+    lastAddedTopicId,
+    isChannelConnected,
     addingTopic,
     newTopic,
     setNewTopic,
@@ -1095,7 +1170,7 @@ export function useDashboardQueue({
     applyOptimisticPostSchedule,
     handleAddTopic,
     createFirstPost,
-    hasLoaded,
+    hasLoaded: !initialLoading,
     firstPostStage,
     handleApproveVariant,
     handleSaveEmailFields,
@@ -1107,6 +1182,8 @@ export function useDashboardQueue({
     handleGenerateQuickChange,
     handleGenerateVariantsPreview,
     handleRunContentReview,
+    handleGenerateCarouselPlans,
+    handleSaveCarouselPlans,
     handleSaveDraftVariants,
     handleSaveTopicGenerationRules,
     loadPostTemplates,

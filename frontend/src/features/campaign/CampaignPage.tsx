@@ -270,7 +270,7 @@ export function CampaignPage(props: {
     pageTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [parseResult.ok]);
 
-  const diagnostics = parseResult.ok ? [] : parseResult.diagnostics;
+  const diagnostics = parseResult.ok || pasteText.trim() === '' ? [] : parseResult.diagnostics;
   const errorLines = new Set(diagnostics.map((d) => d.line));
 
   return (
@@ -294,10 +294,10 @@ export function CampaignPage(props: {
               {/* Section 1: Topic ideas */}
               <section className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">1</span>
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">1</span>
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">Topic ideas</h2>
-                    <p className="text-xs text-slate-500">One theme per line — woven into the prompt below.</p>
+                    <p className="text-xs text-muted">One theme per line — woven into the prompt below.</p>
                   </div>
                 </div>
                 <div className="flex flex-1 flex-col p-5">
@@ -314,10 +314,10 @@ export function CampaignPage(props: {
               {/* Section 2: Claude prompt */}
               <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">2</span>
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">2</span>
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">Claude prompt</h2>
-                    <p className="text-xs text-slate-500">Copy into Claude, or expand to preview the full prompt.</p>
+                    <p className="text-xs text-muted">Copy into Claude, or expand to preview the full prompt.</p>
                   </div>
                 </div>
                 <div className="p-5">
@@ -326,19 +326,19 @@ export function CampaignPage(props: {
                       type="button"
                       onClick={() => void copyPrompt()}
                       className={clsx(
-                        'flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-600',
-                        'transition-colors duration-150 hover:bg-indigo-100 cursor-pointer',
-                        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                        'flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-3.5 py-2 text-sm font-semibold text-primary',
+                        'transition-colors duration-150 hover:bg-primary/15 cursor-pointer',
+                        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
                       )}
                     >
                       <Copy className="h-3.5 w-3.5" aria-hidden />
                       Copy Claude prompt
                     </button>
                     <details className="rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2">
-                      <summary className="cursor-pointer text-xs font-medium text-slate-500 hover:text-slate-700 transition-colors">
+                      <summary className="cursor-pointer text-xs font-medium text-muted hover:text-slate-700 transition-colors">
                         Preview prompt
                       </summary>
-                      <pre className="custom-scrollbar mt-2 max-h-40 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-500">
+                      <pre className="custom-scrollbar mt-2 max-h-40 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 whitespace-pre-wrap font-mono text-xs leading-relaxed text-muted">
                         {promptText}
                       </pre>
                     </details>
@@ -349,16 +349,16 @@ export function CampaignPage(props: {
             {/* Section 3: JSON paste */}
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-bold text-white">3</span>
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">3</span>
                   <div>
                     <h2 className="text-sm font-semibold text-slate-900">Paste campaign JSON</h2>
-                    <p className="text-xs text-slate-500">JSON or JSONC (comments and trailing commas allowed).</p>
+                    <p className="text-xs text-muted">JSON or JSONC (comments and trailing commas allowed).</p>
                   </div>
                 </div>
                 <div className="flex flex-1 flex-col p-5">
                   <div className="flex flex-1 gap-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-50/50">
                     <div
-                      className="hidden w-10 shrink-0 select-none border-r border-slate-200 bg-slate-100/60 py-2 text-right font-mono text-[10px] leading-5 text-slate-400 sm:block"
+                      className="hidden w-10 shrink-0 select-none border-r border-slate-200 bg-slate-100/60 py-2 text-right font-mono text-xs leading-5 text-muted sm:block"
                       aria-hidden
                     >
                       {pasteText.split('\n').map((_, i) => (
@@ -405,17 +405,17 @@ export function CampaignPage(props: {
                       disabled={!parseResult.ok}
                       onClick={() => handleStepChange(1)}
                       className={clsx(
-                        'flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white',
-                        'transition-colors duration-150 hover:bg-indigo-700',
-                        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-                        'disabled:cursor-not-allowed disabled:bg-indigo-300 cursor-pointer',
+                        'flex items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-white',
+                        'transition-colors duration-150 hover:bg-primary-hover',
+                        'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+                        'disabled:cursor-not-allowed disabled:bg-primary/40 cursor-pointer',
                       )}
                     >
                       Preview &amp; Publish
                       <ArrowRight className="h-4 w-4" aria-hidden />
                     </button>
                     {!parseResult.ok && pasteText.trim() && (
-                      <p className="text-xs text-slate-400">Fix JSON errors above to continue.</p>
+                      <p className="text-xs text-muted">Fix JSON errors above to continue.</p>
                     )}
                   </div>
                 </div>
@@ -432,11 +432,11 @@ export function CampaignPage(props: {
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3">
               <div className="flex items-center gap-2">
                 {parseResult.ok ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2.5 py-0.5 text-xs font-semibold text-primary-hover">
                     {editedPosts.length} post{editedPosts.length !== 1 ? 's' : ''}
                   </span>
                 ) : (
-                  <span className="text-xs text-slate-400">Fix JSON to see preview</span>
+                  <span className="text-xs text-muted">Fix JSON to see preview</span>
                 )}
               </div>
               <div role="tablist" aria-label="Preview view mode" className="flex rounded-lg border border-slate-200 bg-white p-0.5 shadow-sm">
@@ -447,8 +447,8 @@ export function CampaignPage(props: {
                   onClick={() => setPreviewTab('list')}
                   className={clsx(
                     'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-                    'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
-                    previewTab === 'list' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800',
+                    'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary',
+                    previewTab === 'list' ? 'bg-primary text-white shadow-sm' : 'text-muted hover:text-slate-800',
                   )}
                 >
                   <LayoutList className="h-3.5 w-3.5" aria-hidden />
@@ -461,8 +461,8 @@ export function CampaignPage(props: {
                   onClick={() => setPreviewTab('calendar')}
                   className={clsx(
                     'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-                    'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600',
-                    previewTab === 'calendar' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-500 hover:text-slate-800',
+                    'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary',
+                    previewTab === 'calendar' ? 'bg-primary text-white shadow-sm' : 'text-muted hover:text-slate-800',
                   )}
                 >
                   <CalendarDays className="h-3.5 w-3.5" aria-hidden />
@@ -511,7 +511,7 @@ export function CampaignPage(props: {
                 )
               ) : (
                 <div className="flex h-32 items-center justify-center rounded-xl border border-dashed border-slate-200">
-                  <p className="text-sm text-slate-400">No preview yet — go back and paste valid JSON.</p>
+                  <p className="text-sm text-muted">No preview yet — go back and paste valid JSON.</p>
                 </div>
               )}
             </div>
@@ -524,7 +524,7 @@ export function CampaignPage(props: {
                 className={clsx(
                   'rounded-xl border border-slate-200 px-5 py-2.5 text-sm font-semibold text-slate-700',
                   'transition-colors duration-150 hover:bg-slate-50 cursor-pointer',
-                  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
                 )}
               >
                 ← Back
@@ -598,7 +598,7 @@ export function CampaignPage(props: {
           <DialogHeader>
             <DialogTitle>Set channels for selected</DialogTitle>
             <DialogDescription>
-              Choose channels for {selectedCount} selected post(s). Uncheck all and apply to clear channels.
+              Choose channels for {selectedCount} selected post(s). Channels are for planning only; publishing uses your connected accounts. Uncheck all and apply to clear channels.
             </DialogDescription>
           </DialogHeader>
           <div className="custom-scrollbar flex max-h-64 flex-col gap-2 overflow-y-auto py-1">
@@ -611,7 +611,7 @@ export function CampaignPage(props: {
                   type="checkbox"
                   checked={bulkChannels.has(opt.value)}
                   onChange={() => toggleBulkChannel(opt.value)}
-                  className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  className="size-4 rounded border-border accent-primary hit-44"
                 />
                 {opt.label}
               </label>

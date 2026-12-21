@@ -9,6 +9,13 @@ ms.topic: overview
 
 LinkedInPost is a multi-tenant content studio. Sign in with Google, pick a topic, and the app researches it, writes four comparable variants from a content pattern, lets you review and edit, attaches an image, and schedules or publishes to LinkedIn (plus Instagram, Telegram, WhatsApp and Gmail delivery).
 
+### Content formats and tooling
+
+* **Carousels**: an in-app slide builder (plan slides with the generation worker or build them from the post text, reorder, edit, PDF export). Instagram carousels (2 to 10 children) get per-slide `alt_text`; LinkedIn gets a multi-image post or a native PDF document post (`documentUrl` / `documentTitle`, the Worker uploads the PDF through the Documents API). Slides persist on the topic row (`carouselPlansJson`), per-slide alt text on `imageAltTextsJson`.
+* **Short videos**: a render pipeline ([video/](video/README.md), FFmpeg plus TTS) driven by Worker render jobs and a GitHub Actions render workflow (`/internal/render-jobs`, signed `/internal/render-callback`, human approval before `/internal/render-publish`). Needs `RENDER_CALLBACK_SECRET` on the Worker and as a GitHub secret.
+* **Templates, content diversity, channel limits** (character, hashtag and image limits are enforced per channel before any publish), honest per-channel previews, a route-code-split dashboard with **dark mode**, and a `sendTestMessage` action that sends a labelled test message to a configured Telegram, WhatsApp or Gmail destination.
+* **Channel mocks for UI work**: `node scripts/mock-channels.mjs 8799` imitates LinkedIn, Instagram/Graph, WhatsApp, Telegram and Gemini (see [docs/qa/MOCKS.md](docs/qa/MOCKS.md); QA steps in [docs/qa/RUNBOOK.md](docs/qa/RUNBOOK.md)).
+
 ## Architecture
 
 | Piece | Where | Role |
@@ -94,4 +101,5 @@ You only need **one LLM key** to generate drafts: `GEMINI_API_KEY`, `XAI_API_KEY
 
 * [SETUP.md](SETUP.md): local development without secrets, environment variable reference, deployment, migration order and the first-deploy smoke test
 * [worker/README.md](worker/README.md): API Worker reference
-* [docs/](docs/): design specs and implementation plans (each carries a status line)
+* [docs/](docs/): design specs and implementation plans (each carries a status line); [docs/BACKLOG.md](docs/BACKLOG.md) is the triaged publishing-flow backlog, [docs/qa/](docs/qa/) the local QA runbook and mocks, [docs/video-pipeline-research.md](docs/video-pipeline-research.md) the video pipeline design and status
+* [video/README.md](video/README.md): the video render pipeline

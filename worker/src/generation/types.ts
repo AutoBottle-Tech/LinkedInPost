@@ -59,6 +59,10 @@ export interface SheetRow {
   patternName?: string;
   /** Rationale for pattern selection. */
   patternRationale?: string;
+  /** JSON array of CarouselPlanEntry (generation-worker carousel planner output). Empty when none. */
+  carouselPlansJson?: string;
+  /** JSON array of alt-text strings aligned to the selected image URLs. Empty when none. */
+  imageAltTextsJson?: string;
   /** Last publish failure message (set with status 'Failed'); empty otherwise. */
   publishError?: string;
 }

@@ -1,7 +1,14 @@
 import { useContext } from 'react';
-import { AlertContext, type AlertOptions, type ConfirmOptions } from './alertContext';
+import {
+  AlertContext,
+  type AlertOptions,
+  type ConfirmOptions,
+  type ErrorAction,
+  type ErrorDialogOptions,
+  type ToastOptions,
+} from './alertContext';
 
-export { type AlertOptions, type ConfirmOptions };
+export type { AlertOptions, ConfirmOptions, ErrorAction, ErrorDialogOptions, ToastOptions };
 
 export function useAlert() {
   const context = useContext(AlertContext);

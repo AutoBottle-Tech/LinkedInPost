@@ -12,13 +12,17 @@ import { describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-describe('generation-worker legacy pipeline suite', () => {
+// main replaced the legacy run.ts harness with vitest-native tests (generation-worker/src/__tests__/*), so this wrapper
+// only runs while the legacy entry point still exists.
+const legacyEntry = path.join(root, 'generation-worker/src/tests/run.ts');
+
+describe.skipIf(!fs.existsSync(legacyEntry))('generation-worker legacy pipeline suite', () => {
   it('passes with no failed checks', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gen-tests-'));
     const out = path.join(dir, 'gen-tests.mjs');
     try {
       await build({
-        entryPoints: [path.join(root, 'generation-worker/src/tests/run.ts')],
+        entryPoints: [legacyEntry],
         bundle: true,
         platform: 'node',
         format: 'esm',

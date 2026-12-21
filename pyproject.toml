@@ -12,3 +12,4 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "tests/python/*" = ["E402"]
 "linkedin_bot.py" = ["E402"]  # imports follow load_dotenv() on purpose
+"video/*" = ["F401", "F541", "E741"]  # the video pipeline is maintained separately (own CI/requirements); lint only for syntax-level errors

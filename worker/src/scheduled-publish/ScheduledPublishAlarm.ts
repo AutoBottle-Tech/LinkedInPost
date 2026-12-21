@@ -77,6 +77,8 @@ export class ScheduledPublishAlarm {
       channel: task.channel,
       recipientId: task.recipientId,
       userId: String(task.userId || '').trim().toLowerCase() || undefined,
+      documentUrl: task.documentUrl,
+      documentTitle: task.documentTitle,
     } satisfies ScheduledPublishTask);
     await this.state.storage.delete(ATTEMPTS_STORAGE_KEY);
     await this.state.storage.setAlarm(scheduledAt);

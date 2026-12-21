@@ -28,6 +28,14 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+/** Coarse, client-safe error code for a pipeline failure (the main worker maps these to friendly messages). */
+function classifyGenerationError(e: unknown): 'LLM_RATE_LIMITED' | 'LLM_KEY_INVALID' | 'GENERATION_FAILED' {
+  const raw = e instanceof Error ? e.message : String(e);
+  if (/\b429\b|rate.?limit|quota|resource_exhausted/i.test(raw)) return 'LLM_RATE_LIMITED';
+  if (/\b400\b.*(api.?key|key not valid|invalid)|api.?key.*(invalid|not valid|expired)|api_key_invalid|\b401\b|\b403\b/i.test(raw)) return 'LLM_KEY_INVALID';
+  return 'GENERATION_FAILED';
+}
+
 function badRequest(message: string, requestId: string, status = 400): Response {
   return json({ error: message, requestId }, status);
 }
@@ -143,7 +151,7 @@ async function route(request: Request, env: Env, requestId: string): Promise<Res
       return json(result);
     } catch (e) {
       console.error(`[${requestId}] GENERATE: PIPELINE ERROR after ${Date.now() - startTime}ms: ${sanitizeError(e, 500)}`);
-      return serverError(`Generation failed: ${sanitizeError(e)}`, requestId);
+      return json({ error: `Generation failed: ${sanitizeError(e)}`, code: classifyGenerationError(e), requestId }, 500);
     }
   }
 

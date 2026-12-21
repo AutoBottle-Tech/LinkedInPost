@@ -5,6 +5,7 @@ import { buildServices } from '../services';
 import { collectEnabledRssUrls, normalizeNewsResearchStored } from './config';
 import { dedupeArticles } from './dedupe';
 import { trimArticleSnippet } from './trim';
+import { isInWindow, sortTimeMs, windowEndMs, windowStartMs } from './window';
 import type {
   NewsApiProviderId,
   NewsResearchSearchPayload,
@@ -80,13 +81,12 @@ export async function searchNewsResearch(
   const providersUsed = new Set<NewsApiProviderId>();
   const raw: ResearchArticle[] = [];
 
-  const startMs = Date.parse(p.windowStart);
-  const endMs = Date.parse(p.windowEnd);
+  // windowEnd is inclusive: a date-only value covers the whole day (23:59:59.999Z).
+  const startMs = windowStartMs(p.windowStart);
+  const endMs = windowEndMs(p.windowEnd);
 
   function inWindow(a: ResearchArticle): boolean {
-    const t = Date.parse(a.publishedAt);
-    if (Number.isNaN(t)) return true;
-    return t >= startMs && t <= endMs;
+    return isInWindow(a.publishedAt, startMs, endMs);
   }
 
   if (rssUrls.length > 0) {
@@ -125,7 +125,7 @@ export async function searchNewsResearch(
     }
   }
 
-  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || '').trim()) {
+  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim()) {
     try {
       const items = await fetchNewsDataIo(env, query, p.windowStart, p.windowEnd);
       raw.push(...items);
@@ -147,7 +147,7 @@ export async function searchNewsResearch(
 
   const trimmed = raw.map(trimArticleSnippet);
   const { articles: deduped, removed } = dedupeArticles(trimmed);
-  deduped.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  deduped.sort((a, b) => sortTimeMs(b.publishedAt) - sortTimeMs(a.publishedAt));
 
   if (deduped.length === 0 && providersUsed.size === 0) {
     throw new NotConfiguredError(

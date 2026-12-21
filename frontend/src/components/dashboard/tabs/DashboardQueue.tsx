@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, RotateCw, Send, Trash2, Bot, PenLine, FileEdit, LayoutList, CalendarDays, Eye, MoreHorizontal } from 'lucide-react';
+import { RefreshCw, RotateCw, Send, Trash2, Bot, PenLine, FileEdit, LayoutList, CalendarDays } from 'lucide-react';
 import { cn } from '../../../lib/cn';
 import { type AppSession, type ContentPattern, type GenWorkerGenerateRequest } from '../../../services/backendApi';
 import { type SheetRow } from '../../../services/sheets';
@@ -11,26 +11,20 @@ import {
   formatQueuePostTime,
   shouldShowDraftedQueueActions,
 } from '../utils';
-import { effectiveChannel, parseTopicDeliveryChannel } from '@/lib/topicEffectivePrefs';
+import { effectiveChannel } from '@/lib/topicEffectivePrefs';
 import { topicRowElementId } from '../../../features/topic-navigation/utils/topicRoute';
 import { filterOptions } from '../constants';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { ChipToggle } from '@/components/ui/ChipToggle';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { type PendingScheduledPublish, rowMatchesPendingScheduledPublish } from '@/features/scheduled-publish';
 import { type ChannelId, CHANNEL_OPTIONS, getChannelLabel } from '@/integrations/channels';
 import { topicLabelForQueueActions } from '../../../lib/topicDisplay';
 import {
+  ChannelIcon,
   ContentScheduleCalendar,
   deriveCalendarFieldsFromSheetRow,
   isLocalScheduleInPast,
@@ -40,8 +34,8 @@ import {
   type TopicEventModalActions,
   type TopicRescheduleCommitPayload,
 } from '@/features/content-schedule-calendar';
-import { FirstPostCta } from '@/features/onboarding/FirstPostCta';
 import { GenWorkerDraftField } from '@/features/ai-draft/GenWorkerDraftField';
+import { FirstPostCta } from '@/features/onboarding/FirstPostCta';
 import {
   getAudienceSuggestions,
   getConstraintsSuggestions,
@@ -51,18 +45,11 @@ import {
   mergeConstraintParts,
 } from '@/features/ai-draft/genWorkerDraftSuggestions';
 
-const primaryRowActionClass =
-  'min-h-[44px] shrink-0 gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:min-h-9';
+const rowActionClass =
+  'h-9 min-h-[44px] gap-1 rounded-lg px-3 text-xs font-semibold active:translate-y-0 disabled:opacity-50 transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 @max-xl:flex-1 @xl:min-h-9 @xl:shrink-0'
 
-const overflowTriggerClass =
-  'min-h-[44px] min-w-[44px] shrink-0 cursor-pointer rounded-lg text-muted hover:bg-violet-100/60 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-9 sm:min-w-9 data-[popup-open]:bg-violet-100/70 data-[popup-open]:text-ink';
-
-/** Disabled menu items stay hoverable so the native tooltip can explain why they are off. */
-const menuItemClass = 'data-disabled:pointer-events-auto';
-
-function firstTopicLine(topic: string): string {
-  return (topic || '').trim().split(/\r?\n/)[0]?.trim().replace(/\s+/g, ' ') ?? '';
-}
+const iconBtn =
+  'h-8 w-8 min-h-[44px] min-w-[44px] shrink-0 cursor-pointer @xl:min-h-9 @xl:min-w-9 rounded-lg text-muted hover:bg-red-50 hover:text-red-600 disabled:opacity-50 transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none';
 
 export function DashboardQueue({
   setStatusFilter,
@@ -70,6 +57,7 @@ export function DashboardQueue({
   queueCounts,
   filteredRows,
   rows,
+  initialLoading = false,
   getQueueStatusVariant,
   triggerRowGithubAction,
   actionLoading,
@@ -94,7 +82,6 @@ export function DashboardQueue({
   onUpdatePostSchedule,
   onCalendarRescheduleCommit,
   onGenerationWorkerDraft,
-  queueLoading = false,
   onCreateFirstPost,
   firstPostStage = 'idle',
   /** Patterns for the row’s generation template — used to tailor AI Draft quick picks. */
@@ -105,6 +92,8 @@ export function DashboardQueue({
   queueCounts: Record<QueueFilter, number>;
   filteredRows: SheetRow[];
   rows: SheetRow[];
+  /** True until the first fetch settles; renders skeleton rows instead of the empty state. */
+  initialLoading?: boolean;
   getQueueStatusVariant: (status: string) => BadgeVariant;
   triggerRowGithubAction: (row: SheetRow, action: 'draft' | 'publish') => Promise<void>;
   actionLoading: string | null;
@@ -130,8 +119,6 @@ export function DashboardQueue({
   onUpdatePostSchedule: (row: SheetRow, postTime: string) => Promise<void>;
   onCalendarRescheduleCommit: (payload: TopicRescheduleCommitPayload) => Promise<void>;
   onGenerationWorkerDraft?: (row: SheetRow, request: GenWorkerGenerateRequest) => Promise<void>;
-  /** True while the first topics fetch is in flight (avoids flashing the empty state). */
-  queueLoading?: boolean;
   /** First-run chain: add topic -> generate -> open editor. Shown as the primary CTA on an empty Topics page. */
   onCreateFirstPost?: (topic: string) => void | Promise<unknown>;
   firstPostStage?: 'idle' | 'adding' | 'generating';
@@ -431,9 +418,9 @@ export function DashboardQueue({
         {actionLoading !== null || bulkBusy || genWorkerBusy ? 'Working on your request…' : ''}
       </p>
       {/* Nothing to filter or lay out until the first topic exists (the first-post CTA takes over). */}
-      <div className={cn('flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between', hideListChrome && 'hidden')}>
+      <div className={cn('flex items-center justify-between gap-2', hideListChrome && 'hidden')}>
         <div
-          className="flex flex-wrap gap-2"
+          className="flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-28px),transparent)]"
           role="group"
           aria-label="Filter topics by status"
         >
@@ -443,6 +430,7 @@ export function DashboardQueue({
               type="button"
               selected={statusFilter === option.value}
               onClick={() => setStatusFilter(option.value)}
+              className="shrink-0 whitespace-nowrap"
             >
               {option.label}
               {queueCounts[option.value] > 0 && (
@@ -458,38 +446,29 @@ export function DashboardQueue({
           aria-label="Topics layout"
           className="flex shrink-0 rounded-lg border border-violet-200/70 bg-white/60 p-0.5 shadow-sm"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={topicsViewMode === 'list'}
-            onClick={() => setTopicsViewMode('list')}
-            className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-              'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
-              topicsViewMode === 'list'
-                ? 'bg-primary text-white shadow-sm'
-                : 'text-muted hover:text-ink',
-            )}
-          >
-            <LayoutList className="h-3.5 w-3.5" aria-hidden />
-            List
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={topicsViewMode === 'calendar'}
-            onClick={() => setTopicsViewMode('calendar')}
-            className={cn(
-              'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
-              'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
-              topicsViewMode === 'calendar'
-                ? 'bg-primary text-white shadow-sm'
-                : 'text-muted hover:text-ink',
-            )}
-          >
-            <CalendarDays className="h-3.5 w-3.5" aria-hidden />
-            Calendar
-          </button>
+          {(
+            [
+              { mode: 'list', label: 'List', Icon: LayoutList },
+              { mode: 'calendar', label: 'Calendar', Icon: CalendarDays },
+            ] as const
+          ).map(({ mode, label, Icon }) => (
+            <button
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={topicsViewMode === mode}
+              aria-label={label}
+              title={label}
+              onClick={() => setTopicsViewMode(mode)}
+              className={cn(
+                'flex min-h-9 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer',
+                'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/50',
+                topicsViewMode === mode ? 'bg-primary text-white shadow-sm' : 'text-muted hover:text-ink',
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          ))}
         </div>
       </div>
 
@@ -556,13 +535,21 @@ export function DashboardQueue({
       )}
 
       <div>
-        {rows.length === 0 && queueLoading && firstPostStage === 'idle' ? (
+        {rows.length === 0 && initialLoading && firstPostStage === 'idle' ? (
           <div
-            className="glass-panel rounded-2xl px-6 py-16 text-center text-sm text-muted"
+            className="glass-inset overflow-hidden rounded-2xl border border-violet-200/50 shadow-sm"
             role="status"
+            aria-label="Loading topics"
             data-testid="queue-loading"
           >
-            Loading your topics…
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex animate-pulse items-center gap-3 border-b border-violet-100/60 px-4 py-4 last:border-b-0">
+                <div className="size-4 rounded bg-violet-100" />
+                <div className="h-5 w-16 rounded-full bg-violet-100" />
+                <div className="h-4 flex-1 rounded bg-violet-100/80" />
+                <div className="hidden h-4 w-24 rounded bg-violet-100/70 md:block" />
+              </div>
+            ))}
           </div>
         ) : onCreateFirstPost && (rows.length === 0 || firstPostStage !== 'idle') ? (
           <FirstPostCta
@@ -579,7 +566,7 @@ export function DashboardQueue({
               {rows.length === 0 ? 'No topics yet' : `No ${statusFilter === 'all' ? '' : statusFilter} topics`}
             </p>
             {rows.length === 0 ? (
-              <p className="mt-2 text-sm text-muted">Use the bar at the top to add your first topic.</p>
+              <p className="mt-2 text-sm text-muted">Type an idea in the Add topic box at the top, then generate a draft.</p>
             ) : null}
           </div>
         ) : topicsViewMode === 'calendar' ? (
@@ -616,10 +603,14 @@ export function DashboardQueue({
             </div>
           )
         ) : (
-          <div className="glass-inset custom-scrollbar scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm">
-            {/* Column header */}
-            <div className="flex items-center gap-x-2 border-b border-violet-200/60 bg-slate-50/70 px-3 py-2 sm:gap-x-3 sm:px-4">
-              <div className="flex w-6 shrink-0 items-center">
+          <div
+            className="glass-inset custom-scrollbar @container scroll-mt-24 overflow-x-hidden rounded-2xl border border-violet-200/50 shadow-sm"
+            role="list"
+            aria-label="Topics list"
+          >
+            {/* Select-all bar */}
+            <div className="flex items-center gap-x-3 border-b border-violet-200/60 bg-slate-50/70 px-4 py-2">
+              <div className="w-6 shrink-0">
                 <input
                   type="checkbox"
                   checked={allFilteredSelected}
@@ -628,331 +619,278 @@ export function DashboardQueue({
                   aria-label="Select all topics"
                 />
               </div>
-              <div className="min-w-0 flex-1 px-1" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Topic</span>
-              </div>
-              <div className="hidden w-[8.5rem] shrink-0 pr-3 text-right sm:block" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Date</span>
-              </div>
-              <div className="w-[9rem] shrink-0 text-right md:w-[13.5rem]" aria-hidden="true">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">Actions</span>
-              </div>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/70">
+                {filteredRows.length} {filteredRows.length === 1 ? 'topic' : 'topics'}
+              </span>
             </div>
 
-            <div role="list" aria-label="Topics list">
             {filteredRows.map((row, rowIndex) => {
               const normalizedStatus = getNormalizedRowStatus(row.status);
               const showDraftActions = shouldShowDraftedQueueActions(row);
               const dateRaw = row.date?.trim() ?? '';
               const dateLabel = formatQueueDate(dateRaw);
               const actionTopic = topicLabelForQueueActions(row.topic);
-              const topicLine = firstTopicLine(row.topic);
-              const hasTitle = topicLine !== '';
+              const topicTitleFull = (row.topic || '').trim().split(/\r?\n/)[0]?.trim().replace(/\s+/g, ' ') ?? '';
+              const rowChannel = effectiveChannel(row, selectedChannel);
               const topicIdKey = String(row.topicId ?? '').trim();
               const draftDispatchSentBusy = topicIdKey !== '' && draftDispatchPendingTopicIds.includes(topicIdKey);
               const draftActionKey = buildRowActionKey('draft', row);
               const draftButtonBusy = actionLoading === draftActionKey || draftDispatchSentBusy;
-              const publishBusy = actionLoading === buildRowActionKey('publish', row);
               const isSelected =
                 selectedTopicId !== null && String(row.topicId).trim() === String(selectedTopicId).trim();
-              const scheduledActive = rowHasActiveScheduledPublish(row);
-              const channelOverride = parseTopicDeliveryChannel(row.topicDeliveryChannel);
-
-              const canPublish = showDraftActions || normalizedStatus === 'approved';
-              const canRepublish = normalizedStatus === 'published';
-              const canDraft = normalizedStatus === 'pending' && !showDraftActions;
-              const useGenWorker = Boolean(session.config.hasGenerationWorker && onGenerationWorkerDraft);
-
-              const publishDisabledReason = !hasTitle
-                ? 'Add a topic title before publishing'
-                : scheduledActive
-                  ? 'Already scheduled for this time. Cancel it in the delivery panel or change the schedule in the editor.'
-                  : actionLoading !== null
-                    ? 'Another action is running. Wait for it to finish.'
-                    : showDraftActions && normalizedStatus !== 'approved'
-                      ? 'Publishes to the selected channel. Approve in the editor first if you have not yet.'
-                      : 'Publish to the selected channel';
-              const publishDisabled = !hasTitle || scheduledActive || actionLoading !== null;
-
-              const draftDisabledReason = !hasTitle
-                ? 'Add a topic title first'
-                : useGenWorker
-                  ? actionLoading !== null || genWorkerBusy
-                    ? 'Another action is running. Wait for it to finish.'
-                    : 'Generate a draft with AI'
-                  : !session.config.githubRepo || !session.config.hasGitHubToken
-                    ? 'Configure GitHub repo and token in Settings to enable drafting'
-                    : draftDispatchSentBusy
-                      ? 'Draft job sent. GitHub is generating; use Refresh until this row shows Drafted'
-                      : actionLoading === draftActionKey
-                        ? 'Sending draft request…'
-                        : 'Generate draft';
-              const draftDisabled =
-                !hasTitle ||
-                actionLoading !== null ||
-                (useGenWorker
-                  ? genWorkerBusy
-                  : draftDispatchSentBusy || !session.config.githubRepo || !session.config.hasGitHubToken);
-
-              const primaryLabel = showDraftActions ? 'Review' : canDraft || normalizedStatus === 'blocked' ? 'Open' : 'Edit';
-              const primaryTitle = showDraftActions
-                ? 'Review and edit the draft, then approve it'
-                : normalizedStatus === 'approved' || normalizedStatus === 'published'
-                  ? 'Edit schedule or content'
-                  : 'Open the editor for this topic';
-
-              const openEditor = () => {
-                onSelectTopicRow(row);
-                onOpenTopicReview(row);
-              };
-
-              const startDraft = () => {
-                if (useGenWorker) {
-                  resetGenWorkerForm();
-                  setGenWorkerDialogRow(row);
-                } else {
-                  void triggerRowGithubAction(row, 'draft');
-                }
-              };
-              /** One always-visible secondary action next to the primary button (md+; phones use the overflow menu). */
-              const quickAction = canDraft ? 'draft' : normalizedStatus === 'approved' ? 'publish' : null;
-
               return (
                 <div
                   key={`${row.sourceSheet}-${row.rowIndex}-${row.topic}`}
                   role="listitem"
                   data-queue-row-id={topicRowElementId(row)}
                   tabIndex={0}
-                  aria-label={`Topic: ${actionTopic}. Press Enter to open the editor.`}
+                  aria-label={`Topic: ${row.topic}`}
                   aria-current={isSelected ? 'true' : undefined}
                   className={cn(
-                    'group relative flex cursor-pointer items-center gap-x-2 border-b border-violet-100/60 px-3 py-2.5 transition-colors duration-200 last:border-b-0 sm:gap-x-3 sm:px-4',
+                    'group relative flex cursor-pointer flex-wrap items-start gap-x-3 gap-y-2 border-b border-violet-100/60 px-4 py-3 transition-colors duration-200 last:border-b-0 @xl:flex-nowrap @xl:items-center',
                     'hover:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 focus-visible:ring-inset',
                     rowIndex % 2 === 1 && !isSelected && 'bg-violet-50/30',
                     isSelected
                       ? 'bg-primary/[0.06] hover:bg-primary/[0.08] before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:rounded-r-full before:bg-primary'
                       : '',
                   )}
-                  onClick={openEditor}
+                  onClick={() => onSelectTopicRow(row)}
                   onKeyDown={(e) => {
                     if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      openEditor();
+                      onSelectTopicRow(row);
                     }
                   }}
                 >
-                  {/* Checkbox column (44px tap target via padding on the label) */}
-                  <div className="flex w-6 shrink-0 items-center">
+                  {/* Checkbox column */}
+                  <div className="flex h-6 w-6 shrink-0 items-center @xl:h-auto">
                     <input
                       type="checkbox"
                       checked={selectedTopicIds.has(getTopicId(row))}
                       onChange={(e) => { e.stopPropagation(); toggleRow(row); }}
                       onClick={(e) => e.stopPropagation()}
                       className="size-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                      aria-label={`Select ${actionTopic}`}
+                      aria-label={`Select ${row.topic}`}
                     />
                   </div>
 
-                  {/* Title + status chips (single scrollable line) */}
-                  <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
-                    {hasTitle ? (
-                      <p
-                        className="line-clamp-2 break-words text-sm font-medium leading-snug text-ink sm:truncate sm:line-clamp-none"
-                        title={row.topic.trim()}
-                      >
-                        {topicLine}
-                      </p>
-                    ) : (
-                      <p className="text-sm font-medium italic leading-snug text-muted" title="This topic has no title yet. Open it to add one.">
-                        Untitled topic
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Topic status">
-                      <Badge variant={getQueueStatusVariant(row.status)} size="sm" className="shrink-0">
+                  {/* Topic + meta: flex-1 min-w-0, title clamps to 2 lines (1 when there is room) */}
+                  <div className="min-w-0 flex-1 basis-0">
+                    <p
+                      className="line-clamp-2 break-words text-sm font-medium leading-snug text-ink @xl:line-clamp-1"
+                      title={topicTitleFull || undefined}
+                    >
+                      {topicTitleFull || 'Untitled topic'}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Badge variant={getQueueStatusVariant(row.status)} size="sm">
                         {row.status || 'Pending'}
                       </Badge>
-                      {scheduledActive ? (
-                        <Badge variant="info" size="sm" className="shrink-0">Scheduled</Badge>
-                      ) : null}
-                      {channelOverride ? (
-                        <Badge variant="neutral" size="sm" className="shrink-0">{getChannelLabel(channelOverride)}</Badge>
-                      ) : null}
-                      {/* Mobile: date/time lives next to the status instead of its own column */}
+                      <span className="inline-flex items-center gap-1 rounded-full bg-white/70 px-1.5 py-0.5 text-[11px] font-medium text-ink/80 ring-1 ring-violet-200/60">
+                        <ChannelIcon channel={rowChannel} />
+                        {getChannelLabel(rowChannel)}
+                      </span>
                       {dateRaw || row.postTime?.trim() ? (
-                        <span className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-muted sm:hidden">
+                        <span className="text-[11px] tabular-nums text-muted" title={row.postTime?.trim() || dateRaw}>
                           {dateRaw ? dateLabel : ''}
-                          {dateRaw && row.postTime?.trim() ? ` · ${formatQueuePostTime(row.postTime.trim())}` : row.postTime?.trim() ? row.postTime.trim() : ''}
+                          {row.postTime?.trim()
+                            ? `${dateRaw ? ' · ' : ''}${dateRaw ? formatQueuePostTime(row.postTime.trim()) : row.postTime.trim()}`
+                            : ''}
                         </span>
-                      ) : null}
+                      ) : (
+                        <span className="text-[11px] text-muted">Not scheduled</span>
+                      )}
                     </div>
                   </div>
 
-                  {/* Date column (sm and up) */}
-                  <div className="hidden w-[8.5rem] shrink-0 flex-col items-end justify-center gap-0.5 pr-3 text-right sm:flex">
-                    {dateRaw ? (
-                      <span className="max-w-full truncate text-xs tabular-nums text-muted" title={dateRaw}>
-                        {dateLabel}
-                      </span>
-                    ) : row.postTime?.trim() ? null : (
-                      <span className="text-xs tabular-nums text-muted" aria-label="No date">—</span>
-                    )}
-                    {row.postTime?.trim() ? (
-                      <span className="max-w-full truncate text-[11px] tabular-nums text-muted" title={row.postTime.trim()}>
-                        {dateRaw ? formatQueuePostTime(row.postTime.trim()) : row.postTime.trim()}
-                      </span>
+                  {/* Actions — always visible (no hover gating, no layout shift on selection) */}
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 @max-xl:order-3 @max-xl:w-full">
+                    {normalizedStatus === 'pending' && !showDraftActions ? (
+                      <>
+                        {session.config.hasGenerationWorker && onGenerationWorkerDraft ? (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              resetGenWorkerForm();
+                              setGenWorkerDialogRow(row);
+                            }}
+                            disabled={actionLoading !== null || genWorkerBusy}
+                            aria-label={`AI generate draft for ${actionTopic}`}
+                            title="Generate draft with AI generation worker"
+                            className={rowActionClass}
+                          >
+                            <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                            <span>AI Draft</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void triggerRowGithubAction(row, 'draft');
+                            }}
+                            disabled={
+                              actionLoading !== null ||
+                              draftDispatchSentBusy ||
+                              !session.config.githubRepo ||
+                              !session.config.hasGitHubToken
+                            }
+                            aria-busy={draftButtonBusy}
+                            title={
+                              !session.config.githubRepo || !session.config.hasGitHubToken
+                                ? 'Configure GitHub repo and token in Settings to enable drafting'
+                                : draftDispatchSentBusy
+                                  ? 'Draft job sent — GitHub is generating; use Refresh until this row shows Drafted'
+                                  : actionLoading === draftActionKey
+                                    ? 'Sending draft request…'
+                                    : 'Generate draft'
+                            }
+                            aria-label={`Generate draft for ${actionTopic}`}
+                            className={rowActionClass}
+                          >
+                            {draftButtonBusy ? (
+                              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                            ) : (
+                              <PenLine className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                            )}
+                            <span>{draftButtonBusy ? 'Drafting…' : 'Draft'}</span>
+                          </Button>
+                        )}
+                      </>
                     ) : null}
-                  </div>
 
-                  {/* Actions: one always-visible primary button + overflow menu */}
-                  <div className="flex w-[9rem] shrink-0 items-center justify-end gap-1 md:w-[13.5rem]">
-                    <Button
-                      type="button"
-                      variant={showDraftActions ? 'primary' : 'secondary'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openEditor();
-                      }}
-                      title={primaryTitle}
-                      aria-label={`${primaryLabel}: ${actionTopic}`}
-                      className={primaryRowActionClass}
-                    >
-                      <FileEdit className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <span>{primaryLabel}</span>
-                    </Button>
+                    {showDraftActions ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenTopicReview(row);
+                          }}
+                          title="Edit draft — updates this row (published topics get a new sheet copy when edited)"
+                          aria-label={`Edit draft: ${actionTopic}`}
+                          className={cn(rowActionClass, 'border-primary/25 shadow-sm')}
+                        >
+                          <FileEdit className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                          <span>Edit</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void publishRowToSelectedChannel(row);
+                          }}
+                          disabled={actionLoading !== null || rowHasActiveScheduledPublish(row)}
+                          title={
+                            rowHasActiveScheduledPublish(row)
+                              ? 'Already scheduled for this time — cancel in the delivery panel or change the schedule in Edit.'
+                              : 'Publish to the selected channel (approve in the editor first if you have not yet)'
+                          }
+                          aria-label={`Publish ${actionTopic} to channel`}
+                          className={rowActionClass}
+                        >
+                          {actionLoading === buildRowActionKey('publish', row) ? (
+                            <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                          ) : (
+                            <Send className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                          )}
+                          <span>Publish</span>
+                        </Button>
+                      </>
+                    ) : null}
 
-                    {quickAction === 'draft' ? (
+                    {normalizedStatus === 'approved' || normalizedStatus === 'published' ? (
                       <Button
                         type="button"
-                        variant="outline"
-                        disabled={draftDisabled}
+                        variant="secondary"
                         onClick={(e) => {
                           e.stopPropagation();
-                          startDraft();
+                          onOpenTopicReview(row);
                         }}
-                        onKeyDown={(e) => e.stopPropagation()}
-                        title={draftDisabledReason}
-                        aria-label={`${useGenWorker ? 'Draft with AI' : 'Generate draft'}: ${actionTopic}`}
-                        data-testid="row-quick-draft"
-                        className={cn(primaryRowActionClass, 'max-md:hidden')}
+                        title="Edit schedule or content"
+                        aria-label={`Edit schedule or content: ${actionTopic}`}
+                        className={cn(rowActionClass, 'border-primary/25 shadow-sm')}
                       >
-                        {draftButtonBusy ? (
-                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
-                        ) : (
-                          <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                        )}
-                        <span>{draftButtonBusy ? 'Drafting…' : 'AI Draft'}</span>
+                        <FileEdit className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        <span>Edit</span>
                       </Button>
                     ) : null}
-                    {quickAction === 'publish' ? (
+
+                    {normalizedStatus === 'approved' ? (
                       <Button
                         type="button"
-                        variant="outline"
-                        disabled={publishDisabled}
+                        variant="primary"
                         onClick={(e) => {
                           e.stopPropagation();
                           void publishRowToSelectedChannel(row);
                         }}
-                        onKeyDown={(e) => e.stopPropagation()}
-                        title={publishDisabledReason}
-                        aria-label={`Publish now: ${actionTopic}`}
-                        data-testid="row-quick-publish"
-                        className={cn(primaryRowActionClass, 'max-md:hidden')}
+                        disabled={actionLoading !== null || rowHasActiveScheduledPublish(row)}
+                        title={
+                          rowHasActiveScheduledPublish(row)
+                            ? 'Already scheduled for this time — cancel in the delivery panel or change the schedule in Edit.'
+                            : 'Publish'
+                        }
+                        aria-label={`Publish ${actionTopic} to channel`}
+                        className={rowActionClass}
                       >
-                        {publishBusy ? (
+                        {actionLoading === buildRowActionKey('publish', row) ? (
                           <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
                         ) : (
                           <Send className="h-3.5 w-3.5 shrink-0" aria-hidden />
                         )}
-                        <span>{publishBusy ? 'Publishing…' : 'Publish'}</span>
+                        <span>Publish</span>
                       </Button>
                     ) : null}
 
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`More actions for ${actionTopic}`}
-                            title="More actions"
-                            className={overflowTriggerClass}
-                            onClick={(e) => e.stopPropagation()}
-                            onKeyDown={(e) => e.stopPropagation()}
-                          />
-                        }
+                    {normalizedStatus === 'published' ? (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void republishRowToSelectedChannel(row);
+                        }}
+                        disabled={actionLoading !== null}
+                        title="Republish to channel"
+                        aria-label={`Republish ${actionTopic} to channel`}
+                        className={cn(rowActionClass, 'border-primary/25 shadow-sm')}
                       >
-                        {draftButtonBusy || publishBusy ? (
-                          <RefreshCw className="h-4 w-4 animate-spin" aria-hidden />
+                        {actionLoading === buildRowActionKey('publish', row) ? (
+                          <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
                         ) : (
-                          <MoreHorizontal className="h-4 w-4" aria-hidden />
+                          <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden />
                         )}
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        className="min-w-56"
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                      >
-                        <DropdownMenuItem
-                          className={cn(menuItemClass, 'max-lg:hidden')}
-                          onClick={() => onSelectTopicRow(row)}
-                        >
-                          <Eye aria-hidden /> Preview in side panel
-                        </DropdownMenuItem>
-                        {canDraft ? (
-                          <DropdownMenuItem
-                            className={menuItemClass}
-                            disabled={draftDisabled}
-                            title={draftDisabledReason}
-                            aria-label={`${useGenWorker ? 'AI generate draft' : 'Generate draft'} for ${actionTopic}`}
-                            onClick={startDraft}
-                          >
-                            {useGenWorker ? <Bot aria-hidden /> : <PenLine aria-hidden />}
-                            {draftButtonBusy ? 'Drafting…' : useGenWorker ? 'AI Draft…' : 'Generate draft'}
-                          </DropdownMenuItem>
-                        ) : null}
-                        {canPublish ? (
-                          <DropdownMenuItem
-                            className={menuItemClass}
-                            disabled={publishDisabled}
-                            title={publishDisabledReason}
-                            aria-label={`Publish ${actionTopic} to channel`}
-                            onClick={() => void publishRowToSelectedChannel(row)}
-                          >
-                            <Send aria-hidden /> Publish
-                          </DropdownMenuItem>
-                        ) : null}
-                        {canRepublish ? (
-                          <DropdownMenuItem
-                            className={menuItemClass}
-                            disabled={actionLoading !== null}
-                            title={actionLoading !== null ? 'Another action is running. Wait for it to finish.' : 'Republish to channel'}
-                            aria-label={`Republish ${actionTopic} to channel`}
-                            onClick={() => void republishRowToSelectedChannel(row)}
-                          >
-                            <RotateCw aria-hidden /> Republish
-                          </DropdownMenuItem>
-                        ) : null}
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          variant="destructive"
-                          className={menuItemClass}
-                          disabled={deletingRowIndex === row.rowIndex}
-                          title="Delete topic"
-                          aria-label={`Delete topic: ${actionTopic}`}
-                          onClick={() => handleDeleteTopic(row)}
-                        >
-                          <Trash2 aria-hidden /> Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                        <span>Republish</span>
+                      </Button>
+                    ) : null}
+                  </div>
+
+                  {/* Delete column */}
+                  <div className="flex shrink-0 items-center justify-end @max-xl:order-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteTopic(row);
+                      }}
+                      disabled={deletingRowIndex === row.rowIndex}
+                      title="Delete topic"
+                      aria-label={`Delete topic: ${actionTopic}`}
+                      className={iconBtn}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
                   </div>
                 </div>
               );
             })}
-            </div>
           </div>
         )}
       </div>

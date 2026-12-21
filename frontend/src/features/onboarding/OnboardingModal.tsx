@@ -1,11 +1,35 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useGoogleLogin } from '@react-oauth/google';
 import { ConnectAccountsGrid } from './ConnectAccountsGrid';
 import type { SocialIntegration } from '@/services/backendApi';
+import type { BotConfig } from '@/services/configService';
+import type { ChannelCatalogEntry, OAuthChannelId } from './channelCatalog';
+import { useAlert } from '@/components/useAlert';
+
+const ONBOARDING_DISMISSED_KEY = 'linkedinpost.onboarding.dismissed';
+
+function readDismissed(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function persistDismissed() {
+  try {
+    localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
+  } catch {
+    /* storage unavailable; session-level dismissal still applies */
+  }
+}
 
 interface OnboardingModalProps {
   integrations: SocialIntegration[];
-  onConnect: (provider: 'linkedin' | 'instagram' | 'gmail') => void;
+  /** Worker config, so Telegram and WhatsApp show their real status. */
+  config?: BotConfig | null;
+  /** May return a promise; a rejection is shown inline under the channel card and as a toast. */
+  onConnect: (provider: OAuthChannelId) => void | Promise<void>;
   onDisconnect: (provider: string) => void;
   onComplete: (spreadsheetId?: string, driveAccessToken?: string) => void;
   connecting: string | null;
@@ -13,16 +37,67 @@ interface OnboardingModalProps {
 
 export function OnboardingModal({
   integrations,
+  config,
   onConnect,
   onDisconnect,
   onComplete,
   connecting,
 }: OnboardingModalProps) {
+  const { showAlert } = useAlert();
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const [connectErrors, setConnectErrors] = useState<Partial<Record<string, string>>>({});
+  const integrationsRef = useRef(integrations);
+  useEffect(() => {
+    integrationsRef.current = integrations;
+  }, [integrations]);
   const [step, setStep] = useState<1 | 2>(1);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState('');
   const [shareError, setShareError] = useState<string | null>(null);
 
   const hasAnyConnected = integrations.length > 0;
+
+  function dismiss() {
+    persistDismissed();
+    setDismissed(true);
+  }
+
+  async function handleConnectChannel(provider: OAuthChannelId) {
+    setConnectErrors((prev) => ({ ...prev, [provider]: undefined }));
+    try {
+      await onConnect(provider);
+      // Parent swallows errors; if nothing was connected after the popup closed, say so inline.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (!integrationsRef.current.some((i) => i.provider === provider)) {
+        setConnectErrors((prev) => ({
+          ...prev,
+          [provider]: 'Connection was not completed. Try again, or skip and connect later from Connections.',
+        }));
+      }
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : 'Connection failed.';
+      setConnectErrors((prev) => ({ ...prev, [provider]: message }));
+      void showAlert({ title: 'Connection failed', description: message });
+    }
+  }
+
+  function handleSetupChannel(entry: ChannelCatalogEntry) {
+    dismiss();
+    window.location.assign(entry.settingsHref ?? '/settings');
+  }
+
+  function complete(spreadsheetId?: string, driveAccessToken?: string) {
+    dismiss();
+    onComplete(spreadsheetId, driveAccessToken);
+  }
+
+  useEffect(() => {
+    if (dismissed) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') dismiss();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dismissed]);
 
   function extractSpreadsheetId(url: string): string {
     const match = url.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
@@ -34,13 +109,13 @@ export function OnboardingModal({
     flow: 'implicit',
     onSuccess: (tokenResponse) => {
       const spreadsheetId = extractSpreadsheetId(spreadsheetUrl);
-      onComplete(spreadsheetId, tokenResponse.access_token);
+      complete(spreadsheetId, tokenResponse.access_token);
     },
     onError: () => {
       setShareError(
         'Drive access was denied. You can connect your sheet later from the Connections page.',
       );
-      onComplete(undefined, undefined);
+      complete(undefined, undefined);
     },
     onNonOAuthError: () => {
       setShareError('Popup was blocked. Please allow popups and try again, or skip this step.');
@@ -49,12 +124,14 @@ export function OnboardingModal({
 
   function handleFinish() {
     if (!spreadsheetUrl.trim()) {
-      onComplete(undefined, undefined);
+      complete(undefined, undefined);
       return;
     }
     setShareError(null);
     triggerDriveConsent();
   }
+
+  if (dismissed) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
@@ -62,8 +139,16 @@ export function OnboardingModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className="glass-panel-strong w-full max-w-md rounded-3xl p-8 shadow-2xl"
+        className="glass-panel-strong relative max-h-[calc(100vh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl p-6 shadow-2xl sm:p-8"
       >
+        <button
+          type="button"
+          onClick={dismiss}
+          aria-label="Close setup"
+          className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-full text-lg leading-none text-muted transition-colors hover:bg-white/60 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+        >
+          ×
+        </button>
         <div className="mb-6 flex items-center gap-2">
           {[1, 2].map((s) => (
             <div key={s} className="flex items-center gap-2">
@@ -89,11 +174,14 @@ export function OnboardingModal({
               Connect your accounts
             </h2>
             <p className="mb-6 text-sm text-muted">
-              Connect LinkedIn, Instagram, or Gmail so posts are published from your accounts.
+              Connect a channel to publish from this workspace. You can skip and do this later.
             </p>
             <ConnectAccountsGrid
               integrations={integrations}
-              onConnect={onConnect}
+              config={config}
+              errors={connectErrors}
+              onSetupChannel={handleSetupChannel}
+              onConnect={(p) => void handleConnectChannel(p)}
               onDisconnect={onDisconnect}
               connecting={connecting}
             />

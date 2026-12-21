@@ -130,11 +130,11 @@ describe('core loop: bootstrap -> addTopic -> approve -> publish', () => {
     expect(res.ok, JSON.stringify(res)).toBe(true);
     expect(res.data).toMatchObject({ success: true, channel: 'linkedin', deliveryMode: 'sent', mediaMode: 'text', messageId: 'urn:li:share:123' });
 
-    const li = fetchCalls.find((c) => c.url.includes('api.linkedin.com/v2/ugcPosts'));
-    expect(li, 'LinkedIn ugcPosts was called').toBeTruthy();
+    const li = fetchCalls.find((c) => c.url.includes('api.linkedin.com/rest/posts'));
+    expect(li, 'LinkedIn rest/posts was called').toBeTruthy();
     const body = JSON.parse(String(li!.init!.body));
     expect(body.author).toBe('urn:li:person:TEST');
-    expect(body.specificContent['com.linkedin.ugc.ShareContent'].shareCommentary.text).toBe('Hook line goes here\n\nBody text');
+    expect(body.commentary).toBe('Hook line goes here\n\nBody text');
     expect((li!.init!.headers as Record<string, string>).Authorization).toBe('Bearer li-test-token');
 
     const rows = (await rpc(worker, fx.env, 'getRows')).data as any[];
@@ -184,12 +184,12 @@ describe('scheduled publish path', () => {
     expect(objects[0]!.storage.alarm).not.toBeNull();
 
     await fx.durable.fireAlarms();
-    expect(fetchCalls.filter((c) => c.url.includes('api.linkedin.com/v2/ugcPosts'))).toHaveLength(1);
+    expect(fetchCalls.filter((c) => c.url.includes('api.linkedin.com/rest/posts'))).toHaveLength(1);
     const rows = (await rpc(worker, fx.env, 'getRows')).data as any[];
     expect(rows.find((r) => r.topicId === row.topicId).status).toBe('Published');
     // second delivery of the same alarm is a no-op (no duplicate post)
     await fx.durable.fireAlarms();
-    expect(fetchCalls.filter((c) => c.url.includes('api.linkedin.com/v2/ugcPosts'))).toHaveLength(1);
+    expect(fetchCalls.filter((c) => c.url.includes('api.linkedin.com/rest/posts'))).toHaveLength(1);
   });
 
   it('cancelScheduledPublish disarms the alarm', async () => {

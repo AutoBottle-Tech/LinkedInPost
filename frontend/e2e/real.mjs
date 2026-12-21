@@ -8,21 +8,25 @@
  * Negative cases (401, REAUTH_REQUIRED, LLM failures, malformed payloads) live in negative.mjs and run against this
  * backend too.
  */
-import { createReporter, loadPlaywright, topicEditorPath, waitUntil } from './helpers.mjs'
+import { confirmIfAsked, createReporter, loadPlaywright, openAiDraftDialog, generateFourVariants, openDraftedTopic, topicEditorPath, topicRow, variantTab, waitUntil, waitForTopicRow } from './helpers.mjs'
 import { realBackend, runNegativeCases } from './negative.mjs'
 import { runOnboardingCases } from './onboarding.mjs'
 
 const VIEWPORT = { name: 'desktop', width: 1440, height: 900 }
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`
 
-/** Local YYYY-MM-DDTHH:mm for a datetime-local input, `minutes` from now (rounded up to the next whole minute). */
+/**
+ * Local YYYY-MM-DDTHH:mm for a datetime-local input, `minutes` from now rounded UP to the next whole minute. The Worker only arms
+ * the alarm for a Post Time more than 60 s ahead (anything sooner publishes immediately), so callers need >= 2 minutes to leave
+ * room for the UI round trips.
+ */
 function localInputValue(minutes) {
-  const d = new Date(Date.now() + minutes * 60_000)
+  const d = new Date(Math.ceil((Date.now() + minutes * 60_000) / 60_000) * 60_000)
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-export async function runReal({ baseUrl, stack, artifactsDir, headed = false, skipSchedule = false, skipNegative = false }) {
+export async function runReal({ baseUrl, stack, artifactsDir, headed = false, skipSchedule = false, skipNegative = false, onlySchedule = false }) {
   const { chromium } = loadPlaywright()
   const browser = await chromium.launch({ headless: !headed })
   const rep = createReporter({ browser, artifactsDir })
@@ -31,27 +35,23 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
   const rows = () => stack.d1('SELECT * FROM pipeline_state ORDER BY created_at')
   const rowFor = (topic) => stack.d1(`SELECT * FROM pipeline_state WHERE topic = ${q(topic)}`)[0]
   const llmKinds = () => new Set(stack.fake.state.llm.requests.map((r) => r.kind))
-  const publishConfirm = async (page) => {
-    const confirm = page.getByRole('dialog').getByRole('button', { name: /^(Publish|Confirm|Yes|Schedule)/i })
-    if (await confirm.first().isVisible({ timeout: 1500 }).catch(() => false)) await confirm.first().click()
-  }
+  const publishConfirm = (page) => confirmIfAsked(page)
 
   /** Add a topic through the UI and wait for the real worker to have stored it. */
   async function addTopic(page, topic) {
     await page.goto(`${baseUrl}/topics`, { waitUntil: 'networkidle' })
     await page.getByPlaceholder(/Add a topic/i).fill(topic)
     await visible(page, 'button', 'Add topic').click()
-    await visible(page, 'button', new RegExp(`^Open: ${topic}`)).waitFor()
+    await waitForTopicRow(page, topic)
     await waitUntil(() => rowFor(topic), 'topic in D1', 10_000)
   }
 
-  /** "More actions" -> "AI Draft…" -> "Generate Draft" -> real pipeline -> toast + Drafted row. */
+  /** "AI Draft" -> "Generate Draft" -> real pipeline -> toast + Drafted row (the row then offers Review / Edit draft). */
   async function aiDraft(page, topic) {
-    await page.getByRole('button', { name: `More actions for ${topic}` }).first().click()
-    await page.getByText('AI Draft…').first().click()
+    await openAiDraftDialog(page, topic)
     await visible(page, 'button', 'Generate Draft').click()
     await page.getByText('Draft generated').first().waitFor({ timeout: 60_000 })
-    await visible(page, 'button', new RegExp(`^Review: ${topic}`)).waitFor()
+    await visible(page, 'button', new RegExp(`^(Review|Edit draft): ${topic}`)).waitFor()
   }
 
   try {
@@ -67,6 +67,8 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
     const boot = await stack.rpc('bootstrap')
     if (boot.data?.onboardingCompleted !== true) fail(`onboarding not marked complete: ${JSON.stringify(boot.data).slice(0, 200)}`)
 
+    // (E2E_ONLY_SCHEDULE=1 jumps straight to the scheduled-publish case below; handy while debugging it.)
+    if (!onlySchedule) {
     // 1) Every route renders against real data without console/page errors.
     {
       const { context, page } = await newPage(VIEWPORT, 'routes')
@@ -115,10 +117,10 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
       await shot(page, 'real-1-drafted.png')
 
       await step('open the editor; variants + review verdicts render', async () => {
-        await visible(page, 'button', new RegExp(`^Review: ${topic}`)).click()
+        await openDraftedTopic(page, topic)
         await page.waitForURL(/\/topics\//)
         await page.getByPlaceholder('Write or edit your post…').waitFor()
-        for (const n of [1, 2, 3, 4]) await page.getByText(`Variant ${n}`).first().waitFor()
+        for (const n of [1, 2, 3, 4]) await variantTab(page, n).waitFor()
       })
       await shot(page, 'real-2-editor.png')
 
@@ -126,7 +128,7 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
       await step('edit the post and generate 4 real variants (preview)', async () => {
         await page.getByPlaceholder('Write or edit your post…').fill(edited)
         stack.fake.state.llm.requests.length = 0
-        await visible(page, 'button', '4 Variants').click()
+        await generateFourVariants(page)
         await page.getByText('Unsaved preview').first().waitFor({ timeout: 60_000 })
         const previews = await page.getByTestId('unsaved-preview-badge').count()
         if (previews < 4) throw new Error(`expected 4 previews, saw ${previews}`)
@@ -140,6 +142,42 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
           const r = rowFor(topic)
           return r && r.status === 'Drafted' && r.generation_run_id && r.pattern_id
         }, 'saved row keeps pipeline metadata', 15_000)
+      })
+
+      // Carousel builder (slides from the post text, edit, reorder, add/remove, persistence on the real topic row, channel gating).
+      // Plan slides (generation worker) is not clicked here: the fake LLM has no carousel-plan answer; "Start from post text" is
+      // the local path. Non-fatal: it must not stop the core loop below.
+      await check('carousel builder: build from post text, edit, reorder, add/remove, survives reload (persisted in D1)', async () => {
+        const toggle = page.getByTestId('format-carousel')
+        if (!(await toggle.count())) { warnings.push('carousel builder not present in this build; skipped'); return }
+        await toggle.click()
+        await page.getByTestId('carousel-builder').waitFor({ timeout: 10_000 })
+        await page.getByRole('button', { name: /start from post text/i }).click()
+        const cards = page.getByTestId('slide-card')
+        await cards.first().waitFor({ timeout: 10_000 })
+        const n0 = await cards.count()
+        if (n0 < 2) throw new Error(`expected >=2 slides from the post text, got ${n0}`)
+        await page.getByLabel('Headline').first().fill('First headline e2e')
+        await page.getByLabel('Headline').nth(1).fill('Second headline e2e')
+        await cards.first().getByRole('button', { name: 'Move slide 1 down' }).click()
+        if ((await page.getByLabel('Headline').first().inputValue()) !== 'Second headline e2e') throw new Error('reorder did not move the slide')
+        await cards.first().getByRole('button', { name: 'Add a slide after slide 1' }).click()
+        if ((await cards.count()) !== n0 + 1) throw new Error('add slide did not add a slide')
+        await cards.nth(1).getByRole('button', { name: 'Remove slide 2' }).click()
+        if ((await cards.count()) !== n0) throw new Error('remove slide did not remove a slide')
+        await page.getByLabel('Headline').first().fill('Persisted headline e2e')
+        await page.getByTestId('carousel-sync').filter({ hasText: 'Saved' }).waitFor({ timeout: 15_000 })
+        const stored = await waitUntil(() => rowFor(topic)?.carousel_plans_json, 'carousel plans stored on the row (carousel_plans_json)', 10_000)
+        if (!String(stored).includes('Persisted headline e2e')) throw new Error('D1 carousel_plans_json does not contain the edited headline')
+        await page.evaluate(() => sessionStorage.clear()) // force hydration from the saved topic row, not the session cache
+        await page.reload({ waitUntil: 'networkidle' })
+        if ((await page.getByTestId('format-carousel').getAttribute('aria-checked')) !== 'true') throw new Error('format not restored to carousel after reload')
+        if (!(await page.getByTestId('carousel-builder').count())) await page.getByRole('tab', { name: /media/i }).click()
+        await page.getByTestId('carousel-builder').waitFor()
+        if ((await page.getByLabel('Headline').first().inputValue()) !== 'Persisted headline e2e') throw new Error('headline did not survive the reload')
+        await shot(page, 'real-3b-carousel.png')
+        await page.getByTestId('format-single').click() // back to a single post for the rest of the loop
+        await page.waitForTimeout(2200) // let the debounced save clear the stored slides
       })
 
       await step('approve (selected text persisted)', async () => {
@@ -156,7 +194,7 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
 
       await step('publish to the (fake) LinkedIn', async () => {
         stack.fake.state.linkedin.posts.length = 0
-        await visible(page, 'button', new RegExp(`^Edit: ${topic}`)).click()
+        await openDraftedTopic(page, topic)
         await page.getByRole('button', { name: /Publish to LinkedIn/ }).click()
         await publishConfirm(page)
         await waitUntil(() => stack.fake.state.linkedin.posts.length > 0, 'fake LinkedIn to receive the post', 30_000)
@@ -167,11 +205,11 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
         if (stack.fake.state.linkedin.posts.length !== 1) throw new Error(`expected exactly 1 LinkedIn post, got ${stack.fake.state.linkedin.posts.length}`)
       })
       await shot(page, 'real-5-published.png')
-    } catch { /* the failing step is already recorded */ }
+    } catch { await shot(page, 'real-failed.png') /* the failing step is already recorded */ }
     await context.close()
 
-    // 2b) Image publishing through the real worker: register -> fetch the image -> upload bytes -> post (single image via
-    // ugcPosts, 2+ images via rest/posts multiImage). Drives the worker RPC directly (the image picker UI is covered by
+    // 2b) Image publishing through the real worker: register -> fetch the image -> upload bytes -> post (every post goes
+    // through rest/posts: a single image as content.media, 2+ images as content.multiImage). Drives the worker RPC directly (the image picker UI is covered by
     // smoke.mjs); everything the worker does is real, LinkedIn is the fake.
     {
       const publishWithImages = async (topicText, imageCount) => {
@@ -193,12 +231,13 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
         const post = li.posts[0]
         const assets = (post.media.match(/urn:li:digitalmediaAsset:img\d+/g) || [])
         if (assets.length !== imageCount) throw new Error(`post references ${assets.length} assets, expected ${imageCount}: ${post.media}`)
-        const wantEndpoint = imageCount > 1 ? '/linkedin/rest/posts' : '/linkedin/v2/ugcPosts'
-        if (post.endpoint !== wantEndpoint) throw new Error(`expected ${wantEndpoint}, got ${post.endpoint}`)
+        if (post.endpoint !== '/linkedin/rest/posts') throw new Error(`expected /linkedin/rest/posts, got ${post.endpoint}`)
+        const wantShape = imageCount > 1 ? '"multiImage"' : '"media"'
+        if (!post.content?.includes(wantShape)) throw new Error(`expected ${wantShape} content, got ${post.content}`)
         const row = await waitUntil(() => { const r = rowFor(topicText); return r?.status === 'Published' ? r : null }, 'image post row Published', 15_000)
         if (!row) throw new Error('row not Published')
       }
-      await check('publish with 1 image uploads it to (fake) LinkedIn and posts via ugcPosts', () => publishWithImages('Image post one', 1))
+      await check('publish with 1 image uploads it to (fake) LinkedIn and posts via rest/posts media', () => publishWithImages('Image post one', 1))
       await check('publish with 3 images uploads all and posts a multiImage post', () => publishWithImages('Image post many', 3))
       await check('an unreachable image URL fails the publish and leaves the row unpublished', async () => {
         const added = await stack.rpc('addTopic', { topic: 'Image post broken' })
@@ -211,6 +250,8 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
       })
     }
 
+    }
+
     // 3) Scheduled publish: the Durable Object alarm must fire and publish without any browser involvement.
     if (skipSchedule) {
       warnings.push('scheduled publish skipped (E2E_SKIP_SCHEDULE=1)')
@@ -218,17 +259,24 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
       const sched = 'Scheduling beats remembering'
       const s = await newPage(VIEWPORT, 'schedule')
       try {
-        await step('schedule a draft for ~1 minute from now', async () => {
-          await addTopic(s.page, sched)
-          await aiDraft(s.page, sched)
-          await visible(s.page, 'button', new RegExp(`^Review: ${sched}`)).click()
+        await step('schedule a draft for ~2 minutes from now', async () => {
+          const at = async (what, fn) => { try { return await fn() } catch (e) { throw new Error(`${what}: ${String(e.message).split('\n')[0]}`) } }
+          await at('add topic', () => addTopic(s.page, sched))
+          await at('AI draft', () => aiDraft(s.page, sched))
+          await at('open drafted topic', () => openDraftedTopic(s.page, sched))
           await s.page.getByPlaceholder('Write or edit your post…').waitFor()
-          await s.page.getByRole('button', { name: 'Approve', exact: true }).click()
-          await s.page.waitForURL(/\/topics$/)
-          await visible(s.page, 'button', new RegExp(`^Edit: ${sched}`)).click()
+          await at('approve', async () => {
+            await s.page.getByRole('button', { name: 'Approve', exact: true }).click()
+            await s.page.waitForURL(/\/topics$/)
+          })
+          await at('re-open approved topic', async () => {
+            // wait for the list to settle on the Approved row (it re-renders after the approve), then open it
+            await topicRow(s.page, sched).getByText(/^approved$/i).waitFor()
+            await openDraftedTopic(s.page, sched)
+          })
           stack.fake.state.linkedin.posts.length = 0
-          await s.page.locator('#review-post-time-input').fill(localInputValue(1))
-          await s.page.getByRole('button', { name: /Schedule post/ }).click()
+          await at('fill schedule time', () => s.page.locator('#review-post-time-input').fill(localInputValue(2)))
+          await at('click schedule', () => s.page.getByRole('button', { name: /^Schedule (post|for)/ }).click())
           await publishConfirm(s.page)
           const row = await waitUntil(() => { const r = rowFor(sched); return r.post_time ? r : null }, 'post_time stored', 15_000)
           if (stack.fake.state.linkedin.posts.length) throw new Error('post was published immediately instead of being scheduled')
@@ -236,15 +284,15 @@ export async function runReal({ baseUrl, stack, artifactsDir, headed = false, sk
         })
         await shot(s.page, 'real-6-scheduled.png')
         await step('alarm publishes the scheduled post', async () => {
-          await waitUntil(() => stack.fake.state.linkedin.posts.length > 0, 'scheduled post to reach fake LinkedIn', 4 * 60_000, 2000)
+          await waitUntil(() => stack.fake.state.linkedin.posts.length > 0, 'scheduled post to reach fake LinkedIn', 5 * 60_000, 2000)
           await waitUntil(() => rowFor(sched).status === 'Published', 'scheduled row Published', 30_000)
         })
-      } catch { /* recorded */ }
+      } catch { await shot(s.page, 'real-schedule-failed.png') /* recorded */ }
       await s.context.close()
     }
 
     // 4) Negative cases against the real backend.
-    if (!skipNegative) {
+    if (!skipNegative && !onlySchedule) {
       await runNegativeCases({ backend: realBackend({ stack, baseUrl }), baseUrl, rep, workerOrigin: stack.workerUrl })
     }
   } finally {

@@ -50,9 +50,9 @@ Prerequisites: Node.js 20+, npm, Python 3.10+ (`pip install -r requirements-dev.
 | `npm run check` | typecheck (worker, generation worker, packages, frontend), ESLint, then `npm test` | nothing |
 | `npm test` | vitest unit and integration tests (worker, generation worker, frontend, packages; no network) | nothing |
 | `npm run test:py` (or `python3 -m pytest -q`) | Python tests: runs `linkedin_bot.py` as a subprocess against in-memory fakes of the Worker, Sheets, Docs, GCS, LinkedIn and SerpApi | `pip install -r requirements-dev.txt` |
-| `npm run e2e` | headless Chromium against the **real frontend** and an in-memory **mock worker** (`frontend/scripts/mock-worker.mjs`). Fast, UI-only. Cases: first run (onboarding skip, "Create your first post" CTA, draft opens in the editor, generation failure keeps the topic), every route at 1440 and 390 px, the core loop (topic, 4 variants, save, approve, publish) and the failure injection suite (401 and re-login, expired LinkedIn token, rate limits, invalid JSON, timeouts, malformed responses) | Playwright browsers (`npx playwright install chromium`; `playwright` is a root devDependency) |
-| `npm run e2e:real` | headless Chromium against the **real frontend, real worker and real generation worker** (`wrangler dev --local`, local D1/KV/Durable Object, dev bypass auth) wired to the fake upstreams. Runs the same first-run and failure cases as `npm run e2e` (the first-run case resets the real `users.onboarding_completed` flag in local D1), then the core loop, image publishing and the alarm-driven scheduled publish. Asserts on what the fake LinkedIn received, which pipeline stages the fake LLM saw, and what landed in local D1. Takes several minutes because it includes a real Durable Object alarm; `E2E_SKIP_SCHEDULE=1` skips that part | Playwright browsers, no network |
-| `npm run e2e:bot-images` | the REAL Python bot's LinkedIn image path (download, `registerUpload`, PUT bytes, `ugcPosts` / `rest/posts` multiImage) against the fake LinkedIn | `pip install -r requirements.txt` |
+| `npm run e2e` | headless Chromium against the **real frontend** and an in-memory **mock worker** (`frontend/scripts/mock-worker.mjs`). Fast, UI-only. Cases: first run (onboarding skip, "Create your first post" CTA, draft opens in the editor, generation failure keeps the topic), every route at 1440 and 390 px, the core loop (topic, 4 variants, save, approve, publish), the carousel builder (build from post text, edit, reorder, add/remove, shape toggle) and the failure injection suite (401 and re-login, expired LinkedIn token, rate limits, invalid JSON, timeouts, malformed responses) | Playwright browsers (`npx playwright install chromium`; `playwright` is a root devDependency) |
+| `npm run e2e:real` | headless Chromium against the **real frontend, real worker and real generation worker** (`wrangler dev --local`, local D1/KV/Durable Object, dev bypass auth) wired to the fake upstreams. Runs the same first-run and failure cases as `npm run e2e` (the first-run case resets the real `users.onboarding_completed` flag in local D1), then the core loop, the carousel builder (slides persisted in `carousel_plans_json`), image publishing (every worker post goes through LinkedIn `rest/posts`) and the alarm-driven scheduled publish. Asserts on what the fake LinkedIn received, which pipeline stages the fake LLM saw, and what landed in local D1. Takes several minutes because it includes a real Durable Object alarm; `E2E_SKIP_SCHEDULE=1` skips that part | Playwright browsers, no network |
+| `npm run e2e:bot-images` | the REAL Python bot's LinkedIn image path (download, `registerUpload`, PUT bytes, `ugcPosts` / `rest/posts` multiImage; the Worker itself now posts every image post through `rest/posts`) against the fake LinkedIn | `pip install -r requirements.txt` |
 | `node scripts/fake-upstream/stack.mjs` | boots the same real stack as `e2e:real` and keeps it running so you can use it by hand (see below) | nothing |
 | `node scripts/fake-upstream/server.mjs` | only the fake upstreams on `:9100` (`FAKE_UPSTREAM_PORT` to change) | nothing |
 | `./linked check` | verifies tools and files; exits 1 only when a hard requirement is missing (a missing `worker/.dev.vars` is just a warning) | nothing |
@@ -116,6 +116,10 @@ curl -s -X POST <fake-url>/__control -d '{"llm":"http429"}'             # also: 
 curl -s -X POST <fake-url>/__control -d '{"linkedin":"401"}'            # also 403, 500; "github":"422"; "serpapi":"429"
 curl -s -X POST <fake-url>/__reset                                      # back to normal
 ```
+
+### Channel mocks for UI work (optional)
+
+`node scripts/mock-channels.mjs 8799` is a smaller, dependency-free mock of LinkedIn (including `rest/documents` PDF uploads), Instagram, WhatsApp, Telegram and Gemini for clicking through the publish flows with `./linked dev`. See [docs/qa/MOCKS.md](docs/qa/MOCKS.md) for the env variables to point the Worker at it and [docs/qa/RUNBOOK.md](docs/qa/RUNBOOK.md) for the manual QA steps. For anything that must be asserted automatically use the fake upstreams above instead.
 
 ### C. Your own `.dev.vars` pointed at the fakes (`./linked dev`)
 
@@ -312,6 +316,21 @@ Audited against every variable the code reads (`env.*` in `worker/src`, `generat
 | `NEWS_SNAPSHOT_MAX_PER_TOPIC`, `NEWS_SNAPSHOT_MAX_AGE_DAYS` | W | Retention for stored news runs (default 10 per topic, max 500; no age limit unless the age variable is set) |
 | `LLM_REQUEST_TIMEOUT_MS` | W, G | Per-attempt LLM timeout in ms (default 45000, minimum 100). Both workers use the same gateway, so set it on both. A generation makes many sequential calls, so a hung provider takes several times this value to fail (with 1500 ms a hung fake LLM fails a draft after about 7 s); the main Worker gives up on the generation worker after 120 s with `GENERATION_TIMEOUT` |
 
+### Video render jobs (optional)
+
+Short videos are rendered by GitHub Actions ([video_render.yml](.github/workflows/video_render.yml), [video/README.md](video/README.md)) and reported back to the Worker through a signed callback. Apply migrations `0011_render_jobs.sql` and `0012_render_callback_nonces.sql` first (the apply order below does).
+
+| Variable | Where | Purpose |
+|---|---|---|
+| `RENDER_CALLBACK_SECRET` | W (secret) **and** a GitHub Actions secret, same value | HMAC key for `/internal/render-callback` (`t=<unix>,v1=<hex>`, 5 minute window, each signature accepted once). The `deploy-worker` CI job syncs the Worker copy from the repository secret when it is set |
+| `RENDER_STALE_MINUTES` | W | Jobs with no update for this long are swept to `failed` by the cron (5 to 720, default 45) |
+| GitHub repository and token (the same ones the dashboard uses to dispatch the draft workflow) | W, S (`GITHUB_REPO`) | The Worker sends the `render_video` `repository_dispatch` through the existing `triggerGithubAction` path; no second token |
+| `VIDEO_TTS_PROVIDER`, `VIDEO_TTS_VOICE` | GitHub Actions variables | TTS for rendered jobs: `espeak` (default, a robotic dry-run voice, never publish it), `silent`, `openai` (needs `OPENAI_API_KEY`) or `google` (uses `GOOGLE_CREDENTIALS_JSON`; enable the Text-to-Speech API) |
+| `GOOGLE_CREDENTIALS_JSON`, `GOOGLE_CLOUD_STORAGE_BUCKET`, `VITE_WORKER_URL` | GitHub Actions | Upload to `video-renders/<job_id>/` with 7 day signed URLs, and the callback target. Make sure no bucket lifecycle rule without a prefix can delete `video-renders/` (`python -m video bucket-lifecycle --print`) |
+| `GEMINI_API_KEY`, `GOOGLE_MODEL` | GitHub Actions | Only for drafting a script from a topic |
+
+Publishing a rendered video needs an approved job (`approve: true` on `/internal/render-publish`), then Telegram `sendVideo`, Instagram Reels, WhatsApp video by link or the LinkedIn Videos API with the shared workspace credentials.
+
 ### Bindings (not environment variables, but read as `env.*` by the Workers)
 
 | Binding | Worker | What it is |
@@ -346,6 +365,7 @@ Unset means the real provider host. All are trimmed and a trailing slash is igno
 | `LINKEDIN_API_BASE_URL` | W, P | LinkedIn REST host |
 | `LINKEDIN_OAUTH_BASE_URL`, `GITHUB_API_BASE_URL`, `GOOGLE_TOKENINFO_URL` | W | LinkedIn OAuth, GitHub dispatch, Google ID-token verification |
 | `GOOGLE_SHEETS_API_ENDPOINT`, `GOOGLE_DOCS_API_ENDPOINT`, `GCS_PUBLIC_BASE_URL` | P | Google endpoints for the bot |
+| `LINKEDIN_API_BASE`, `INSTAGRAM_GRAPH_BASE`, `TELEGRAM_API_BASE`, `WHATSAPP_GRAPH_BASE`, `GEMINI_BASE` | W | Alternative spelling used by the channel integrations (`worker/src/integrations/config.ts`, applied through `configureIntegrationBases(env)`). `GEMINI_BASE` is the host **without** `/v1beta`; the `*_BASE_URL` names above include the version path. `scripts/mock-channels.mjs` routes on the first path segment, so each value is `<mock>/<real host>` (see [docs/qa/MOCKS.md](docs/qa/MOCKS.md)). `scripts/fake-upstream/stack.mjs` sets both spellings, so whichever one the code reads lands on the fake |
 
 ### Legacy Python bot only (GitHub Actions)
 
@@ -363,11 +383,11 @@ Unset means the real provider host. All are trimmed and a trailing slash is igno
 
 Per-user data (topics, drafts, approvals, users, per-user tokens and settings) lives in D1. The Worker's **shared** configuration is one JSON document: workspace-level generation rules and history, the model allowlists and LLM routing, news and content-review settings, the default channel, Telegram and WhatsApp recipients, and the encrypted legacy admin channel tokens.
 
-It used to be a read-modify-write blob in KV (`shared-config` in `CONFIG_KV`), which has no compare-and-set, so concurrent admin saves or an OAuth callback racing a save could silently drop one change. It now lives in the D1 table `shared_config` (migration `0012_shared_config.sql`, see `worker/src/config-store.ts`). Every writer reads `(value, version)`, mutates a copy and writes with `UPDATE ... WHERE version = <read version>`; on a conflict it re-reads and retries, so concurrent edits to different fields both survive. Rollout needs no data copy: while the table has no row the Worker still reads the legacy KV blob, the first successful write seeds the D1 row from it, and KV is never written again. Keep the `CONFIG_KV` binding until every deployment has written once.
+It used to be a read-modify-write blob in KV (`shared-config` in `CONFIG_KV`), which has no compare-and-set, so concurrent admin saves or an OAuth callback racing a save could silently drop one change. It now lives in the D1 table `shared_config` (migration `0014_shared_config.sql`, see `worker/src/config-store.ts`). Every writer reads `(value, version)`, mutates a copy and writes with `UPDATE ... WHERE version = <read version>`; on a conflict it re-reads and retries, so concurrent edits to different fields both survive. Rollout needs no data copy: while the table has no row the Worker still reads the legacy KV blob, the first successful write seeds the D1 row from it, and KV is never written again. Keep the `CONFIG_KV` binding until every deployment has written once.
 
 What to do:
 
-* Apply migration `0012` before deploying the Worker that needs it (the apply order below does this).
+* Apply migration `0014` before deploying the Worker that needs it (the apply order below does this).
 * After saving, reload Settings and confirm the value stuck; after an admin reconnects LinkedIn, Instagram or Gmail, confirm the Connections page still shows the other channels as connected.
 * Do not rotate `GITHUB_TOKEN_ENCRYPTION_KEY` casually: ciphertexts in both D1 and the legacy KV blob stop decrypting and users see "reconnect" prompts.
 
@@ -388,7 +408,9 @@ Re-check with `npm audit` (root) and `cd frontend && npm audit` after any depend
 
 ## CI
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs, with no repository secrets: `actionlint` (workflow lint), `node` (typecheck, ESLint with `--max-warnings 0`, vitest), `python` (compile, ruff, feature flags up to date, pytest unit and offline end-to-end), `e2e-mock` (`npm run e2e`) and `e2e-real` (`npm run e2e:real`, `npm run e2e:bot-images` and the real-Worker pytest, with wrangler and Playwright caches, per-step timeouts, a final process-cleanup step and screenshots plus backend logs uploaded as artifacts). Third-party actions are pinned to full commit SHAs. `npm run verify` is the local equivalent of all of it.
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs, with no repository secrets: `actionlint` (workflow lint), `node` (typecheck, ESLint with `--max-warnings 0`, vitest), `python` (compile, ruff, feature flags up to date, pytest unit and offline end-to-end), `e2e-mock` (`npm run e2e`) and `e2e-real` (`npm run e2e:real`, `npm run e2e:bot-images` and the real-Worker pytest, with wrangler and Playwright caches, per-step timeouts, a final process-cleanup step and screenshots plus backend logs uploaded as artifacts). On pushes to `main` (and manual runs on `main`) a final `deploy-worker` job runs **after every job above passed**: it applies the pending D1 migrations (`wrangler d1 migrations apply PIPELINE_DB --remote`), syncs `RENDER_CALLBACK_SECRET` to the Worker when that repository secret is set, and runs `wrangler deploy --env ""`. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (D1 edit + Workers scripts edit) and `CLOUDFLARE_ACCOUNT_ID`; without them it prints a notice and skips, so forks and unconfigured repositories stay green. Deploys never overlap (`concurrency: worker-deploy`). Third-party actions are pinned to full commit SHAs. `npm run verify` is the local equivalent of the verification jobs.
+
+Other workflows: [deploy-pages.yml](.github/workflows/deploy-pages.yml) (frontend to GitHub Pages), [linkedin_bot.yml](.github/workflows/linkedin_bot.yml) (hourly legacy bot), [video_ci.yml](.github/workflows/video_ci.yml) (video pytest plus Worker and frontend typecheck and tests on pull requests that touch them), [video_render.yml](.github/workflows/video_render.yml) (renders a video from a `render_video` dispatch or manually) and [video_bucket_lifecycle.yml](.github/workflows/video_bucket_lifecycle.yml) (manual, dry run by default).
 
 ## Feature toggles
 
@@ -431,16 +453,18 @@ python setup.py                       # (default) Google Sheet/Doc/bucket helper
 Always apply the main database first, then the generation database. Migrations are numbered and idempotent per database; wrangler records which have run.
 
 ```bash
-# 1. API Worker database (0001 ... 0012: pipeline, topic ids, delivery model, content review,
+# 1. API Worker database (0001 ... 0014: pipeline, topic ids, delivery model, content review,
 #    template assignments, llm settings, multi-tenant, llm usage, user tenant settings,
-#    user-primary pipeline, user-scoped settings, shared config)
+#    user-primary pipeline, carousel plans, render jobs, image alt texts, render callback nonces,
+#    user-scoped settings, shared config). Two files share the prefixes 0011 and 0012; wrangler applies
+#    them in file name order and records each by full name, so the order is stable.
 cd worker && npx wrangler d1 migrations apply linkedin-pipeline-db --remote
 
 # 2. Generation worker database (0001_gen_init)
 cd ../generation-worker && npx wrangler d1 migrations apply linkedin-gen-worker-db --remote
 ```
 
-Use `--local` for development. `./linked migrate remote --yes` applies the main database to production. Deploy the Worker code after the migrations that it needs have been applied.
+Use `--local` for development. `./linked migrate remote --yes` applies the main database to production. Deploy the Worker code after the migrations that it needs have been applied. The `deploy-worker` CI job (below) does both in that order on pushes to `main`.
 
 ### Connections (OAuth)
 
@@ -455,7 +479,7 @@ Telegram needs no OAuth app: paste a bot token and chat IDs on the Connections o
 
 ### Frontend (GitHub Pages)
 
-Enable Pages with GitHub Actions as the source and set the repository secrets `VITE_GOOGLE_CLIENT_ID` and `VITE_WORKER_URL`. [deploy-pages.yml](.github/workflows/deploy-pages.yml) runs `npm ci` at the repo root (for the `@repo/llm-core` workspace package), `npm ci` in `frontend/` (its own lockfile) and `npm run build` in `frontend/` (the `prebuild` hook regenerates the feature flags with Python and PyYAML) on pushes that touch `frontend/`, `packages/`, `features.yaml` or the lockfile.
+Enable Pages with GitHub Actions as the source and set the repository secrets `VITE_GOOGLE_CLIENT_ID` and `VITE_WORKER_URL`. [deploy-pages.yml](.github/workflows/deploy-pages.yml) runs `npm ci` in `frontend/` (its own lockfile; the frontend aliases the `@repo/llm-core` package to its source and resolves `zod` from its own `node_modules`, so no root install is needed) and `npm run build` there (the `prebuild` hook regenerates the feature flags with Python and PyYAML) on pushes to `main` that touch `frontend/`, `packages/`, `features.yaml` or `scripts/generate_features.py`.
 
 If the Worker URL returns HTML (a page containing `src/main.tsx`), it points at a static deployment, not the API; do not use it as `VITE_WORKER_URL`.
 

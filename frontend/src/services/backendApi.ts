@@ -34,6 +34,11 @@ export interface PublishContentRequest {
   imageUrl?: string;
   /** When set, takes precedence over single `imageUrl` / row columns for publishing. */
   imageUrls?: string[];
+  /** Optional per-image alt text aligned by index with `imageUrls`; blank entries use the derived fallback. */
+  altTexts?: string[];
+  /** LinkedIn only: public URL of a PDF to publish as a native document carousel (takes precedence over images). */
+  documentUrl?: string;
+  documentTitle?: string;
 }
 
 export interface PublishContentResult {
@@ -111,6 +116,10 @@ export interface DraftImageListResult {
 
 export interface DraftImageUploadResult {
   imageUrl: string;
+}
+
+export interface DraftDocumentUploadResult {
+  documentUrl: string;
 }
 
 export interface DraftImagePromoteResult {
@@ -193,6 +202,8 @@ export interface GenerationRequest {
   googleModel?: string;
   llm?: { provider: LlmProviderId; model: string };
   researchArticles?: ResearchArticleRef[];
+  /** 'carousel' asks the backend to also plan slides (response field `carouselPlans`). */
+  format?: 'single' | 'carousel';
 }
 
 export interface RunContentReviewRequest {
@@ -319,6 +330,18 @@ export interface VariantsPreviewResponse {
   llmProvider?: LlmProviderId;
   selection: TextSelectionRange | null;
   variants: VariantPreviewResult[];
+  /** Present only when the request asked for `format: 'carousel'` and the backend supports it. */
+  carouselPlans?: CarouselPlanResult[];
+}
+
+export interface CarouselPlanResult {
+  variantIndex: number;
+  plan: {
+    channel: string;
+    slides: Array<{ index?: number; role?: string; headline: string; body: string; altText: string }>;
+    caption: string;
+    source?: 'llm' | 'fallback';
+  };
 }
 
 export interface PostTemplate {
@@ -583,6 +606,36 @@ export function normalizeWorkerApiUrl(raw: string): string {
   }
 }
 
+export type RenderJobStatus = 'queued' | 'rendering' | 'qa_failed' | 'ready' | 'approved' | 'published' | 'failed';
+export type VideoChannel = 'instagram' | 'linkedin' | 'telegram' | 'whatsapp';
+
+export interface RenderJobOutput {
+  file: string;
+  bytes: number;
+  sha256: string;
+  signed_url?: string;
+}
+
+export interface RenderJob {
+  jobId: string;
+  scriptId: string;
+  status: RenderJobStatus;
+  attempts: number;
+  ghaRunId: string;
+  outputs: Record<string, RenderJobOutput> | null;
+  qa: { passed: boolean; failed: string[]; checks: Array<{ name: string; passed: boolean; detail: string; severity: string }> } | null;
+  publish: Partial<Record<VideoChannel, { status: 'published' | 'failed'; id?: string | null; error?: string }>> | null;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RenderPublishChannel {
+  channel: VideoChannel;
+  caption: string;
+  recipientId?: string;
+}
+
 export class BackendApi {
   private endpointUrl: string;
 
@@ -620,6 +673,18 @@ export class BackendApi {
     try {
       parsed = (await response.json()) as ApiEnvelope<T>;
     } catch {
+      if (response.status === 401) {
+        throw new ApiError('Unauthorized: your session expired. Please sign in again.', {
+          status: response.status,
+          code: 'UNAUTHORIZED',
+        });
+      }
+      if (response.status >= 500) {
+        throw new ApiError(
+          `The backend is temporarily unavailable (status ${response.status}). Please try again in a moment.`,
+          { status: response.status },
+        );
+      }
       throw new ApiError(
         'The backend returned HTML or another non-JSON response. The configured URL is likely serving a static site instead of the Cloudflare Worker API.',
         { status: response.status },
@@ -627,10 +692,16 @@ export class BackendApi {
     }
 
     if (!response.ok || !parsed.ok || parsed.data === undefined) {
-      throw new ApiError(parsed.error || `Request failed with status ${response.status}.`, {
-        status: response.status,
-        code: parsed.code,
-      });
+      throw new ApiError(
+        parsed.error ||
+          (response.status === 401
+            ? 'Unauthorized: your session expired. Please sign in again.'
+            : `Request failed with status ${response.status}.`),
+        {
+          status: response.status,
+          code: parsed.code ?? (response.status === 401 ? 'UNAUTHORIZED' : undefined),
+        },
+      );
     }
 
     return parsed.data;
@@ -699,6 +770,17 @@ export class BackendApi {
   async generateVariantsPreview(idToken: string, request: GenerationRequest): Promise<VariantsPreviewResponse> {
     const raw = await this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request });
     return normalizeVariantsPreview(raw);
+  }
+
+  /** Asks for slide plans; resolves to [] when the backend does not return `carouselPlans`. */
+  async generateCarouselPlans(idToken: string, request: GenerationRequest): Promise<CarouselPlanResult[]> {
+    const res = await this.post<VariantsPreviewResponse>('generateVariantsPreview', idToken, { ...request, format: 'carousel' });
+    return Array.isArray(res.carouselPlans) ? res.carouselPlans : [];
+  }
+
+  /** Persists carousel plans on the topic row so slides survive reloads and other devices. */
+  async saveCarouselPlans(idToken: string, topicId: string, carouselPlans: CarouselPlanResult[]): Promise<SheetRow> {
+    return this.post<SheetRow>('saveCarouselPlans', idToken, { topicId, carouselPlans });
   }
 
   async runContentReview(idToken: string, body: RunContentReviewRequest): Promise<ContentReviewReport> {
@@ -994,6 +1076,22 @@ export class BackendApi {
     });
   }
 
+  /** Persists per-image alt text (aligned to the row's selected image URLs). */
+  async saveImageAltTexts(idToken: string, topicId: string, altTexts: string[]): Promise<SheetRow> {
+    return this.post<SheetRow>('saveImageAltTexts', idToken, { topicId, altTexts });
+  }
+
+  /** Uploads a generated PDF (LinkedIn document carousel) and returns its public URL. */
+  async uploadDraftDocument(idToken: string, file: Blob, fileName: string, topicId: string): Promise<DraftDocumentUploadResult> {
+    const dataUrl = await readFileAsDataUrl(file);
+    return this.post<DraftDocumentUploadResult>('uploadDraftDocument', idToken, {
+      fileName,
+      contentType: 'application/pdf',
+      dataUrl,
+      topicId,
+    });
+  }
+
   async downloadDraftImage(idToken: string, imageUrl: string, fileName: string): Promise<Blob> {
     return this.postForBlob('downloadDraftImage', idToken, {
       url: imageUrl,
@@ -1093,15 +1191,36 @@ export class BackendApi {
   async getUsageSummaryByRange(idToken: string, days = 30): Promise<UsageSummaryRow[]> {
     return normalizeUsageSummaryRows(await this.post<unknown>('getUsageSummaryByRange', idToken, { days }));
   }
+
+  async listRenderJobs(idToken: string): Promise<RenderJob[]> {
+    return this.post<RenderJob[]>('listRenderJobs', idToken);
+  }
+
+  async createRenderJob(
+    idToken: string,
+    input: { script?: unknown; topic?: string; profile?: 'reel_short' | 'linkedin_b2b' },
+    force = false,
+  ): Promise<RenderJob & { reused: boolean }> {
+    return this.post<RenderJob & { reused: boolean }>('createRenderJob', idToken, { ...input, force });
+  }
+
+  async publishRenderJob(
+    idToken: string,
+    jobId: string,
+    channels: RenderPublishChannel[],
+    approve: boolean,
+  ): Promise<RenderJob> {
+    return this.post<RenderJob>('publishRenderJob', idToken, { jobId, channels, approve });
+  }
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`Failed to read ${file.name || 'the selected file'}.`));
+    reader.onerror = () => reject(new Error(`Failed to read ${(file as File).name || 'the selected file'}.`));
     reader.onload = () => {
       if (typeof reader.result !== 'string') {
-        reject(new Error(`Failed to read ${file.name || 'the selected file'}.`));
+        reject(new Error(`Failed to read ${(file as File).name || 'the selected file'}.`));
         return;
       }
 

@@ -1,9 +1,13 @@
 import { CheckCheck, ImageOff } from 'lucide-react';
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { normalizePreviewImageUrl } from '../../services/imageUrls';
 import { Button } from '@/components/ui/button';
 import { cn } from '../../lib/cn';
+import { getChannelLimit } from '../../services/channelLimits';
 import type { ChannelPreviewProps } from './types';
+import { PreviewNotice } from './PreviewParts';
+import { useIsClamped } from './previewHooks';
+
 import { WA } from './platformTokens';
 import {
   messagingBubbleMaxClass,
@@ -37,15 +41,18 @@ export function WhatsAppChannelPreview({
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
   const urlsKey = urls.join('|');
+  const limit = getChannelLimit('whatsapp');
+  const bodyRef = useRef<HTMLDivElement>(null);
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
-  const shouldClamp =
-    !forceExpanded &&
-    (isPickCarousel || text.length > 320 || text.split('\n').length > 6);
   const bodyExpanded = forceExpanded || expanded || (isPickCarousel && pickBodyExpanded);
+  const collapsed = !forceExpanded && !bodyExpanded;
   const isSidebar = layout === 'sidebar';
   const showAsSelected = !isSidebar && selected;
   const compact = isCarousel || isSidebar;
   const lineClampLines = isSidebar ? 10 : isPickCarousel ? 6 : 8;
+  const isClamped = useIsClamped(bodyRef, collapsed, [text, lineClampLines]);
+  const shouldClamp = !forceExpanded && (isClamped || bodyExpanded);
+  const captionTooLong = urls.length > 0 && text.length > (limit.maxCaptionWithMedia ?? Infinity);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -142,7 +149,7 @@ export function WhatsAppChannelPreview({
                     </div>
                   ))}
                   <p className="text-[0.65rem] opacity-70" style={{ color: WA.text }}>
-                    Separate messages (caption on first only)
+                    Sent as {Math.min(urls.length, limit.maxImages)} separate messages (caption on first only)
                   </p>
                 </div>
               ) : resolvedImageUrl && !imageLoadFailed ? (
@@ -198,10 +205,11 @@ export function WhatsAppChannelPreview({
                 </div>
               ) : null}
               <div
-                className={cn('text-sm leading-snug', !bodyExpanded && shouldClamp ? 'overflow-hidden' : undefined)}
+                ref={bodyRef}
+                className={cn('break-words text-sm leading-snug [overflow-wrap:anywhere]', collapsed ? 'overflow-hidden' : undefined)}
                 style={{
                   color: WA.text,
-                  ...( !bodyExpanded && shouldClamp
+                  ...( collapsed
                     ? {
                         display: '-webkit-box',
                         WebkitLineClamp: lineClampLines,
@@ -210,7 +218,7 @@ export function WhatsAppChannelPreview({
                     : {}),
                 }}
               >
-                {renderTaggedText(text, previewChannel)}
+                {renderTaggedText(text, previewChannel, { bold: true })}
               </div>
               {shouldClamp ? (
                 <button
@@ -235,6 +243,16 @@ export function WhatsAppChannelPreview({
             </div>
           </div>
         </div>
+        {captionTooLong ? (
+          <PreviewNotice tone="warn" className="mt-2 bg-white/90">
+            Caption is over {limit.maxCaptionWithMedia} characters. Will be sent as image + text (two messages).
+          </PreviewNotice>
+        ) : null}
+        {urls.length > 1 ? (
+          <PreviewNotice className="mt-2 bg-white/90">
+            WhatsApp delivers each image as its own message ({Math.min(urls.length, limit.maxImages)} total).
+          </PreviewNotice>
+        ) : null}
       </div>
     </div>
   );

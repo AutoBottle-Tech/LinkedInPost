@@ -64,8 +64,8 @@ export function TopicEditorPage(p: TopicReviewPagesBaseProps) {
         onApprove={(text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson) =>
           p.onApprove(row, text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson)
         }
-        onPublishNow={(text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson) =>
-          p.onPublishNow(row, text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson)
+        onPublishNow={(text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson, altTexts) =>
+          p.onPublishNow(row, text, img, time, emailTo, emailCc, emailBcc, emailSubject, imgJson, altTexts)
         }
         onSaveEmailFields={(emailTo, emailCc, emailBcc, emailSubject) => p.onSaveEmailFields(row, emailTo, emailCc, emailBcc, emailSubject)}
         globalEmailDefaults={p.globalEmailDefaults}
@@ -97,6 +97,8 @@ export function TopicEditorPage(p: TopicReviewPagesBaseProps) {
             : undefined
         }
         onAfterContentReview={p.onAfterContentReview}
+        onGenerateCarouselPlans={p.onGenerateCarouselPlans}
+        onSaveCarouselPlans={p.onSaveCarouselPlans ? (plans) => p.onSaveCarouselPlans!(row, plans) : undefined}
       />
     </div>
   );

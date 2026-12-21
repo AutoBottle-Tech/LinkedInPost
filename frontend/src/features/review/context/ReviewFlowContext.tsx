@@ -1,12 +1,50 @@
+import { useCallback, useState } from 'react';
 import { DEFAULT_NEWS_RESEARCH_CONFIG } from '../../../services/configService';
+import type { ChannelId } from '../../../integrations/channels';
+import { useAlert } from '../../../components/useAlert';
+import { useReviewHost } from './reviewHostContext';
 import { type ReviewFlowContextValue, type ReviewFlowEditorContextValue, type ReviewFlowProviderProps } from './types';
+import { usePreviewChannel } from './usePreviewChannel';
 import { useReviewFlowState } from './useReviewFlowState';
 import { useReviewFlowActions } from './useReviewFlowActions';
 import { ReviewFlowContext } from './reviewFlowContextObject';
 import { ReviewFlowEditorContext } from './ReviewFlowEditorContext';
 
-export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
+export function ReviewFlowProvider(rawProps: ReviewFlowProviderProps) {
+  const host = useReviewHost();
+  const { showToast } = useAlert();
+  const [channelOverride, setChannelOverride] = useState<{ topicId: string; channel: ChannelId } | null>(null);
+  // Optimistic delivery channel: applies instantly, reverts if persisting fails.
+  const deliveryChannel =
+    channelOverride && channelOverride.topicId === rawProps.row.topicId
+      ? channelOverride.channel
+      : rawProps.deliveryChannel;
+  const hostIsConnected = host?.isChannelConnected;
+  const hostSave = host?.saveDeliveryChannel;
+  const propSave = rawProps.onChangeDeliveryChannel;
+  const topicRow = rawProps.row;
+  const topicId = topicRow.topicId;
+  const onChangeDeliveryChannel = useCallback(
+    async (channel: ChannelId) => {
+      setChannelOverride({ topicId, channel });
+      try {
+        if (propSave) await propSave(channel);
+        else if (hostSave) await hostSave(topicRow, channel);
+      } catch {
+        setChannelOverride(null);
+        showToast({ message: 'Could not change the delivery channel. Try again.', tone: 'error' });
+      }
+    },
+    [topicId, topicRow, propSave, hostSave, showToast],
+  );
+  const props: ReviewFlowProviderProps = {
+    ...rawProps,
+    deliveryChannel,
+    isChannelConnected: rawProps.isChannelConnected ?? hostIsConnected,
+    onChangeDeliveryChannel,
+  };
   const state = useReviewFlowState(props);
+  const { previewChannel, setPreviewChannel } = usePreviewChannel(props.row.topicId, props.deliveryChannel);
   const actions = useReviewFlowActions(props, state);
 
   // Internal-only fields stripped from context (prefixed _ to satisfy noUnusedLocals)
@@ -91,6 +129,13 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     onRunContentReview: props.onRunContentReview,
     onAfterContentReview: props.onAfterContentReview,
     reviewFlag: props.reviewFlag ?? null,
+    isChannelConnected: props.isChannelConnected,
+    onChangeDeliveryChannel: props.onChangeDeliveryChannel,
+    onGenerateCarouselPlans: props.onGenerateCarouselPlans,
+    onSaveCarouselPlans: props.onSaveCarouselPlans,
+    previewChannel,
+    setPreviewChannel,
+    lastSavedAt: actions.lastSavedAt,
     // State
     sheetRow: restState.sheetRow,
     setSheetRow: restState.setSheetRow,
@@ -168,6 +213,8 @@ export function ReviewFlowProvider(props: ReviewFlowProviderProps) {
     handleSaveEmailFields: actions.handleSaveEmailFields,
     researchContextArticles: restState.researchContextArticles,
     setResearchContextArticles: restState.setResearchContextArticles,
+    imageAltByUrl: restState.imageAltByUrl,
+    setImageAltByUrl: restState.setImageAltByUrl,
   };
 
   return (

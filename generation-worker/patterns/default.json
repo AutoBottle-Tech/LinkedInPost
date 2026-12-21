@@ -9,10 +9,26 @@
       "name": "Thought Leadership Take",
       "maxPostChars": 1100,
       "tags": {
-        "channels": ["linkedin", "instagram"],
-        "audience": ["professionals", "executives", "founders"],
-        "tone": ["opinionated", "confident", "insightful"],
-        "jtbd": ["build-authority", "share-perspective", "spark-discussion"],
+        "channels": [
+          "linkedin",
+          "instagram",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "executives",
+          "founders"
+        ],
+        "tone": [
+          "opinionated",
+          "confident",
+          "insightful"
+        ],
+        "jtbd": [
+          "build-authority",
+          "share-perspective",
+          "spark-discussion"
+        ],
         "factual": false
       },
       "whenToUse": "Use when the author has a strong, differentiated opinion on an industry trend, common practice, or widely-held belief. Best when the angle is contrarian or non-obvious. Not for neutral summaries — the post must stake a clear claim the reader can agree or disagree with.",
@@ -24,7 +40,12 @@
       ],
       "imageHints": {
         "mood": "bold, conceptual, minimal",
-        "searchKeywords": ["leadership", "strategy", "bold idea", "perspective"]
+        "searchKeywords": [
+          "leadership",
+          "strategy",
+          "bold idea",
+          "perspective"
+        ]
       }
     },
     {
@@ -33,10 +54,28 @@
       "name": "Practical How-To Guide",
       "maxPostChars": 900,
       "tags": {
-        "channels": ["linkedin", "email", "whatsapp"],
-        "audience": ["professionals", "practitioners", "teams"],
-        "tone": ["practical", "clear", "helpful"],
-        "jtbd": ["teach-skill", "solve-problem", "provide-value"],
+        "channels": [
+          "linkedin",
+          "email",
+          "whatsapp",
+          "gmail",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "practitioners",
+          "teams"
+        ],
+        "tone": [
+          "practical",
+          "clear",
+          "helpful"
+        ],
+        "jtbd": [
+          "teach-skill",
+          "solve-problem",
+          "provide-value"
+        ],
         "factual": true
       },
       "whenToUse": "Use when the goal is to teach a concrete skill, process, or technique. The reader should be able to act on the post immediately. Works best for step-by-step processes, frameworks, or checklists where each step is actionable. Avoid if the topic is primarily opinion-based.",
@@ -48,7 +87,13 @@
       ],
       "imageHints": {
         "mood": "clean, instructional, professional",
-        "searchKeywords": ["tutorial", "steps", "process", "workflow", "checklist"]
+        "searchKeywords": [
+          "tutorial",
+          "steps",
+          "process",
+          "workflow",
+          "checklist"
+        ]
       }
     },
     {
@@ -57,10 +102,27 @@
       "name": "Mini Case Study / Results Story",
       "maxPostChars": 1200,
       "tags": {
-        "channels": ["linkedin", "email"],
-        "audience": ["founders", "executives", "practitioners"],
-        "tone": ["story-driven", "credible", "results-focused"],
-        "jtbd": ["build-credibility", "share-results", "inspire-action"],
+        "channels": [
+          "linkedin",
+          "email",
+          "gmail",
+          "telegram"
+        ],
+        "audience": [
+          "founders",
+          "executives",
+          "practitioners"
+        ],
+        "tone": [
+          "story-driven",
+          "credible",
+          "results-focused"
+        ],
+        "jtbd": [
+          "build-credibility",
+          "share-results",
+          "inspire-action"
+        ],
         "factual": true
       },
       "whenToUse": "Use when there's a real before/after story with measurable results, a decision that changed the outcome, or a problem that was solved in a non-obvious way. Requires concrete specifics — numbers, timelines, decisions. Don't use for vague success stories without detail.",
@@ -72,7 +134,13 @@
       ],
       "imageHints": {
         "mood": "results, growth, transformation",
-        "searchKeywords": ["results", "growth chart", "success", "transformation", "metrics"]
+        "searchKeywords": [
+          "results",
+          "growth chart",
+          "success",
+          "transformation",
+          "metrics"
+        ]
       }
     },
     {
@@ -81,10 +149,27 @@
       "name": "News Commentary / Industry Reaction",
       "maxPostChars": 800,
       "tags": {
-        "channels": ["linkedin", "email"],
-        "audience": ["professionals", "industry-watchers", "executives"],
-        "tone": ["analytical", "timely", "opinionated"],
-        "jtbd": ["stay-relevant", "build-authority", "spark-discussion"],
+        "channels": [
+          "linkedin",
+          "email",
+          "gmail",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "industry-watchers",
+          "executives"
+        ],
+        "tone": [
+          "analytical",
+          "timely",
+          "opinionated"
+        ],
+        "jtbd": [
+          "stay-relevant",
+          "build-authority",
+          "spark-discussion"
+        ],
         "factual": true
       },
       "whenToUse": "Use when reacting to a recent industry development, news event, earnings release, product launch, or regulatory change. The post adds the author's unique perspective — not just a summary. Requires a specific news anchor. Do not use for evergreen topics.",
@@ -96,7 +181,13 @@
       ],
       "imageHints": {
         "mood": "news, current events, analytical",
-        "searchKeywords": ["news", "industry trend", "market", "announcement", "data"]
+        "searchKeywords": [
+          "news",
+          "industry trend",
+          "market",
+          "announcement",
+          "data"
+        ]
       }
     },
     {
@@ -105,10 +196,27 @@
       "name": "Numbered Listicle",
       "maxPostChars": 1000,
       "tags": {
-        "channels": ["linkedin", "instagram", "whatsapp"],
-        "audience": ["professionals", "teams", "practitioners"],
-        "tone": ["helpful", "clear", "scannable"],
-        "jtbd": ["provide-value", "teach-skill", "entertain"],
+        "channels": [
+          "linkedin",
+          "instagram",
+          "whatsapp",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "teams",
+          "practitioners"
+        ],
+        "tone": [
+          "helpful",
+          "clear",
+          "scannable"
+        ],
+        "jtbd": [
+          "provide-value",
+          "teach-skill",
+          "entertain"
+        ],
         "factual": false
       },
       "whenToUse": "Use when sharing a collection of related tips, mistakes, tools, or observations that each stand alone. Best for 5-10 items where each item can be understood in 1-2 lines. Not for deeply connected arguments that need to be read in sequence.",
@@ -120,7 +228,13 @@
       ],
       "imageHints": {
         "mood": "clean list, minimal, organized",
-        "searchKeywords": ["list", "tips", "tools", "advice", "collection"]
+        "searchKeywords": [
+          "list",
+          "tips",
+          "tools",
+          "advice",
+          "collection"
+        ]
       }
     },
     {
@@ -129,10 +243,27 @@
       "name": "Personal Story / Vulnerability Hook",
       "maxPostChars": 1100,
       "tags": {
-        "channels": ["linkedin", "instagram", "whatsapp"],
-        "audience": ["professionals", "founders", "general"],
-        "tone": ["personal", "authentic", "reflective"],
-        "jtbd": ["build-connection", "inspire", "share-experience"],
+        "channels": [
+          "linkedin",
+          "instagram",
+          "whatsapp",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "founders",
+          "general"
+        ],
+        "tone": [
+          "personal",
+          "authentic",
+          "reflective"
+        ],
+        "jtbd": [
+          "build-connection",
+          "inspire",
+          "share-experience"
+        ],
         "factual": false
       },
       "whenToUse": "Use when sharing a personal experience — a failure, a turning point, a lesson learned the hard way, or a moment of growth. The story must have a clear narrative arc and a takeaway for the reader. Do not use for generic inspiration without a real story.",
@@ -144,7 +275,13 @@
       ],
       "imageHints": {
         "mood": "human, authentic, warm",
-        "searchKeywords": ["person", "reflection", "journey", "authentic", "story"]
+        "searchKeywords": [
+          "person",
+          "reflection",
+          "journey",
+          "authentic",
+          "story"
+        ]
       }
     },
     {
@@ -153,10 +290,26 @@
       "name": "Contrarian / Myth-Busting",
       "maxPostChars": 900,
       "tags": {
-        "channels": ["linkedin", "instagram"],
-        "audience": ["professionals", "executives", "founders"],
-        "tone": ["bold", "provocative", "confident"],
-        "jtbd": ["build-authority", "spark-discussion", "differentiate"],
+        "channels": [
+          "linkedin",
+          "instagram",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "executives",
+          "founders"
+        ],
+        "tone": [
+          "bold",
+          "provocative",
+          "confident"
+        ],
+        "jtbd": [
+          "build-authority",
+          "spark-discussion",
+          "differentiate"
+        ],
         "factual": false
       },
       "whenToUse": "Use when you have a strong, evidence-backed position that contradicts conventional wisdom or popular advice. The claim must be defensible. Best for debunking myths, challenging best practices, or flipping a widely-held assumption. Not for manufactured controversy.",
@@ -168,7 +321,13 @@
       ],
       "imageHints": {
         "mood": "bold, contrarian, debate",
-        "searchKeywords": ["debate", "myth", "challenge", "bold claim", "perspective shift"]
+        "searchKeywords": [
+          "debate",
+          "myth",
+          "challenge",
+          "bold claim",
+          "perspective shift"
+        ]
       }
     },
     {
@@ -177,10 +336,28 @@
       "name": "Lesson Learned / Retrospective",
       "maxPostChars": 1100,
       "tags": {
-        "channels": ["linkedin", "email", "whatsapp"],
-        "audience": ["professionals", "founders", "managers"],
-        "tone": ["reflective", "honest", "practical"],
-        "jtbd": ["share-experience", "teach-skill", "build-connection"],
+        "channels": [
+          "linkedin",
+          "email",
+          "whatsapp",
+          "gmail",
+          "telegram"
+        ],
+        "audience": [
+          "professionals",
+          "founders",
+          "managers"
+        ],
+        "tone": [
+          "reflective",
+          "honest",
+          "practical"
+        ],
+        "jtbd": [
+          "share-experience",
+          "teach-skill",
+          "build-connection"
+        ],
         "factual": false
       },
       "whenToUse": "Use when sharing a retrospective on a project, decision, year, or period. Works well for 'what I would do differently' and 'what I learned after X months doing Y' formats. Requires enough distance from the experience to offer genuine hindsight, not just a vent.",
@@ -192,151 +369,60 @@
       ],
       "imageHints": {
         "mood": "reflective, journey, growth",
-        "searchKeywords": ["retrospective", "lessons", "growth", "experience", "timeline"]
+        "searchKeywords": [
+          "retrospective",
+          "lessons",
+          "growth",
+          "experience",
+          "timeline"
+        ]
       }
     },
     {
-      "id": "week-in-review",
+      "id": "carousel-explainer",
       "version": "1.0.0",
-      "name": "Week in Review Recap",
-      "maxPostChars": 1200,
-      "tags": {
-        "channels": ["linkedin", "email", "instagram"],
-        "audience": ["professionals", "followers", "team"],
-        "tone": ["honest", "reflective", "casual", "personal"],
-        "jtbd": ["build-consistency", "share-progress", "build-connection", "recap"],
-        "factual": false
-      },
-      "whenToUse": "Use for a weekly recap of what you shipped, learned or saw in your industry. Works best as a recurring format with one honest lowlight and one clear theme. Not for single-topic announcements.",
-      "outline": "1. Hook: one highlight, lowlight or surprise from the week\n2. Recap: 3-5 specific items (numbers, names), at least one that did not go well\n3. Theme: one sentence on what the week reveals\n4. Next week: what you are watching or doing\n5. CTA: ask readers for their highlight or lowlight",
-      "writerSnippet": "Be specific (raised $X, got 47 rejections). Include one honest lowlight. Short lines, one item per line. Close with an easy-to-answer question about the reader's own week.",
-      "fewShotLines": [
-        "Week 14 update: I got this wrong.",
-        "3 things happened this week that I didn't expect."
-      ],
-      "imageHints": {
-        "mood": "calm, reflective, calendar or notebook feel",
-        "searchKeywords": ["weekly review", "notebook", "planning", "reflection"]
-      }
-    },
-    {
-      "id": "event-insight",
-      "version": "1.0.0",
-      "name": "Event Insight Extract",
-      "maxPostChars": 1100,
-      "tags": {
-        "channels": ["linkedin", "instagram", "email"],
-        "audience": ["professionals", "industry peers"],
-        "tone": ["insightful", "curious", "credible"],
-        "jtbd": ["share-insight", "build-authority", "network"],
-        "factual": false
-      },
-      "whenToUse": "Use after attending a conference, panel, meetup or dinner when one real insight from the room is worth sharing with people who were not there. Not for generic 'great event, thanks for having me' posts.",
-      "outline": "1. Hook: the single most interesting thing you heard or saw\n2. Context: event name, who spoke, what the moment was\n3. The insight: the quote or observation, specific not vague\n4. Your read: what it means beyond the obvious\n5. Implication for the industry\n6. CTA: is this directionally right?",
-      "writerSnippet": "Lead with the insight, not the event. Name the speaker and event once. Add your own take, including the uncomfortable implication. Ask whether the reader agrees.",
-      "fewShotLines": [
-        "The best thing I heard at SaaStr wasn't from the stage.",
-        "Everyone at the summit was talking about AI agents. I was thinking about onboarding."
-      ],
-      "imageHints": {
-        "mood": "candid, conference stage or hallway, natural light",
-        "searchKeywords": ["conference", "panel discussion", "networking event", "keynote"]
-      }
-    },
-    {
-      "id": "satirical",
-      "version": "1.0.0",
-      "name": "Satirical Observation",
-      "maxPostChars": 800,
-      "tags": {
-        "channels": ["linkedin", "instagram", "whatsapp"],
-        "audience": ["professionals", "industry peers"],
-        "tone": ["humorous", "witty", "playful", "sarcastic", "deadpan"],
-        "jtbd": ["entertain", "build-personality", "go-viral", "build-connection"],
-        "factual": false
-      },
-      "whenToUse": "Use to poke gentle fun at an industry cliche, meeting habit or corporate jargon with humor. Punch at behaviours and ideas, never at people. Skip when the topic is sensitive or the brand voice is strictly formal.",
-      "outline": "1. Setup: state the absurd norm completely seriously\n2. Build: stack 2-3 escalating examples\n3. Punchline: the twist that lands the joke\n4. Truth: one line of real critique (optional)\n5. CTA: invite readers to add their own examples",
-      "writerSnippet": "Deadpan beats loud. Specific, recognisable details make the joke land. Save the strongest example for last and keep it kind.",
-      "fewShotLines": [
-        "Signs you work in tech: you scheduled a meeting to plan the agenda of another meeting.",
-        "'Let's circle back' = I have no intention of ever discussing this again."
-      ],
-      "imageHints": {
-        "mood": "light, ironic, office-life humor",
-        "searchKeywords": ["office humor", "meeting", "corporate jargon", "coffee"]
-      }
-    },
-    {
-      "id": "appreciation",
-      "version": "1.0.0",
-      "name": "Appreciation and Recognition",
-      "maxPostChars": 1000,
-      "tags": {
-        "channels": ["linkedin", "instagram", "whatsapp", "email"],
-        "audience": ["colleagues", "team", "community", "mentors"],
-        "tone": ["warm", "grateful", "sincere", "personal"],
-        "jtbd": ["recognise-others", "build-connection", "build-culture", "thank"],
-        "factual": false
-      },
-      "whenToUse": "Use to publicly thank a specific person, team, mentor or community for something specific they did. Vague 'so grateful for my amazing team' posts do not qualify; name the person and the moment.",
-      "outline": "1. Hook: the specific action or quality you are recognising\n2. Who: who they are and what they do\n3. The moment: exactly what happened\n4. Why it matters: what it cost them and what it meant\n5. Broader point: what this teaches about the value\n6. CTA: invite others to recognise someone",
-      "writerSnippet": "Specific beats effusive: name the person, the moment and the effect. Say what it revealed about their character. Finish by thanking them directly.",
-      "fewShotLines": [
-        "Priya did something I want to say out loud.",
-        "Five years ago someone gave me an hour I didn't deserve. I've never thanked them publicly. Until now."
-      ],
-      "imageHints": {
-        "mood": "warm, human, candid team moment",
-        "searchKeywords": ["team celebration", "thank you", "mentor", "handshake"]
-      }
-    },
-    {
-      "id": "announcement",
-      "version": "1.0.0",
-      "name": "Announcement / Launch",
+      "name": "Carousel Explainer (swipe-through)",
       "maxPostChars": 900,
       "tags": {
-        "channels": ["linkedin", "email", "instagram", "telegram", "whatsapp"],
-        "audience": ["customers", "followers", "professionals"],
-        "tone": ["excited", "clear", "confident", "professional"],
-        "jtbd": ["announce", "drive-signups", "launch", "promote"],
+        "channels": [
+          "instagram",
+          "linkedin"
+        ],
+        "audience": [
+          "professionals",
+          "creators",
+          "founders",
+          "learners"
+        ],
+        "tone": [
+          "clear",
+          "visual",
+          "practical"
+        ],
+        "jtbd": [
+          "teach-skill",
+          "explain-concept",
+          "drive-saves",
+          "build-authority"
+        ],
         "factual": false
       },
-      "whenToUse": "Use for a launch, new role, release, event or milestone the audience should act on. Needs a concrete what, who it is for and one next step. Not for opinion or storytelling posts.",
-      "outline": "1. Hook: what is new, in plain words\n2. Why it exists: the problem it solves\n3. What you get: 3 concrete benefits or features\n4. Proof or backstory: one specific detail\n5. CTA: one clear next step (link goes in the first comment on LinkedIn)",
-      "writerSnippet": "Lead with the news in the first line. Benefits over features, numbers over adjectives. One call to action, no hype words.",
+      "whenToUse": "Use when the topic breaks into 4-9 discrete steps, tips, myths or frameworks that work as one idea per slide. Best for Instagram carousels and LinkedIn document posts where saves and shares matter. The text here is the caption/commentary; the slide structure is planned separately.",
+      "outline": "1. Hook line: the promise of the carousel (stands alone before the fold)\n2. One-sentence context: why swiping is worth it\n3. Teaser of the content: name the number of points (e.g. '7 slides')\n4. CTA: save / share / comment prompt\n5. Hashtags last (Instagram only)",
+      "writerSnippet": "Write the caption, not the slides: a sharp promise, a reason to swipe, one CTA. Make the reader feel they will lose something if they do not open the carousel.",
       "fewShotLines": [
-        "We just shipped [feature]. It cuts [task] from 2 hours to 10 minutes.",
-        "Today I'm starting a new chapter at [company]."
+        "7 mistakes that make your pitch deck forgettable (swipe to fix them all):",
+        "Most onboarding fails on slide 3. Here is the 6-step flow that keeps users:"
       ],
       "imageHints": {
-        "mood": "clean, bold, product or milestone focus",
-        "searchKeywords": ["product launch", "announcement", "milestone", "new beginning"]
-      }
-    },
-    {
-      "id": "poll-question",
-      "version": "1.0.0",
-      "name": "Poll / Discussion Question",
-      "maxPostChars": 600,
-      "tags": {
-        "channels": ["linkedin", "instagram", "telegram", "whatsapp"],
-        "audience": ["professionals", "community", "followers"],
-        "tone": ["curious", "conversational", "friendly"],
-        "jtbd": ["spark-discussion", "research-audience", "engage", "build-connection"],
-        "factual": false
-      },
-      "whenToUse": "Use to start a conversation or quickly learn what your audience thinks. Works when you can offer 2-4 clear options or one easy-to-answer question. Not for explaining a long argument.",
-      "outline": "1. Hook: the question or dilemma in one line\n2. Context: 2 lines on why you are asking\n3. Options: 2-4 clearly labeled choices (A/B/C) or one concrete prompt\n4. CTA: ask people to vote or comment their pick and why",
-      "writerSnippet": "Make the question easy to answer in a few words. Offer concrete options, share your own lean last, and promise to report back with results.",
-      "fewShotLines": [
-        "Remote, hybrid or office: which actually made your team better?",
-        "What's one tool you'd never give up? I'll go first."
-      ],
-      "imageHints": {
-        "mood": "simple, graphic, question mark or two-option visual",
-        "searchKeywords": ["poll", "question", "vote", "decision"]
+        "mood": "clean, typographic, high-contrast",
+        "searchKeywords": [
+          "minimal background",
+          "infographic",
+          "gradient",
+          "icons",
+          "whiteboard"
+        ]
       }
     }
   ]

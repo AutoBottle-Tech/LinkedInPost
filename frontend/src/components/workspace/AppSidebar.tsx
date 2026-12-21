@@ -1,7 +1,7 @@
 import clsx from 'clsx';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { BarChart2, ChevronLeft, ChevronRight, ListOrdered, Megaphone, PlugZap, ScrollText, Settings } from 'lucide-react';
+import { BarChart2, ChevronLeft, ChevronRight, ListOrdered, Megaphone, PlugZap, ScrollText, Settings, Video } from 'lucide-react';
 import { type AppSession } from '../../services/backendApi';
 import { WORKSPACE_PATHS } from '../../features/topic-navigation/utils/workspaceRoutes';
 import { type GoogleIdTokenProfile } from '../../utils/googleIdTokenProfile';
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { getAppBuildLabel } from '@/lib/appBuildLabel';
 import { FEATURE_CAMPAIGN } from '@/generated/features';
 
-export type WorkspaceNavPage = 'topics' | 'settings' | 'rules' | 'campaign' | 'usage' | 'connections';
+export type WorkspaceNavPage = 'topics' | 'settings' | 'rules' | 'campaign' | 'usage' | 'videos' | 'connections';
 
 /** One module for square rail controls (collapsed + expanded icon cells). */
 const RAIL_TILE = 'h-10 w-10 min-h-10 min-w-10 shrink-0';
@@ -18,7 +18,7 @@ const RAIL_RADIUS = 'rounded-xl';
 const RAIL_ICON = '[&>svg]:h-[1.125rem] [&>svg]:w-[1.125rem]';
 
 const focusRing =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas';
+  'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
 
 const navButtonBase =
   'relative flex w-full min-h-10 cursor-pointer items-center text-sm font-semibold transition-[background-color,border-color,box-shadow,color] duration-200';
@@ -88,6 +88,18 @@ function SidebarUserAvatar({
   );
 }
 
+function useIsMobileViewport(): boolean {
+  const query = '(max-width: 767.98px)';
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const onChange = () => setIsMobile(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+  return isMobile;
+}
+
 export function AppSidebar({
   collapsed,
   onToggleCollapsed,
@@ -108,6 +120,38 @@ export function AppSidebar({
   const displayName = googleProfile?.name?.trim() || null;
   const pictureUrl = googleProfile?.picture?.trim() || null;
   const buildLabel = getAppBuildLabel();
+  const asideRef = useRef<HTMLElement>(null);
+  const isMobile = useIsMobileViewport();
+
+  // Drawer a11y: focus the first link on open; Escape closes; Tab is trapped inside while open.
+  useEffect(() => {
+    if (mobileOpen && isMobile) {
+      asideRef.current?.querySelector<HTMLElement>('nav a')?.focus();
+    }
+  }, [mobileOpen, isMobile]);
+
+  const onAsideKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (!mobileOpen || !isMobile) return;
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeMobile();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const items = Array.from(
+      asideRef.current?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])') ?? [],
+    ).filter((el) => el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
 
   const link = (page: WorkspaceNavPage, icon: ReactNode, label: string) => {
     const to =
@@ -119,6 +163,8 @@ export function AppSidebar({
             ? WORKSPACE_PATHS.campaign
             : page === 'usage'
               ? WORKSPACE_PATHS.usage
+              : page === 'videos'
+                ? WORKSPACE_PATHS.videos
               : page === 'connections'
                 ? WORKSPACE_PATHS.connections
                 : WORKSPACE_PATHS.settings;
@@ -173,12 +219,15 @@ export function AppSidebar({
         aria-label="Close menu"
         className={clsx(
           'fixed inset-0 z-40 min-h-0 rounded-none border-0 bg-deep-purple/20 p-0 backdrop-blur-sm transition-opacity duration-200 md:hidden',
-          mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0',
+          mobileOpen ? 'opacity-100' : 'pointer-events-none invisible opacity-0',
         )}
         onClick={closeMobile}
       />
 
       <aside
+        ref={asideRef}
+        onKeyDown={onAsideKeyDown}
+        {...(isMobile && !mobileOpen ? { inert: true } : {})}
         id="workspace-sidebar"
         aria-label="Workspace sidebar"
         data-collapsed={collapsed ? 'true' : 'false'}
@@ -237,6 +286,7 @@ export function AppSidebar({
             {link('topics', <ListOrdered aria-hidden />, 'Topics')}
             {FEATURE_CAMPAIGN ? link('campaign', <Megaphone aria-hidden />, 'Campaign') : null}
             {link('rules', <ScrollText aria-hidden />, 'Rules')}
+            {link('videos', <Video aria-hidden />, 'Videos')}
             {link('usage', <BarChart2 aria-hidden />, 'Usage')}
             {link('connections', <PlugZap aria-hidden />, 'Connections')}
             {session.isAdmin ? link('settings', <Settings aria-hidden />, 'Settings') : null}
@@ -274,7 +324,7 @@ export function AppSidebar({
           </div>
           <p
             className={clsx(
-              'mt-2 min-w-0 text-[10px] leading-tight tracking-tight text-muted/70 tabular-nums',
+              'mt-2 min-w-0 text-xs leading-tight tracking-tight text-muted tabular-nums',
               collapsed ? 'truncate text-center' : 'px-0.5',
             )}
             title={buildLabel}

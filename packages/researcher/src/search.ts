@@ -55,9 +55,7 @@ export async function runNewsResearch(
   const startMs = windowStartMs(payload.windowStart);
   const endMs = windowEndMs(payload.windowEnd);
 
-  function inWindow(a: ResearchArticle): boolean {
-    return isInWindow(a.publishedAt, startMs, endMs);
-  }
+  const inWindow = (a: ResearchArticle) => isInWindow(a.publishedAt, startMs, endMs);
 
   if (rssUrls.length > 0) {
     const rssResults = await mapLimit(rssUrls, 4, async (url) => {
@@ -75,21 +73,21 @@ export async function runNewsResearch(
 
   if (cfg.apis.newsapi && String(env.NEWSAPI_KEY || '').trim()) {
     try {
-      raw.push(...(await fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
+      raw.push(...await fetchNewsApiEverything(env, query, payload.windowStart, payload.windowEnd));
       providersUsed.add('newsapi');
     } catch (e) { warnings.push(`NewsAPI: ${e instanceof Error ? e.message : 'failed'}`); }
   }
 
   if (cfg.apis.gnews && String(env.GNEWS_API_KEY || '').trim()) {
     try {
-      raw.push(...(await fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
+      raw.push(...await fetchGNewsSearch(env, query, payload.windowStart, payload.windowEnd));
       providersUsed.add('gnews');
     } catch (e) { warnings.push(`GNews: ${e instanceof Error ? e.message : 'failed'}`); }
   }
 
-  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || '').trim()) {
+  if (cfg.apis.newsdata && String(env.NEWSDATA_API_KEY || env.NEWSDATA_IO_KEY || '').trim()) {
     try {
-      raw.push(...(await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd)).filter(inWindow));
+      raw.push(...await fetchNewsDataIo(env, query, payload.windowStart, payload.windowEnd));
       providersUsed.add('newsdata');
     } catch (e) { warnings.push(`NewsData: ${e instanceof Error ? e.message : 'failed'}`); }
   }

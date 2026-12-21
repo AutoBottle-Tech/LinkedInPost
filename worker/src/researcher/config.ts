@@ -70,5 +70,6 @@ function parseEnvRssFeeds(raw: string): string[] {
 export function collectEnabledRssUrls(stored: NewsResearchStored, env: Env): string[] {
   const fromConfig = stored.rssFeeds.filter((f: NewsResearchFeedEntry) => f.enabled).map((f: NewsResearchFeedEntry) => f.url.trim()).filter(Boolean);
   const fromEnv = parseEnvRssFeeds(String(env.RESEARCHER_RSS_FEEDS || ''));
-  return [...new Set([...fromConfig, ...fromEnv])];
+  // Only http(s) feeds: blocks file:/data:/javascript: and malformed values.
+  return [...new Set([...fromConfig, ...fromEnv])].filter((u) => /^https?:\/\//i.test(u) && u.length <= MAX_URL_LEN);
 }

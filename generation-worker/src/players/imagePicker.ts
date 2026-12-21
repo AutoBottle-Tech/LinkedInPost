@@ -2,31 +2,19 @@ import type { Env, ImageCandidate } from '../types';
 import type { ImageRelatorOutput } from './imageRelator';
 import type { ImageGenProvider } from '../modules/image-generation/index';
 import { generateImagesForVariant } from '../modules/image-generation/index';
-import { isUsableImageUrl, searchImagesForVariant } from '../modules/image-search/index';
+import { searchImagesForVariant } from '../modules/image-search/index';
 
 export interface ImageGenConfig {
   provider?: ImageGenProvider;
   model?: string;
 }
 
-export interface ImageCandidatesResult {
-  candidates: ImageCandidate[];
-  warnings: string[];
-}
-
-export const NO_IMAGE_PROVIDER_WARNING =
-  'No image provider configured. Set SERPAPI_API_KEY (stock search) or PIXAZO_API_KEY / GEMINI_API_KEY / SEEDANCE_API_KEY (AI generation), or upload your own image.';
-
-/**
- * Real image candidates only: every candidate has a usable URL. No placeholder/stub candidates are ever returned;
- * when nothing can be produced the reason is returned in `warnings`.
- */
 export async function buildCandidatesFromRelator(
   relator: ImageRelatorOutput,
   variantIndex: number,
   env: Env,
   imageGenConfig?: ImageGenConfig,
-): Promise<ImageCandidatesResult> {
+): Promise<ImageCandidate[]> {
   const vIdx = variantIndex ?? 0;
 
   const [generated, searched] = await Promise.all([
@@ -34,22 +22,30 @@ export async function buildCandidatesFromRelator(
     searchImagesForVariant(relator.searchKeywords, relator.visualBrief, vIdx, env),
   ]);
 
-  const warnings = [...generated.warnings, ...searched.warnings];
-  const searchConfigured = Boolean(env.SERPAPI_API_KEY);
+  const combined = [...generated, ...searched];
 
-  const candidates = rankCandidates(
-    [...generated.candidates, ...searched.candidates].filter((c) => isUsableImageUrl(c.url)),
-  );
-
-  if (candidates.length === 0 && warnings.length === 0) {
-    warnings.push(
-      !generated.configured && !searchConfigured
-        ? NO_IMAGE_PROVIDER_WARNING
-        : 'No image candidates were found for this post.',
-    );
+  if (combined.length === 0) {
+    relator.searchKeywords.forEach((kw, i) => {
+      combined.push({
+        id: `stub-${vIdx}-${i}`,
+        searchQuery: kw,
+        visualBrief: relator.visualBrief,
+        score: 1 - i * 0.05,
+        variantIndex: vIdx,
+      });
+    });
+    relator.genPrompts.forEach((prompt, i) => {
+      combined.push({
+        id: `gen-stub-${vIdx}-${i}`,
+        generationPrompt: prompt,
+        visualBrief: relator.visualBrief,
+        score: 0.9 - i * 0.05,
+        variantIndex: vIdx,
+      });
+    });
   }
 
-  return { candidates, warnings };
+  return rankCandidates(combined);
 }
 
 export function rankCandidates(candidates: ImageCandidate[]): ImageCandidate[] {

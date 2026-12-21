@@ -1,6 +1,6 @@
 # D1 Primary Storage + Sheets Sync — Implementation Plan
 
-> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context. Shipped as migrations `0010_pipeline_user_primary` and `0011_user_scoped_settings`; the Sheets write-through described here is now an optional per-tenant mirror and the spreadsheet id lives on the user's D1 row.
+> **Status:** Implemented and shipped (see the code; individual checkboxes below were not ticked as work landed). Kept as historical design context. Shipped as migrations `0010_pipeline_user_primary` and `0013_user_scoped_settings`; the Sheets write-through described here is now an optional per-tenant mirror and the spreadsheet id lives on the user's D1 row.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

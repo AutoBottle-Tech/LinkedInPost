@@ -1,7 +1,7 @@
 # Multi-Tenant Social Media Connect — Design Spec
 
 **Date:** 2026-04-06
-**Status:** Implemented
+**Status:** Approved
 
 ---
 

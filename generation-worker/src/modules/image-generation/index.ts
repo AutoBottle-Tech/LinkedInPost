@@ -39,34 +39,16 @@ async function generateUrl(prompt: string, env: Env, config: ImageGenConfig): Pr
   }).then((r) => r.imageUrl);
 }
 
-export function hasProviderKey(provider: ImageGenProvider, env: Env): boolean {
+function hasProviderKey(provider: ImageGenProvider, env: Env): boolean {
   if (provider === 'gemini') return Boolean(env.GEMINI_API_KEY);
   if (provider === 'seedance') return Boolean(env.SEEDANCE_API_KEY);
   return Boolean(env.PIXAZO_API_KEY);
 }
 
-export interface ImageGenerationResult {
-  candidates: ImageCandidate[];
-  warnings: string[];
-  /** True when the selected provider has an API key (so an empty result is a failure, not "not set up"). */
-  configured: boolean;
-}
-
-function describeGenError(provider: ImageGenProvider, e: unknown): string {
-  const raw = e instanceof Error ? e.message : String(e);
-  const lower = raw.toLowerCase();
-  if (/\b429\b|quota|rate.?limit|too many requests|resource.?exhausted/.test(lower)) {
-    return `Image generation quota or rate limit reached (${provider}).`;
-  }
-  if (/\b(401|403)\b|api key|unauthor|forbidden/.test(lower)) {
-    return `Image generation was rejected (${provider}); check the API key.`;
-  }
-  return `Image generation failed (${provider}): ${raw.replace(/key=[^&\s]+/gi, 'key=***').slice(0, 140)}`;
-}
-
 /**
  * Generate images for a single variant.
- * Respects the provider/model selection from workspace config. Never throws: failures are returned as `warnings`.
+ * Respects the provider/model selection from workspace config.
+ * Returns empty array if the required API key is not set, or prompts are empty.
  */
 export async function generateImagesForVariant(
   genPrompts: string[],
@@ -74,40 +56,31 @@ export async function generateImagesForVariant(
   variantIndex: number,
   env: Env,
   config: ImageGenConfig = {},
-): Promise<ImageGenerationResult> {
+): Promise<ImageCandidate[]> {
   const provider = config.provider ?? 'pixazo';
-  const configured = hasProviderKey(provider, env);
-  const prompts = genPrompts.map((p) => p.trim()).filter(Boolean).slice(0, 2);
 
-  if (!configured || prompts.length === 0) {
-    return { candidates: [], warnings: [], configured };
+  if (!hasProviderKey(provider, env) || genPrompts.length === 0) {
+    return [];
   }
+
+  const topPrompts = genPrompts.slice(0, 2);
 
   const settled = await Promise.allSettled(
-    prompts.map(async (prompt, i): Promise<ImageCandidate> => {
-      const url = await generateUrl(prompt, env, config);
-      if (typeof url !== 'string' || !/^(https?:\/\/|data:image\/)/i.test(url.trim())) {
-        throw new Error('provider returned no image URL');
-      }
-      return {
-        id: `${provider}-${variantIndex}-${i}`,
-        url,
-        generationPrompt: prompt,
-        visualBrief,
-        score: 0.95 - i * 0.05,
-        variantIndex,
-      };
-    }),
+    topPrompts.map((prompt, i) =>
+      generateUrl(prompt, env, config).then(
+        (url): ImageCandidate => ({
+          id: `${provider}-${variantIndex}-${i}`,
+          url,
+          generationPrompt: prompt,
+          visualBrief,
+          score: 0.95 - i * 0.05,
+          variantIndex,
+        }),
+      ),
+    ),
   );
 
-  const candidates: ImageCandidate[] = [];
-  const warnings: string[] = [];
-  for (const r of settled) {
-    if (r.status === 'fulfilled') candidates.push(r.value);
-    else {
-      const msg = describeGenError(provider, r.reason);
-      if (!warnings.includes(msg)) warnings.push(msg);
-    }
-  }
-  return { candidates, warnings, configured };
+  return settled
+    .filter((r): r is PromiseFulfilledResult<ImageCandidate> => r.status === 'fulfilled')
+    .map((r) => r.value);
 }

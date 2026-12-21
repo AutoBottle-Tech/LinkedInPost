@@ -7,7 +7,7 @@ import { useGenerationMeta } from '../../../hooks/useGenerationMeta';
 import { variantMetaForSlot } from '../../../lib/generationMeta';
 import { VariantMetaRow } from './VariantMeta';
 
-export function VariantCarousel() {
+export function VariantCarousel({ compact = false }: { compact?: boolean } = {}) {
   const {
     row,
     sheetVariants,
@@ -27,7 +27,7 @@ export function VariantCarousel() {
   return (
     <>
       <div
-        className="relative flex min-h-0 flex-1 flex-col justify-center sm:min-h-[min(42vh,480px)]"
+        className={cn('relative flex min-h-0 flex-1 flex-col justify-center', !compact && 'sm:min-h-[min(42vh,480px)]')}
         role="region"
         aria-roledescription="carousel"
         aria-label="Variants"
@@ -71,7 +71,8 @@ export function VariantCarousel() {
               <div
                 key={`sheet-variant-${variant.originalIndex}`}
                 className={cn(
-                  'flex h-full min-h-[min(40vh,420px)] min-w-0 flex-shrink-0 flex-col items-center justify-center px-1 sm:min-h-[min(44vh,480px)] sm:px-2 sm:py-2',
+                  'flex h-full min-w-0 flex-shrink-0 flex-col items-center justify-center px-1 sm:px-2 sm:py-2',
+                  !compact && 'min-h-[min(40vh,420px)] sm:min-h-[min(44vh,480px)]',
                   index !== pickCarouselIndex && 'pointer-events-none',
                 )}
                 style={{ width: `${100 / sheetVariants.length}%` }}
@@ -91,7 +92,7 @@ export function VariantCarousel() {
                   gmailTo={emailTo}
                   gmailSubject={emailSubject}
                   mode="carousel"
-                  className="max-h-full w-full max-w-[min(100%,36rem)] min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-white shadow-sm"
+                  className={cn("max-h-full w-full max-w-[min(100%,36rem)] min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-white shadow-sm", compact && "max-h-[240px]")}
                   onSelect={() => handleLoadSheetVariant(index)}
                   onToggleExpanded={() => undefined}
                   onOpenMedia={() => handleOpenMediaFromPickTile(index)}
@@ -104,7 +105,7 @@ export function VariantCarousel() {
       </div>
 
       <div
-        className="mt-4 flex flex-wrap items-center justify-center gap-3 sm:mt-5"
+        className={cn('flex flex-wrap items-center justify-center gap-3', compact ? 'mt-2' : 'mt-4 sm:mt-5')}
         role="tablist"
         aria-label="Jump to variant"
       >

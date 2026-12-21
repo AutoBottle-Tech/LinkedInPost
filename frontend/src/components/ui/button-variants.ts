@@ -17,9 +17,9 @@ export const buttonVariants = cva(
         link: "justify-start border-0 bg-transparent text-primary shadow-none hover:bg-transparent hover:shadow-none font-medium normal-case whitespace-normal underline-offset-4 hover:underline focus-visible:outline-primary",
       },
       size: {
-        default: "min-h-10 px-4 py-2.5 text-sm rounded-xl gap-2 disabled:opacity-100 disabled:border-slate-300 disabled:bg-slate-200 disabled:text-slate-600 disabled:shadow-none",
-        sm: "min-h-9 px-3 py-1.5 text-sm rounded-lg gap-1.5",
-        md: "min-h-10 px-4 py-2.5 text-sm rounded-xl gap-2",
+        default: "min-h-10 pointer-coarse:min-h-11 px-4 py-2.5 text-sm rounded-xl gap-2",
+        sm: "min-h-9 pointer-coarse:min-h-11 px-3 py-1.5 text-sm rounded-lg gap-1.5",
+        md: "min-h-10 pointer-coarse:min-h-11 px-4 py-2.5 text-sm rounded-xl gap-2",
         lg: "min-h-11 px-5 py-3 text-base rounded-xl gap-2",
         /** Text-only / chip-like controls; avoids min-height fighting link or icon overrides */
         inline: "h-auto min-h-0 min-w-0 gap-1 rounded-md p-0 text-sm font-semibold",

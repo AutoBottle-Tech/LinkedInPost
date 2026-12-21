@@ -1,12 +1,24 @@
-import { Bookmark, Heart, ImageOff, MessageCircle, MoreHorizontal, Send } from 'lucide-react';
+import { Bookmark, ChevronLeft, ChevronRight, Heart, ImageOff, MessageCircle, MoreHorizontal, Send } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { normalizePreviewImageUrl } from '../../services/imageUrls';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { Button } from '@/components/ui/button';
 import { cn } from '../../lib/cn';
+import { CHANNEL_LIMITS, countHashtags, limitState } from '../../services/channelLimits';
 import type { ChannelPreviewProps } from './types';
+import { NoImageState, PreviewNotice } from './PreviewParts';
+import { COUNT_TONE_CLASS, useIsClamped } from './previewHooks';
+
 import { IG } from './platformTokens';
 import { instagramPhoneCardWidthClass, previewAuthorInitials, renderTaggedText, resolvePreviewImageUrls } from './shared';
+
+const IG_MIN_RATIO = 0.8;
+const IG_MAX_RATIO = 1.91;
+
+function ratioLabel(ratio: number): string {
+  if (ratio <= IG_MIN_RATIO + 0.001) return '4:5';
+  if (ratio >= IG_MAX_RATIO - 0.001) return '1.91:1';
+  return Math.abs(ratio - 1) < 0.02 ? '1:1' : `${ratio.toFixed(2)}:1`;
+}
 
 export function InstagramChannelPreview({
   optionNumber,
@@ -30,7 +42,9 @@ export function InstagramChannelPreview({
   const authorInitials = previewAuthorInitials(authorLabel);
   const isCarousel = mode === 'carousel';
   const isPickCarousel = pickMode && isCarousel;
-  const [imageLoadFailed, setImageLoadFailed] = useState(false);
+  const [failedSlides, setFailedSlides] = useState<Set<number>>(() => new Set());
+  const [naturalRatio, setNaturalRatio] = useState<number | null>(null);
+  const captionRef = useRef<HTMLSpanElement>(null);
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const [carouselIndex, setCarouselIndex] = useState(0);
@@ -39,25 +53,32 @@ export function InstagramChannelPreview({
   const skipNextCarouselClickRef = useRef(false);
   // Memoize urls so array identity is stable when imageUrl/imageUrls content hasn't changed
   const urls = useMemo(() => resolvePreviewImageUrls(imageUrl, imageUrls), [imageUrl, imageUrls]);
-  const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
+  const urlsKey = urls.join('|');
   // Keep urls.length in a ref so carousel callbacks don't need it as a dependency
   const urlsLengthRef = useRef(urls.length);
   useEffect(() => {
     urlsLengthRef.current = urls.length;
   }, [urls.length]);
-  const shouldClamp =
-    !forceExpanded &&
-    (isPickCarousel || text.length > 220 || text.split('\n').length > 4);
   const bodyExpanded = forceExpanded || expanded || (isPickCarousel && pickBodyExpanded);
+  const collapsed = !forceExpanded && !bodyExpanded;
   const isSidebar = layout === 'sidebar';
   const showAsSelected = !isSidebar && selected;
   const compact = isCarousel || isSidebar;
   const lineClampLines = isSidebar ? 6 : isPickCarousel ? 4 : isCarousel ? 3 : 4;
+  const isClamped = useIsClamped(captionRef, collapsed, [text, lineClampLines]);
+  const shouldClamp = !forceExpanded && (isClamped || bodyExpanded);
+  const limits = CHANNEL_LIMITS.instagram;
+  const hashtagCount = countHashtags(text);
+  const charTone = limitState(text.length, limits.maxChars);
+  const tagTone = limitState(hashtagCount, limits.maxHashtags ?? 30);
+  const frameRatio = Math.min(IG_MAX_RATIO, Math.max(IG_MIN_RATIO, naturalRatio ?? 1));
+  const willCrop = naturalRatio !== null && Math.abs(frameRatio - naturalRatio) > 0.01;
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setImageLoadFailed(false);
-  }, [resolvedImageUrl, urls]);
+    setFailedSlides(new Set());
+    setNaturalRatio(null);
+  }, [urlsKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -236,9 +257,9 @@ export function InstagramChannelPreview({
           />
         </div>
 
-        {urls.length > 1 && !imageLoadFailed ? (
+        {urls.length > 0 ? (
           <div
-            className="min-w-0 w-full bg-black"
+            className="group/slides min-w-0 w-full bg-black"
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
           >
@@ -247,8 +268,9 @@ export function InstagramChannelPreview({
               role="group"
               aria-roledescription="carousel"
               aria-label={`Post images, ${carouselIndex + 1} of ${urls.length}`}
-              tabIndex={0}
-              className="relative aspect-square w-full overflow-hidden bg-black outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              tabIndex={urls.length > 1 ? 0 : -1}
+              className="relative w-full overflow-hidden bg-black outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              style={{ aspectRatio: String(frameRatio) }}
               onKeyDown={onCarouselKeyDown}
               onTouchStart={onCarouselTouchStart}
               onTouchEnd={onCarouselTouchEnd}
@@ -266,122 +288,119 @@ export function InstagramChannelPreview({
                     className="flex h-full shrink-0 items-center justify-center bg-black"
                     style={{ width: `${100 / urls.length}%` }}
                   >
-                    <img
-                      src={normalizePreviewImageUrl(u)}
-                      alt=""
-                      draggable={false}
-                      className="h-full w-full select-none object-contain object-center"
-                      onError={() => setImageLoadFailed(true)}
-                    />
+                    {failedSlides.has(i) ? (
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#FAFAFA] px-3 text-center" role="status">
+                        <ImageOff className="h-7 w-7 text-muted" aria-hidden />
+                        <p className="text-xs font-medium text-ink">
+                          {urls.length > 1 ? `Image ${i + 1} couldn\u2019t load` : 'Couldn\u2019t load image'}
+                        </p>
+                        <div className="flex gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="text-[0.7rem]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFailedSlides((prev) => {
+                                const next = new Set(prev);
+                                next.delete(i);
+                                return next;
+                              });
+                              setImageRetryKey((k) => k + 1);
+                            }}
+                          >
+                            Retry
+                          </Button>
+                          {onOpenMedia ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="text-[0.7rem]"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMedia();
+                              }}
+                            >
+                              Media
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : (
+                      <img
+                        key={`${u}-${i}-${imageRetryKey}`}
+                        src={normalizePreviewImageUrl(u)}
+                        alt={`Post image ${i + 1} of ${urls.length}`}
+                        draggable={false}
+                        className="h-full w-full select-none object-cover object-center"
+                        onLoad={(e) => {
+                          if (i === 0 && e.currentTarget.naturalHeight > 0) {
+                            setNaturalRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight);
+                          }
+                        }}
+                        onError={() => setFailedSlides((prev) => new Set(prev).add(i))}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
-              <div
-                className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center gap-0.5 px-2"
-                aria-hidden
-              >
-                {urls.map((_, i) => (
-                  <span
-                    key={i}
-                    className={cn(
-                      'h-0.5 rounded-full transition-all duration-200',
-                      i === carouselIndex ? 'w-1.5 bg-white' : 'w-0.5 bg-white/40',
-                    )}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                aria-label="Previous image"
-                className="absolute inset-y-0 left-0 z-[1] w-[32%] cursor-w-resize bg-transparent opacity-0"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (skipNextCarouselClickRef.current) return;
-                  goCarouselPrev();
-                }}
-              />
-              <button
-                type="button"
-                aria-label="Next image"
-                className="absolute inset-y-0 right-0 z-[1] w-[32%] cursor-e-resize bg-transparent opacity-0"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (skipNextCarouselClickRef.current) return;
-                  goCarouselNext();
-                }}
-              />
-            </div>
-          </div>
-        ) : resolvedImageUrl && !imageLoadFailed ? (
-          <div className="w-full bg-black">
-            <div className="group/image relative flex aspect-square w-full items-center justify-center overflow-hidden">
-              <img
-                key={`${resolvedImageUrl}-${imageRetryKey}`}
-                src={resolvedImageUrl}
-                alt=""
-                className="h-full w-full object-contain object-center transition-transform duration-500 group-hover/image:scale-[1.02]"
-                onError={() => setImageLoadFailed(true)}
-              />
-            </div>
-          </div>
-        ) : urls.length ? (
-          <div
-            className={cn(
-              'flex flex-col items-center justify-center gap-2 border-y border-[color:var(--ig-border)] bg-[#FAFAFA] px-3 py-5',
-              isSidebar ? 'aspect-square min-h-0 max-h-[16rem]' : 'aspect-square min-h-0 max-h-[18rem]',
-            )}
-            style={{ '--ig-border': IG.border } as CSSProperties}
-          >
-            <ImageOff className="h-8 w-8 text-muted" aria-hidden />
-            <p className="text-center text-xs font-medium text-ink">Couldn&apos;t load image</p>
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="text-[0.7rem]"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setImageLoadFailed(false);
-                  setImageRetryKey((k) => k + 1);
-                }}
-              >
-                Retry
-              </Button>
-              {onOpenMedia ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-[0.7rem]"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenMedia();
-                  }}
-                >
-                  Media
-                </Button>
+              {urls.length > 1 ? (
+                <>
+                  <span className="pointer-events-none absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-[0.65rem] font-semibold tabular-nums text-white">
+                    {carouselIndex + 1}/{urls.length}
+                  </span>
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-2 flex justify-center gap-1 px-2"
+                    aria-hidden
+                  >
+                    {urls.map((_, i) => (
+                      <span
+                        key={i}
+                        className={cn(
+                          'h-1.5 w-1.5 rounded-full transition-all duration-200',
+                          i === carouselIndex ? 'bg-[#0095f6]' : 'bg-white/50',
+                        )}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Previous image"
+                    disabled={carouselIndex === 0}
+                    className="absolute left-1.5 top-1/2 z-[1] flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-black/80 opacity-0 shadow transition-opacity focus-visible:opacity-100 group-hover/slides:opacity-100 disabled:hidden"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (skipNextCarouselClickRef.current) return;
+                      goCarouselPrev();
+                    }}
+                  >
+                    <ChevronLeft className="h-4 w-4" aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next image"
+                    disabled={carouselIndex === urls.length - 1}
+                    className="absolute right-1.5 top-1/2 z-[1] flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-black/80 opacity-0 shadow transition-opacity focus-visible:opacity-100 group-hover/slides:opacity-100 disabled:hidden"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (skipNextCarouselClickRef.current) return;
+                      goCarouselNext();
+                    }}
+                  >
+                    <ChevronRight className="h-4 w-4" aria-hidden />
+                  </button>
+                </>
               ) : null}
             </div>
-            {import.meta.env.DEV ? (
-              <Collapsible className="w-full max-w-xs text-left">
-                <CollapsibleTrigger className="text-[0.6rem] text-muted">URL (dev)</CollapsibleTrigger>
-                <CollapsibleContent>
-                  <p className="mt-1 break-all font-mono text-[0.55rem] text-muted">{urls.join(' | ')}</p>
-                </CollapsibleContent>
-              </Collapsible>
-            ) : null}
           </div>
         ) : (
-          <div
-            className={cn(
-              'flex aspect-square w-full items-center justify-center border-y border-dashed border-[color:var(--ig-border)] bg-[#FAFAFA] py-6',
-              isSidebar ? 'max-h-[16rem]' : 'max-h-[18rem]',
-            )}
-            style={{ '--ig-border': IG.border } as CSSProperties}
-          >
-            <p className="px-3 text-center text-xs text-muted">No image — Instagram posts usually include media</p>
-          </div>
+          <NoImageState
+            onOpenMedia={onOpenMedia}
+            hint="Instagram posts need at least one image."
+            className={cn('aspect-square w-full border-x-0', isSidebar ? 'max-h-[16rem]' : 'max-h-[18rem]')}
+          />
         )}
 
         <div className={cn(isSidebar ? 'px-2 py-1.5' : 'px-3 py-2')}>
@@ -402,9 +421,10 @@ export function InstagramChannelPreview({
           >
             <span className="font-semibold">{authorLabel.replace(/\s+/g, '_').toLowerCase()} </span>
             <span
-              className={!bodyExpanded && shouldClamp ? 'overflow-hidden' : undefined}
+              ref={captionRef}
+              className={cn('break-words [overflow-wrap:anywhere]', collapsed ? 'overflow-hidden' : undefined)}
               style={
-                !bodyExpanded && shouldClamp
+                collapsed
                   ? {
                       display: '-webkit-box',
                       WebkitLineClamp: lineClampLines,
@@ -429,6 +449,22 @@ export function InstagramChannelPreview({
             >
               {bodyExpanded ? 'less' : 'more'}
             </button>
+          ) : null}
+          <p className="mt-2 flex flex-wrap gap-x-3 text-[0.68rem] tabular-nums">
+            <span className={COUNT_TONE_CLASS[charTone]}>
+              {text.length}/{limits.maxChars}
+            </span>
+            <span className={COUNT_TONE_CLASS[tagTone]}>
+              {hashtagCount}/{limits.maxHashtags} hashtags
+            </span>
+          </p>
+          {willCrop ? (
+            <p className="mt-1 text-[0.68rem] text-slate-500">Instagram will crop to {ratioLabel(frameRatio)}</p>
+          ) : null}
+          {urls.length > limits.maxImages ? (
+            <PreviewNotice tone="warn">
+              Instagram shows up to {limits.maxImages} slides ({urls.length - limits.maxImages} extra will be left out).
+            </PreviewNotice>
           ) : null}
         </div>
       </div>

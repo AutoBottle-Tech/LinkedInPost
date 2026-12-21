@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScheduleXCalendar, useCalendarApp } from '@schedule-x/react';
-import { viewWeek, viewMonthGrid, viewDay } from '@schedule-x/calendar';
+import { viewWeek, viewMonthGrid, viewDay, viewList } from '@schedule-x/calendar';
 import { createDragAndDropPlugin } from '@schedule-x/drag-and-drop';
 import '@schedule-x/theme-default/dist/index.css';
 import './content-schedule-calendar.css';
@@ -73,7 +73,7 @@ function resolveRescheduleTopicIds(
   return [id];
 }
 
-export type CalendarView = 'week' | 'month-grid' | 'day';
+export type CalendarView = 'week' | 'month-grid' | 'day' | 'list';
 
 export interface ContentScheduleCalendarProps {
   topics: CalendarTopic[];
@@ -208,8 +208,12 @@ export function ContentScheduleCalendar({
 
   const calendarApp = useCalendarApp(
     {
-      views: [viewWeek, viewMonthGrid, viewDay],
-      defaultView: initialView,
+      views: [viewWeek, viewMonthGrid, viewDay, viewList],
+      // Narrow screens open on the agenda list: a month grid is unreadable under ~640px.
+      defaultView:
+        typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches
+          ? 'list'
+          : initialView,
       /**
        * Schedule-X defaults `isResponsive` to true: on narrow wrappers it calls `setScreenSizeCompatibleView`,
        * which replaces Month grid (`hasSmallScreenCompat: false`) with the first small-compat view in

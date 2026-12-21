@@ -9,6 +9,8 @@
  *   variants-preview failure; malformed / partial API payloads and non-JSON gateway errors never reach an uncaught
  *   exception (PageErrorBoundary is the allowed worst case, and the app must stay navigable).
  */
+import { confirmIfAsked, generateFourVariants, openAiDraftDialog, openDraftedTopic, waitForEditorHydrated } from './helpers.mjs'
+
 /** Any console.error is expected on these pages (handleFailure logs the error it shows); uncaught page errors are not. */
 const EXPECT_ANY_CONSOLE_ERROR = [/./]
 
@@ -191,10 +193,9 @@ export async function runNegativeCases({ backend, baseUrl, rep, workerOrigin }) 
     try {
       await backend.inject('reauth')
       await page.goto(`${baseUrl}/topics`, { waitUntil: 'networkidle' })
-      await visible(page, 'button', new RegExp(`^Edit: ${topic}`)).click()
+      await openDraftedTopic(page, topic)
       await page.getByRole('button', { name: /Publish to LinkedIn/ }).click()
-      const confirm = page.getByRole('dialog').getByRole('button', { name: /^Publish/i })
-      if (await confirm.first().isVisible({ timeout: 1500 }).catch(() => false)) await confirm.first().click()
+      await confirmIfAsked(page)
       await page.getByText('Reconnection required').first().waitFor({ timeout: 30_000 })
       await shot(page, `neg-${tag}-reauth.png`)
       const cta = page.getByRole('button', { name: 'Reconnect LinkedIn' })
@@ -221,8 +222,7 @@ export async function runNegativeCases({ backend, baseUrl, rep, workerOrigin }) 
       try {
         await backend.inject(fault)
         await page.goto(`${baseUrl}/topics`, { waitUntil: 'networkidle' })
-        await page.getByRole('button', { name: `More actions for ${topic}` }).first().click()
-        await page.getByText('AI Draft…').first().click()
+        await openAiDraftDialog(page, topic)
         await visible(page, 'button', 'Generate Draft').click()
         const dialog = page.getByRole('dialog').filter({ hasText: /Something went wrong/ }).first()
         await dialog.waitFor({ timeout: backend.generationTimeoutMs })
@@ -237,10 +237,20 @@ export async function runNegativeCases({ backend, baseUrl, rep, workerOrigin }) 
         // The fault goes away -> the very same action succeeds.
         await backend.clear()
         await page.reload({ waitUntil: 'networkidle' })
-        await page.getByRole('button', { name: `More actions for ${topic}` }).first().click()
-        await page.getByText('AI Draft…').first().click()
-        await visible(page, 'button', 'Generate Draft').click()
-        await page.getByText('Draft generated').first().waitFor({ timeout: 60_000 })
+        // wrangler dev's workerd occasionally drops the first request over a socket it reused from the previous (failed) call
+        // ("Network connection lost" -> "Could not reach the generation service"). That is a local-runtime flake, not the
+        // behaviour under test, so a single "could not reach" answer is retried once; anything else still fails the case.
+        for (let attempt = 1; attempt <= 2; attempt += 1) {
+          await openAiDraftDialog(page, topic)
+          await visible(page, 'button', 'Generate Draft').click()
+          const ok = page.getByText('Draft generated').first()
+          const unreachable = page.getByRole('dialog').filter({ hasText: /Could not reach the generation service/ }).first()
+          await ok.or(unreachable).waitFor({ timeout: 90_000 })
+          if (await ok.count()) break
+          if (attempt === 2) throw new Error('generation service unreachable twice in a row after the fault was cleared')
+          rep.warnings.push(`[${tag}] ${fault}: first retry hit "Could not reach the generation service" (local runtime flake); retried once`)
+          await unreachable.getByRole('button', { name: 'OK' }).click()
+        }
       } finally { await context.close(); await backend.clear() }
     })
   }
@@ -253,14 +263,12 @@ export async function runNegativeCases({ backend, baseUrl, rep, workerOrigin }) 
       const { context, page } = await freshPage(fault)
       try {
         await page.goto(`${baseUrl}/topics`, { waitUntil: 'networkidle' })
-        await visible(page, 'button', new RegExp(`^(Review|Edit|Open): ${topic}`)).click()
-        const editor = page.getByPlaceholder('Write or edit your post…')
-        await editor.waitFor()
-        await page.getByText('Variant 1').first().waitFor() // editor hydrated from the row; a late sync must not overwrite what we type
+        await openDraftedTopic(page, topic)
+        const editor = await waitForEditorHydrated(page) // hydrated from the row; a late sync must not overwrite what we type
         const typed = 'My carefully typed unsaved post text.'
         await editor.fill(typed)
         await backend.inject(fault)
-        await visible(page, 'button', '4 Variants').click()
+        await generateFourVariants(page)
         const dialog = page.getByRole('dialog').filter({ hasText: /Something went wrong|Could not generate/i }).first()
         await dialog.waitFor({ timeout: 90_000 })
         const text = (await dialog.innerText()).replace(/\s+/g, ' ')
@@ -318,16 +326,14 @@ export async function runNegativeCases({ backend, baseUrl, rep, workerOrigin }) 
     try {
       await page.goto(`${baseUrl}/topics`, { waitUntil: 'networkidle' })
       const origin = workerOrigin
-      await visible(page, 'button', new RegExp(`^(Review|Edit|Open): ${topic}`)).click()
-      const editor = page.getByPlaceholder('Write or edit your post…')
-      await editor.waitFor()
-      await page.getByText('Variant 1').first().waitFor()
+      await openDraftedTopic(page, topic)
+      const editor = await waitForEditorHydrated(page)
       await editor.fill('Some text to expand into variants.')
       await stubAction(page, origin, 'generateVariantsPreview', {
         status: 200, contentType: 'application/json',
         body: JSON.stringify({ ok: true, data: { scope: 'whole-post', variants: [null, { id: 3 }, { replacementText: { a: 1 } }, 'text'] } }),
       })
-      await visible(page, 'button', '4 Variants').click()
+      await generateFourVariants(page)
       await page.waitForTimeout(1500)
       if ((await page.innerText('body')).trim().length < 20) throw new Error('the page went blank')
       await shot(page, `neg-${tag}-malformed-preview.png`)

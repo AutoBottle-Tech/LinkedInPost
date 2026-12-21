@@ -4,7 +4,6 @@ import type { EnrichmentModule, ModuleContext, CopySignal } from '../_shared/typ
 import hooksMd from './knowledge/hooks.md';
 import powerWordsMd from './knowledge/power-words.md';
 import ctaPatternsMd from './knowledge/cta-patterns.md';
-import playbookHooksMd from './knowledge/playbook-hooks.md';
 
 const DEFAULT_SIGNAL: CopySignal = {
   hookType: 'question',
@@ -28,7 +27,6 @@ export const copywritingModule: EnrichmentModule<CopySignal> = {
       'Hook Types': hooksMd,
       'Power Words': powerWordsMd,
       'CTA Patterns': ctaPatternsMd,
-      'Playbook Hook Formulas': playbookHooksMd,
     });
 
     const prompt = `You are a senior LinkedIn copywriter selecting the optimal hook, power words, and CTA for a post.
@@ -77,34 +75,3 @@ Respond with ONLY valid JSON matching this exact shape:
     }
   },
 };
-
-const PATTERN_HOOK_SECTIONS: Record<string, string> = {
-  'news-commentary': 'News',
-  'week-in-review': 'Recap',
-  'personal-story': 'Story',
-  'lesson-learned': 'Story',
-  'case-study': 'Story',
-  'event-insight': 'Event',
-  'contrarian-take': 'Trend',
-  'thought-leadership': 'Trend',
-  satirical: 'Satire',
-  appreciation: 'Appreciation',
-};
-
-/**
- * Hook formulas from the content playbook that suit the pattern: its dedicated section plus the universal formulas.
- * Used in the creator prompt so every variant opens with a proven structure instead of a generic line.
- */
-export function hookFormulasForPattern(patternId: string): string {
-  const wanted = new Set(['Universal']);
-  const section = PATTERN_HOOK_SECTIONS[patternId];
-  if (section) wanted.add(section);
-  const blocks = playbookHooksMd.split(/^### /m).slice(1);
-  return blocks
-    .filter((b) => wanted.has(b.split('\n')[0].trim()))
-    .map((b) => {
-      const [title, ...rest] = b.split('\n');
-      return `${title.trim()}:\n${rest.join('\n').trim()}`;
-    })
-    .join('\n');
-}

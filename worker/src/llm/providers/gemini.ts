@@ -1,8 +1,21 @@
 import type { LlmModelOption, WorkerEnvForLlm } from '../types';
 import { resolveBaseUrl } from '../types';
 import type { GeminiGenerateResponse } from '../../generation/types';
+import { integrationBase } from '../../integrations/config';
 
-const GEMINI_API_DEFAULT_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+/**
+ * Gemini REST base (including the `/v1beta` version path). Precedence: `GEMINI_API_BASE_URL` env override
+ * (local fake upstreams; includes the version path), then main's `GEMINI_BASE` host override
+ * (`configureIntegrationBases`, host only), then the real host.
+ */
+function geminiApiBase(env: WorkerEnvForLlm): string {
+  return resolveBaseUrl(env.GEMINI_API_BASE_URL, `${integrationBase('GEMINI_BASE')}/v1beta`);
+}
+
+/** The API key travels in the `x-goog-api-key` header, never in the URL (URLs end up in logs and error messages). */
+function geminiHeaders(apiKey: string): Record<string, string> {
+  return { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey };
+}
 
 export const STATIC_GEMINI_MODELS: LlmModelOption[] = [
   { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', provider: 'gemini' },
@@ -52,7 +65,8 @@ export async function listGeminiModels(env: WorkerEnvForLlm): Promise<LlmModelOp
   }
   try {
     const response = await fetch(
-      `${resolveBaseUrl(env.GEMINI_API_BASE_URL, GEMINI_API_DEFAULT_BASE)}/models?key=${encodeURIComponent(apiKey)}`,
+      `${geminiApiBase(env)}/models`,
+      { headers: geminiHeaders(apiKey) },
     );
     if (!response.ok) {
       throw new Error(`Gemini model discovery failed with status ${response.status}`);
@@ -85,10 +99,10 @@ export async function generateGeminiMultimodalJson(
     throw new Error('Missing GEMINI_API_KEY in the Worker environment.');
   }
   const response = await fetch(
-    `${resolveBaseUrl(env.GEMINI_API_BASE_URL, GEMINI_API_DEFAULT_BASE)}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `${geminiApiBase(env)}/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: geminiHeaders(apiKey),
       body: JSON.stringify({
         contents: [
           {
@@ -149,10 +163,10 @@ export async function generateGeminiJson(
   }
 
   const response = await fetch(
-    `${resolveBaseUrl(env.GEMINI_API_BASE_URL, GEMINI_API_DEFAULT_BASE)}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+    `${geminiApiBase(env)}/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: geminiHeaders(apiKey),
       body: JSON.stringify(body),
       ...(opts?.signal ? { signal: opts.signal } : {}),
     },

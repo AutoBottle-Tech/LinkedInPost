@@ -1,10 +1,11 @@
+import { joinList } from './safeText';
 import type { LlmRef } from '../../llmFromWorker';
 import { generateLlmParsedJson } from '../../llmFromWorker';
 import type { ComposableAssets, Env, Pattern, RequirementReport } from '../../types';
 import type { ResearchArticleRef } from '@linkedinpost/researcher';
+import { getChannelTextLimit, resolveTargetChars, truncateAtBoundary } from './channelLimits';
+import { channelWriterGuidance } from '../channel-adapter/guidance';
 import type { EnrichmentBundle, EnrichedTextVariant } from './types';
-import { getChannelLimit, resolveTargetChars } from './channelLimits';
-import { hookFormulasForPattern } from '../copywriting/index';
 
 interface LlmGroupResponse {
   variants: Array<{
@@ -31,14 +32,14 @@ function buildAssetsBlock(assets: ComposableAssets): string {
   return parts.join('\n\n');
 }
 
-interface GroupConfig {
+export interface GroupConfig {
   name: string;
   emphasis: string;
   signalWeights: Record<string, number>;
   variantCount: number;
 }
 
-const GROUPS: GroupConfig[] = [
+export const GROUPS: GroupConfig[] = [
   {
     name: 'emotion-story',
     emphasis: 'Lead with emotional arc and narrative structure. Use psychology and persuasion as supporting elements.',
@@ -65,15 +66,14 @@ const GROUPS: GroupConfig[] = [
   },
 ];
 
-function buildGroupPrompt(
+export function buildGroupPrompt(
   group: GroupConfig,
   bundle: EnrichmentBundle,
   pattern: Pattern,
   report: RequirementReport,
   research: ResearchArticleRef[],
   assets: ComposableAssets,
-  targetChars: number,
-  hardChars: number,
+  maxChars: number,
 ): string {
   return `You are an expert content writer. Write ${group.variantCount} post variants using the enrichment signals below.
 
@@ -84,9 +84,9 @@ ${pattern.outline}
 Writer guidance: ${pattern.writerSnippet}
 
 TARGET PERSONA: ${bundle.persona.name}
-Concerns: ${bundle.persona.concerns.slice(0, 3).join(', ')}
+Concerns: ${joinList(bundle.persona.concerns, ', ', 3)}
 Language: ${bundle.persona.language}
-Decision drivers: ${bundle.persona.decisionDrivers.slice(0, 3).join(', ')}
+Decision drivers: ${joinList(bundle.persona.decisionDrivers, ', ', 3)}
 
 EMOTION SIGNAL:
 Primary: ${bundle.emotion.primaryEmotion} (intensity ${bundle.emotion.intensity}/10)
@@ -101,21 +101,21 @@ Frame: ${bundle.psychology.psychologicalFrame}
 
 PERSUASION SIGNAL:
 Framework: ${bundle.persuasion.framework}
-Steps: ${bundle.persuasion.frameworkSteps.join(' → ')}
-Principles: ${bundle.persuasion.principles.join(', ')}
+Steps: ${joinList(bundle.persuasion.frameworkSteps, ' → ')}
+Principles: ${joinList(bundle.persuasion.principles, ', ')}
 Proof type: ${bundle.persuasion.proofType}
 
 COPYWRITING SIGNAL:
 Hook type: ${bundle.copy.hookType}
 Hook example: ${bundle.copy.hookExample}
-Power words: ${bundle.copy.powerWords.join(', ')}
+Power words: ${joinList(bundle.copy.powerWords, ', ')}
 CTA: ${bundle.copy.ctaStyle} — "${bundle.copy.ctaPhrase}"
 Rhythm: ${bundle.copy.sentenceRhythm}
 
 STORY SIGNAL:
 Structure: ${bundle.story.structure}
 Protagonist: ${bundle.story.protagonist}
-Devices: ${bundle.story.devices.join(', ')}
+Devices: ${joinList(bundle.story.devices, ', ')}
 Tension: ${bundle.story.tensionPoint}
 
 TYPOGRAPHY:
@@ -123,16 +123,16 @@ Format: ${bundle.typography.lineBreakStrategy}, ${bundle.typography.whitespaceRa
 Emoji: ${bundle.typography.emojiUsage}
 
 VOCABULARY SIGNAL:
-Industry terms: ${bundle.vocabulary.industryTerms.join(', ')}
-Power phrases: ${bundle.vocabulary.powerPhrases.join(', ')}
-Avoid: ${bundle.vocabulary.avoidWords.join(', ')}
+Industry terms: ${joinList(bundle.vocabulary.industryTerms, ', ')}
+Power phrases: ${joinList(bundle.vocabulary.powerPhrases, ', ')}
+Avoid: ${joinList(bundle.vocabulary.avoidWords, ', ')}
 Register: ${bundle.vocabulary.registerLevel}
 Jargon budget: ${bundle.vocabulary.jargonBudget}/10
 
 TRENDING SIGNAL:
-${bundle.trending.trendingTopics.length > 0 ? `Trending topics: ${bundle.trending.trendingTopics.join(', ')}` : ''}
-${bundle.trending.buzzwords.length > 0 ? `Buzzwords: ${bundle.trending.buzzwords.join(', ')}` : ''}
-${bundle.trending.genZSlang.length > 0 ? `GenZ/internet terms: ${bundle.trending.genZSlang.join(', ')}` : ''}
+${joinList(bundle.trending.trendingTopics) ? `Trending topics: ${joinList(bundle.trending.trendingTopics)}` : ''}
+${joinList(bundle.trending.buzzwords) ? `Buzzwords: ${joinList(bundle.trending.buzzwords)}` : ''}
+${joinList(bundle.trending.genZSlang) ? `GenZ/internet terms: ${joinList(bundle.trending.genZSlang)}` : ''}
 ${bundle.trending.timelySuggestion ? `Timely angle: ${bundle.trending.timelySuggestion}` : ''}
 Trend confidence: ${bundle.trending.trendConfidence}/10
 
@@ -141,22 +141,25 @@ POST REQUIREMENTS:
 - Channel: ${report.channel}
 - Audience: ${report.audience || 'general professionals'}
 - Tone: ${report.tone || 'professional'}
-${report.mustInclude?.length ? `- Must include: ${report.mustInclude.join(', ')}` : ''}
-${report.mustAvoid?.length ? `- Must avoid: ${report.mustAvoid.join(', ')}` : ''}
+${joinList(report.mustInclude) ? `- Must include: ${joinList(report.mustInclude)}` : ''}
+${joinList(report.mustAvoid) ? `- Must avoid: ${joinList(report.mustAvoid)}` : ''}
 ${report.cta ? `- CTA: ${report.cta}` : ''}
+
+CHANNEL RULES (${report.channel}):
+${channelWriterGuidance(report.channel)}
 
 RESEARCH: ${buildResearchBlock(research)}
 
 ${buildAssetsBlock(assets)}
 
-HOOK FORMULAS (pick one, fill with specifics; keep the first line short):
-${hookFormulasForPattern(pattern.id)}
-
 Write exactly ${group.variantCount} variants. Each MUST:
-1. Aim for about ${targetChars} characters and NEVER exceed ${hardChars}. Use real paragraph breaks (blank lines between short paragraphs)
+1. Aim for roughly ${Math.round(maxChars * 0.7)}-${maxChars} characters and NEVER exceed ${maxChars} (count before answering; cut content, not the CTA)
 2. Follow the ${group.emphasis.split('.')[0].toLowerCase()} emphasis
 3. Be complete and publication-ready
 4. Use the designated hook type and emotional arc
+5. Open with a hook that is a complete, standalone first line (it is all readers see before "see more"); no emoji, hashtag or greeting in it
+6. Be genuinely different from the other variants in hook, angle and structure (no re-worded copies)
+7. Never invent statistics, quotes or customer names; use only research/brief facts, or clearly personal-experience framing
 
 Return JSON:
 {
@@ -175,50 +178,38 @@ export async function createEnrichedVariants(
   env: Env,
   llmRef: LlmRef,
 ): Promise<EnrichedTextVariant[]> {
-  const targetChars = resolveTargetChars(report.channel, pattern.maxPostChars);
-  const hardChars = getChannelLimit(report.channel).hard;
-  const errors: string[] = [];
+  const maxChars = resolveTargetChars(report.channel, pattern.maxPostChars);
+  const hardMax = getChannelTextLimit(report.channel).hardMax;
 
-  async function runGroup(group: GroupConfig): Promise<LlmGroupResponse['variants']> {
-    const prompt = buildGroupPrompt(group, bundle, pattern, report, research, assets, targetChars, hardChars);
-    const result = await generateLlmParsedJson<LlmGroupResponse>(env, llmRef, prompt, {
-      temperature: 0.8,
-      // 3 variants x up to 3000 chars each ~ 6750 tokens of content + JSON overhead.
-      maxOutputTokens: 16384,
-    });
-    const list = Array.isArray(result.variants) ? result.variants : [];
-    return list.filter((v) => typeof v?.text === 'string' && v.text.trim().length > 0);
-  }
-
-  // Run 4 groups in parallel; each group gets one retry because a single malformed/empty LLM response is common.
+  // Run 4 groups in parallel
   const groupResults = await Promise.all(
     GROUPS.map(async (group, groupIdx) => {
-      let list: LlmGroupResponse['variants'] = [];
-      for (let attempt = 0; attempt < 2 && list.length === 0; attempt++) {
-        try {
-          list = await runGroup(group);
-        } catch (e) {
-          errors.push(`${group.name}: ${e instanceof Error ? e.message : String(e)}`);
-        }
+      const prompt = buildGroupPrompt(group, bundle, pattern, report, research, assets, maxChars);
+      try {
+        const result = await generateLlmParsedJson<LlmGroupResponse>(env, llmRef, prompt, {
+          temperature: 0.8,
+          // 3 variants × up to 3000 chars each ≈ 6750 tokens of content + JSON overhead.
+          maxOutputTokens: 16384,
+        });
+        if (!Array.isArray(result?.variants)) return [];
+        return result.variants
+          .filter((v) => v && typeof v.text === 'string' && v.text.trim().length > 0)
+          .map((v, i) => ({
+          index: groupIdx * 3 + i,
+          label: typeof v.label === 'string' && v.label.trim() ? v.label : `${group.name} ${String.fromCharCode(65 + i)}`,
+          text: truncateAtBoundary(v.text.trim(), hardMax),
+          emphasisGroup: group.name,
+          signalWeights: group.signalWeights,
+          hookType: typeof v.hookType === 'string' ? v.hookType : bundle.copy.hookType,
+          persuasionFramework: bundle.persuasion.framework,
+          emotionalArc: bundle.emotion.arc,
+        }));
+      } catch (e) {
+        console.warn(`[creator] group ${group.name} failed: ${e instanceof Error ? e.message : String(e)}`);
+        return [];
       }
-      return list.map((v, i) => ({
-        index: groupIdx * 3 + i,
-        label: v.label ?? `${group.name} ${String.fromCharCode(65 + i)}`,
-        text: v.text,
-        emphasisGroup: group.name,
-        signalWeights: group.signalWeights,
-        hookType: v.hookType ?? bundle.copy.hookType,
-        persuasionFramework: bundle.persuasion.framework,
-        emotionalArc: bundle.emotion.arc,
-      }));
     }),
   );
 
-  const all = groupResults.flat();
-  if (all.length === 0) {
-    throw new Error(
-      `Creator: the model returned no usable variants${errors.length ? ` (${errors[0].slice(0, 200)})` : ''}. Try again or pick a different model.`,
-    );
-  }
-  return all;
+  return groupResults.flat().filter((v) => v.text.length > 0);
 }

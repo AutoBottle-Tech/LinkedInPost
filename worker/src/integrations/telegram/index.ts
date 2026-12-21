@@ -4,6 +4,8 @@ import {
   rasterBytesQualifyForTelegramPhoto,
 } from '../media';
 
+import { integrationBase } from '../config';
+
 export interface TelegramSendRequest {
   botToken: string;
   chatId: string;
@@ -48,8 +50,57 @@ interface TelegramGetChatResponse {
   result?: TelegramGetChatResult;
 }
 
+export const TELEGRAM_CAPTION_LIMIT = 1024;
+export const TELEGRAM_MESSAGE_LIMIT = 4096;
+
+/** Remove bot tokens (`/bot<id>:<secret>`) from any string before it reaches logs or users. */
+export function redactTelegramSecrets(value: string): string {
+  return String(value ?? '').replace(/bot[0-9]+:[A-Za-z0-9_-]+/g, 'bot***').replace(/\/bot[^/\s]+/g, '/bot***');
+}
+
+function escapeTelegramHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Converts **bold** to Telegram HTML (<b>) and escapes everything else. Pure function. */
+export function markdownToTelegramHtml(text: string): string {
+  return escapeTelegramHtml(String(text ?? '')).replace(/\*\*([^*\n](?:[^*\n]|\*(?!\*))*?)\*\*/g, '<b>$1</b>');
+}
+
+/** Visible length of text once **bold** markers are removed. */
+function plainLength(text: string): number {
+  return text.replace(/\*\*([^*\n]+?)\*\*/g, '$1').length;
+}
+
+/** Splits text into chunks of at most `limit` chars, preferring paragraph/line/space boundaries. */
+export function chunkText(text: string, limit: number): string[] {
+  const out: string[] = [];
+  let rest = String(text ?? '');
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    let cut = Math.max(window.lastIndexOf('\n\n'), window.lastIndexOf('\n'), window.lastIndexOf(' '));
+    if (cut < limit * 0.5) cut = limit;
+    out.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest.trim()) out.push(rest);
+  return out;
+}
+
 function formatTelegramApiError(description: string | undefined, chatId: string, fallbackStatus: number, action: string): string {
-  const message = String(description || '').trim();
+  const message = redactTelegramSecrets(String(description || '').trim());
+  if (/unauthorized|token.*(invalid|not valid)|not found: bot/i.test(message) || fallbackStatus === 401) {
+    return 'Bot token is invalid. Replace it in Settings.';
+  }
+  if (/bot was blocked|bot was kicked|kicked from|bot is not a member|have no rights to send/i.test(message)) {
+    return 'The bot was blocked or removed from that chat. Add it back (as admin for channels) and try again.';
+  }
+  if (/not enough rights|need administrator rights|CHAT_WRITE_FORBIDDEN|CHAT_ADMIN_REQUIRED/i.test(message)) {
+    return 'The bot does not have permission to post there. Make it an admin with "Post messages" rights.';
+  }
+  if (/message is too long|caption is too long/i.test(message)) {
+    return 'The message is too long for Telegram. Shorten the text and try again.';
+  }
   if (/chat not found/i.test(message)) {
     if (chatId.startsWith('@')) {
       return 'Telegram could not find that chat. Use @channelusername only for public channels or supergroups. Personal usernames and bot usernames are not valid delivery targets. For a person or private chat, start the bot first and use the numeric chat ID.';
@@ -59,6 +110,46 @@ function formatTelegramApiError(description: string | undefined, chatId: string,
   }
 
   return message || `Telegram ${action} failed with status ${fallbackStatus}.`;
+}
+
+/** fetch wrapper that never leaks the bot token through thrown network errors. */
+async function telegramFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    throw new Error(`Telegram request failed: ${redactTelegramSecrets(error instanceof Error ? error.message : String(error))}`);
+  }
+}
+
+async function sendTelegramTextMessages(botToken: string, chatId: string, text: string): Promise<string | null> {
+  let firstId: string | null = null;
+  for (const chunk of chunkText(text, TELEGRAM_MESSAGE_LIMIT)) {
+    let response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: markdownToTelegramHtml(chunk),
+        parse_mode: 'HTML',
+        disable_web_page_preview: false,
+      }),
+    });
+    let payload = (await response.json().catch(() => null)) as TelegramApiResponse | null;
+    if ((!response.ok || !payload?.ok) && /parse entities/i.test(String(payload?.description || ''))) {
+      response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text: chunk, disable_web_page_preview: false }),
+      });
+      payload = (await response.json().catch(() => null)) as TelegramApiResponse | null;
+    }
+    if (!response.ok || !payload?.ok) {
+      throw new Error(formatTelegramApiError(payload?.description, chatId, response.status, 'delivery'));
+    }
+    const r = payload.result as { message_id?: number } | undefined;
+    if (firstId == null && r?.message_id) firstId = String(r.message_id);
+  }
+  return firstId;
 }
 
 function resolveTelegramPhotoUrls(request: TelegramSendRequest): string[] {
@@ -105,7 +196,7 @@ async function postTelegramForm(
   form: FormData,
   chatId: string,
 ): Promise<TelegramApiResponse | null> {
-  const response = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+  const response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${botToken}/${method}`, {
     method: 'POST',
     body: form,
   });
@@ -120,22 +211,12 @@ export async function sendTelegramMessage(request: TelegramSendRequest): Promise
   const urls = resolveTelegramPhotoUrls(request);
 
   if (urls.length === 0) {
-    const response = await fetch(`https://api.telegram.org/bot${request.botToken}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: request.chatId,
-        text: request.text,
-        disable_web_page_preview: false,
-      }),
-    });
-    const payload = (await response.json().catch(() => null)) as TelegramApiResponse | null;
-    if (!response.ok || !payload?.ok) {
-      throw new Error(formatTelegramApiError(payload?.description, request.chatId, response.status, 'delivery'));
-    }
-    const r = payload.result as { message_id?: number } | undefined;
-    return { messageId: r?.message_id ? String(r.message_id) : null };
+    return { messageId: await sendTelegramTextMessages(request.botToken, request.chatId, request.text) };
   }
+
+  const captionFits = plainLength(request.text || '') <= TELEGRAM_CAPTION_LIMIT;
+  const caption = captionFits ? request.text : '';
+  let mediaId: string | null = null;
 
   if (urls.length === 1) {
     const [{ bytes, blob, filename }] = await fetchTelegramImageParts(urls);
@@ -143,8 +224,9 @@ export async function sendTelegramMessage(request: TelegramSendRequest): Promise
     const form = new FormData();
     form.append('chat_id', request.chatId);
     form.append(asPhoto ? 'photo' : 'document', blob, filename);
-    if (request.text) {
-      form.append('caption', request.text);
+    if (caption) {
+      form.append('caption', markdownToTelegramHtml(caption));
+      form.append('parse_mode', 'HTML');
     }
 
     const payload = await postTelegramForm(
@@ -154,55 +236,61 @@ export async function sendTelegramMessage(request: TelegramSendRequest): Promise
       request.chatId,
     );
     const r = payload?.result as { message_id?: number } | undefined;
-    return { messageId: r?.message_id ? String(r.message_id) : null };
-  }
+    mediaId = r?.message_id ? String(r.message_id) : null;
+  } else {
+    const parts = await fetchTelegramImageParts(urls);
+    const allAsPhotos = parts.every((p) => rasterBytesQualifyForTelegramPhoto(p.bytes));
 
-  const parts = await fetchTelegramImageParts(urls);
-  const allAsPhotos = parts.every((p) => rasterBytesQualifyForTelegramPhoto(p.bytes));
+    if (allAsPhotos) {
+      const media = parts.map((_, index) => {
+        const base = { type: 'photo' as const, media: `attach://photo${index}` };
+        return index === 0 && caption
+          ? { ...base, caption: markdownToTelegramHtml(caption), parse_mode: 'HTML' as const }
+          : base;
+      });
 
-  if (allAsPhotos) {
-    const media = parts.map((_, index) => {
-      const base = { type: 'photo' as const, media: `attach://photo${index}` };
-      return index === 0 ? { ...base, caption: request.text } : base;
-    });
+      const form = new FormData();
+      form.append('chat_id', request.chatId);
+      form.append('media', JSON.stringify(media));
+      parts.forEach((b, index) => {
+        form.append(`photo${index}`, b.blob, b.filename);
+      });
 
-    const form = new FormData();
-    form.append('chat_id', request.chatId);
-    form.append('media', JSON.stringify(media));
-    parts.forEach((b, index) => {
-      form.append(`photo${index}`, b.blob, b.filename);
-    });
-
-    const payload = await postTelegramForm(request.botToken, 'sendMediaGroup', form, request.chatId);
-    const results = payload?.result;
-    const firstId = Array.isArray(results) ? results[0]?.message_id : results?.message_id;
-    return {
-      messageId: firstId != null ? String(firstId) : null,
-    };
-  }
-
-  let lastMessageId: string | null = null;
-  for (let i = 0; i < parts.length; i += 1) {
-    const { blob, filename } = parts[i]!;
-    const form = new FormData();
-    form.append('chat_id', request.chatId);
-    form.append('document', blob, filename);
-    if (i === 0 && request.text) {
-      form.append('caption', request.text);
+      const payload = await postTelegramForm(request.botToken, 'sendMediaGroup', form, request.chatId);
+      const results = payload?.result;
+      const firstId = Array.isArray(results) ? results[0]?.message_id : results?.message_id;
+      mediaId = firstId != null ? String(firstId) : null;
+    } else {
+      for (let i = 0; i < parts.length; i += 1) {
+        const { blob, filename } = parts[i]!;
+        const form = new FormData();
+        form.append('chat_id', request.chatId);
+        form.append('document', blob, filename);
+        if (i === 0 && caption) {
+          form.append('caption', markdownToTelegramHtml(caption));
+          form.append('parse_mode', 'HTML');
+        }
+        const payload = await postTelegramForm(request.botToken, 'sendDocument', form, request.chatId);
+        const r = payload?.result as { message_id?: number } | undefined;
+        if (r?.message_id != null) {
+          mediaId = String(r.message_id);
+        }
+      }
     }
-    const payload = await postTelegramForm(request.botToken, 'sendDocument', form, request.chatId);
-    const r = payload?.result as { message_id?: number } | undefined;
-    if (r?.message_id != null) {
-      lastMessageId = String(r.message_id);
-    }
   }
 
-  return { messageId: lastMessageId };
+  // Caption too long for Telegram: media went out bare, send the full text as normal message(s).
+  if (!captionFits && request.text.trim()) {
+    const textId = await sendTelegramTextMessages(request.botToken, request.chatId, request.text);
+    return { messageId: mediaId ?? textId };
+  }
+
+  return { messageId: mediaId };
 }
 
 export async function verifyTelegramChat(request: TelegramChatVerificationRequest): Promise<TelegramChatVerificationResult> {
   const params = new URLSearchParams({ chat_id: request.chatId });
-  const response = await fetch(`https://api.telegram.org/bot${request.botToken}/getChat?${params.toString()}`);
+  const response = await telegramFetch(`${integrationBase('TELEGRAM_API_BASE')}/bot${request.botToken}/getChat?${params.toString()}`);
 
   const payload = (await response.json().catch(() => null)) as TelegramGetChatResponse | null;
   if (!response.ok || !payload?.ok || !payload.result) {
@@ -220,4 +308,10 @@ export async function verifyTelegramChat(request: TelegramChatVerificationReques
     username,
     type: String(chat.type || '').trim(),
   };
+}
+export const TEST_MESSAGE_TEXT = 'Test message from LinkedInPost: your channel is connected. You can ignore this message.';
+
+/** Sends a short, clearly labelled test message to the configured chat. */
+export async function sendTelegramTestMessage(request: { botToken: string; chatId: string; text?: string }): Promise<{ messageId: string | null }> {
+  return sendTelegramMessage({ botToken: request.botToken, chatId: request.chatId, text: request.text?.trim() || TEST_MESSAGE_TEXT });
 }

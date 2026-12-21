@@ -20,7 +20,8 @@ npm run dev                    # http://localhost:5174 (strict port)
 |---|---|
 | `npm run dev` | Vite dev server |
 | `npm run build` | typecheck and production build (the `prebuild` hook regenerates the feature flags with python3 + PyYAML) |
-| `npm run lint` | ESLint (also `npm run lint` at the repo root) |
+| `npm run lint` | ESLint, zero warnings allowed (also `npm run lint` at the repo root) |
+| `npm test` | Vitest unit tests for frontend code (carousel, theme, lazy-route reload, generation metadata, ...) |
 | `npm run e2e` (repo root) | Playwright flow against an in-memory mock worker (`scripts/mock-worker.mjs`), no backend needed. Cases live in `e2e/` (`onboarding.mjs` first run, `smoke.mjs` routes and core loop, `negative.mjs` failure injection) |
 | `npm run e2e:real` (repo root) | The same first-run and failure cases plus the core loop, image publishing and an alarm-driven scheduled publish against the real local Worker and generation worker and fake upstreams (`scripts/run-e2e-real.mjs`, `e2e/real.mjs`) |
 | `npm run verify` (repo root) | Runs every offline check in order (typecheck, lint, tests, Python, all e2e suites) and stops at the first failure (`scripts/verify.mjs`) |

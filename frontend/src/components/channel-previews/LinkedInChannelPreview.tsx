@@ -1,4 +1,6 @@
 import {
+  ChevronLeft,
+  ChevronRight,
   Globe2,
   ImageOff,
   MessageCircle,
@@ -6,15 +8,22 @@ import {
   Repeat2,
   Send,
   ThumbsUp,
-  Plus,
 } from 'lucide-react';
-import { useEffect, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { normalizePreviewImageUrl } from '../../services/imageUrls';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { cn } from '../../lib/cn';
+import { CHANNEL_LIMITS } from '../../services/channelLimits';
 import type { ChannelPreviewProps } from './types';
+import { useIsClamped } from './previewHooks';
+
 import { LI } from './platformTokens';
-import { linkedInFeedCardWidthClass, previewAuthorInitials, renderTaggedText, resolvePreviewImageUrls } from './shared';
+import {
+  linkedInFeedCardWidthClass,
+  previewAuthorInitials,
+  renderTaggedText,
+  resolvePreviewImageUrls,
+} from './shared';
 
 /** Matches LinkedIn feed: Like, Comment, Repost, Send. */
 const ACTIONS = [
@@ -40,11 +49,20 @@ export function LinkedInChannelPreview({
   forceExpanded = false,
   pickMode = false,
   previewAuthorName,
-  previewAuthorHeadline,
   onOpenMedia,
+  profile,
 }: ChannelPreviewProps) {
-  const authorLabel = previewAuthorName?.trim() || 'Your name';
-  const headline = previewAuthorHeadline?.trim() || '';
+  const authorLabel = profile?.name?.trim() || previewAuthorName?.trim() || 'Your name';
+  const headline = profile?.headline?.trim();
+  const avatarUrl = profile?.avatarUrl?.trim();
+  const foldChars = CHANNEL_LIMITS.linkedin.foldChars ?? 210;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const foldCut = (() => {
+    const lastSpace = text.slice(0, foldChars).search(/\s\S*$/);
+    return lastSpace > foldChars * 0.6 ? lastSpace : foldChars;
+  })();
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [failedSlides, setFailedSlides] = useState<Set<number>>(() => new Set());
   const authorInitials = previewAuthorInitials(authorLabel);
   const isCarousel = mode === 'carousel';
   const isPickCarousel = pickMode && isCarousel;
@@ -52,20 +70,23 @@ export function LinkedInChannelPreview({
   const [imageRetryKey, setImageRetryKey] = useState(0);
   const [pickBodyExpanded, setPickBodyExpanded] = useState(false);
   const urls = resolvePreviewImageUrls(imageUrl, imageUrls);
-  const urlsKey = urls.join('|');
   const resolvedImageUrl = normalizePreviewImageUrl(urls[0] || '');
-  const shouldClamp =
-    !forceExpanded &&
-    (isPickCarousel || text.length > 280 || text.split('\n').length > 5);
+  const urlsKey = urls.join('|');
   const bodyExpanded = forceExpanded || expanded || (isPickCarousel && pickBodyExpanded);
+  const collapsed = !forceExpanded && !bodyExpanded;
   const isSidebar = layout === 'sidebar';
   const showAsSelected = !isSidebar && selected;
   const compact = isCarousel || isSidebar;
   const heroLift = !isSidebar && !isCarousel;
+  const lineClampLines = isSidebar ? 8 : isPickCarousel ? 5 : isCarousel ? 4 : 5;
+  const isClamped = useIsClamped(bodyRef, collapsed, [text, lineClampLines]);
+  const shouldClamp = !forceExpanded && (isClamped || bodyExpanded);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional reset on prop-derived URL
     setImageLoadFailed(false);
+    setSlideIndex(0);
+    setFailedSlides(new Set());
   }, [resolvedImageUrl, urlsKey]);
 
   useEffect(() => {
@@ -73,7 +94,6 @@ export function LinkedInChannelPreview({
     setPickBodyExpanded(false);
   }, [text, pickMode, optionNumber]);
 
-  const lineClampLines = isSidebar ? 8 : isPickCarousel ? 5 : isCarousel ? 4 : 5;
 
   return (
     <div
@@ -169,7 +189,11 @@ export function LinkedInChannelPreview({
                   )}
                   aria-hidden
                 >
-                  {authorInitials}
+                  {avatarUrl ? (
+                    <img src={avatarUrl} alt="" className="h-full w-full rounded-full object-cover" />
+                  ) : (
+                    authorInitials
+                  )}
                 </div>
                 <div className="min-w-0 font-sans">
                   <div className="flex items-center gap-1.5">
@@ -184,16 +208,18 @@ export function LinkedInChannelPreview({
                     </span>
                   </div>
                   {headline ? (
-                  <p
-                    className={cn(
-                      'truncate text-[color:var(--li-muted)] -mt-0.5',
-                      isSidebar ? 'text-[0.7rem]' : isCarousel ? 'text-[0.75rem]' : 'text-xs',
-                    )}
-                    style={{ '--li-muted': LI.textMuted } as CSSProperties}
-                  >
-                    {headline}
-                  </p>
-                  ) : null}
+                    <p
+                      className={cn(
+                        'truncate text-[color:var(--li-muted)] -mt-0.5',
+                        isSidebar ? 'text-[0.7rem]' : isCarousel ? 'text-[0.75rem]' : 'text-xs',
+                      )}
+                      style={{ '--li-muted': LI.textMuted } as CSSProperties}
+                    >
+                      {headline}
+                    </p>
+                  ) : (
+                    <span className="mt-1 block h-2 w-28 max-w-full rounded bg-neutral-200" aria-hidden />
+                  )}
                   <div
                     className={cn(
                       'flex items-center gap-1 text-[color:var(--li-muted)]',
@@ -210,16 +236,6 @@ export function LinkedInChannelPreview({
                 </div>
               </div>
               <div className="flex items-start gap-1">
-                {!isSidebar && (
-                  <button 
-                    type="button"
-                    className="flex items-center gap-1 text-[color:var(--li-link)] font-semibold text-[0.95rem] hover:bg-[#0A66C2]/10 px-2 py-1 rounded-md transition-colors -mt-1" 
-                    style={{ '--li-link': LI.link } as CSSProperties}
-                  >
-                    <Plus className="h-4 w-4" strokeWidth={2.5} />
-                    Follow
-                  </button>
-                )}
                 <button type="button" aria-label="More options" className="p-1 hover:bg-black/5 rounded-full transition-colors -mt-1 -mr-1">
                   <MoreHorizontal
                     className={cn(
@@ -239,9 +255,10 @@ export function LinkedInChannelPreview({
               )}
             >
               <div
-                className={!bodyExpanded && shouldClamp ? 'overflow-hidden' : undefined}
+                ref={bodyRef}
+                className={cn('break-words [overflow-wrap:anywhere]', collapsed ? 'overflow-hidden' : undefined)}
                 style={
-                  !bodyExpanded && shouldClamp
+                  collapsed
                     ? {
                         display: '-webkit-box',
                         WebkitLineClamp: lineClampLines,
@@ -250,7 +267,20 @@ export function LinkedInChannelPreview({
                     : undefined
                 }
               >
-                {renderTaggedText(text, previewChannel)}
+                {text.length > foldChars ? (
+                  <>
+                    {renderTaggedText(text.slice(0, foldCut), previewChannel)}
+                    <span
+                      className="mx-0.5 inline-block rounded border border-dashed border-amber-400 bg-amber-50 px-1 align-baseline text-[0.6rem] font-medium text-amber-700"
+                      title={`LinkedIn truncates around ${foldChars} characters on mobile and shows "see more"`}
+                    >
+                      fold
+                    </span>
+                    {renderTaggedText(text.slice(foldCut), previewChannel)}
+                  </>
+                ) : (
+                  renderTaggedText(text, previewChannel)
+                )}
               </div>
               {shouldClamp ? (
                 <button
@@ -274,24 +304,85 @@ export function LinkedInChannelPreview({
             </div>
           </div>
 
-          {urls.length > 1 && !imageLoadFailed ? (
+          {urls.length > 1 ? (
             <div className="border-t border-[color:var(--li-line)] bg-[#F8F9FA]" style={{ '--li-line': LI.border } as CSSProperties}>
-              <div className="grid grid-cols-2 gap-px bg-neutral-300 p-px">
-                {urls.slice(0, 4).map((u, i) => (
-                  <div key={`${u}-${i}`} className="relative aspect-square overflow-hidden bg-[#F8F9FA]">
-                    <img
-                      src={normalizePreviewImageUrl(u)}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      onError={() => setImageLoadFailed(true)}
-                    />
-                    {i === 3 && urls.length > 4 ? (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/55 text-lg font-bold text-white">
-                        +{urls.length - 4}
-                      </div>
-                    ) : null}
+              <div
+                className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-neutral-100"
+                role="group"
+                aria-roledescription="carousel"
+                aria-label={`Post images, ${slideIndex + 1} of ${urls.length}`}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSlideIndex((i) => Math.max(0, i - 1));
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSlideIndex((i) => Math.min(urls.length - 1, i + 1));
+                  }
+                }}
+                tabIndex={0}
+              >
+                {failedSlides.has(slideIndex) ? (
+                  <div className="flex flex-col items-center gap-2 text-center" role="status">
+                    <ImageOff className="h-6 w-6 text-neutral-400" aria-hidden />
+                    <p className="text-xs font-semibold text-neutral-700">Image {slideIndex + 1} failed to load</p>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded-md border border-neutral-300 bg-white px-3 py-1 text-[0.7rem] font-semibold text-neutral-700 hover:border-black/30"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFailedSlides((prev) => {
+                          const next = new Set(prev);
+                          next.delete(slideIndex);
+                          return next;
+                        });
+                        setImageRetryKey((k) => k + 1);
+                      }}
+                    >
+                      Retry
+                    </button>
                   </div>
-                ))}
+                ) : (
+                  <img
+                    key={`${urls[slideIndex]}-${slideIndex}-${imageRetryKey}`}
+                    src={normalizePreviewImageUrl(urls[slideIndex]!)}
+                    alt={`Post image ${slideIndex + 1} of ${urls.length}`}
+                    className="h-full w-full object-contain"
+                    onError={() => setFailedSlides((prev) => new Set(prev).add(slideIndex))}
+                  />
+                )}
+                <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-0.5 text-[0.65rem] font-semibold tabular-nums text-white">
+                  {slideIndex + 1}/{urls.length}
+                </span>
+                {slideIndex > 0 ? (
+                  <button
+                    type="button"
+                    aria-label="Previous image"
+                    className="absolute left-2 top-1/2 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-black/80 shadow ring-1 ring-black/10 hover:bg-white"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSlideIndex((i) => Math.max(0, i - 1));
+                    }}
+                  >
+                    <ChevronLeft className="h-5 w-5" aria-hidden />
+                  </button>
+                ) : null}
+                {slideIndex < urls.length - 1 ? (
+                  <button
+                    type="button"
+                    aria-label="Next image"
+                    className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/90 text-black/80 shadow ring-1 ring-black/10 hover:bg-white"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSlideIndex((i) => Math.min(urls.length - 1, i + 1));
+                    }}
+                  >
+                    <ChevronRight className="h-5 w-5" aria-hidden />
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : resolvedImageUrl && !imageLoadFailed ? (
@@ -400,19 +491,19 @@ export function LinkedInChannelPreview({
 
           {!isPickCarousel ? (
             <>
+              <div className="mx-3 border-t border-[color:var(--li-line)]" style={{ '--li-line': LI.border } as CSSProperties} />
+
               <div
                 className={cn(
-                  'grid grid-cols-4 border-t border-[color:var(--li-line)] font-sans px-1 pt-1 sm:px-2',
+                  'grid grid-cols-4 font-sans px-1 sm:px-2 pt-1',
                   isSidebar ? 'pb-1' : isCarousel ? 'pb-1' : 'pb-1.5',
                 )}
-                style={{ '--li-line': LI.border } as CSSProperties}
-                aria-hidden="true"
               >
                 {ACTIONS.map(({ label, icon: Icon }) => (
                   <div
                     key={label}
                     className={cn(
-                      'flex cursor-default items-center justify-center rounded-md font-semibold text-[color:var(--li-soft)]',
+                      'flex cursor-pointer items-center justify-center font-semibold text-[color:var(--li-soft)] transition-colors hover:bg-black/5 rounded-md',
                       isSidebar ? 'flex-col gap-0.5 py-1.5 text-[0.55rem]' : 'flex-col sm:flex-row gap-1 sm:gap-1.5 py-2 sm:py-2.5 text-[0.62rem] sm:text-[0.8rem]',
                     )}
                     style={{ '--li-soft': LI.textSoft } as CSSProperties}

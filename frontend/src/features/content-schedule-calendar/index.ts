@@ -7,6 +7,8 @@ export type {
   TopicRescheduleCommitPayload,
   TopicScheduleChange,
 } from './types';
+export { ChannelIcon } from './ChannelIcon';
+export { channelDisplayLabel } from './channelLabel';
 export { localDateIsoToday } from './calendarTemporal';
 export { isLocalScheduleInPast } from './scheduleValidation';
 export { campaignPostsToCalendarTopics, applyCalendarPatchToPost } from './adapters/campaignPostAdapter';

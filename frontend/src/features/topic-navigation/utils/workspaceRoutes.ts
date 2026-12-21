@@ -9,6 +9,7 @@ export const WORKSPACE_PATHS = {
   rules: '/rules',
   campaign: '/campaign',
   usage: '/usage',
+  videos: '/videos',
   connections: '/connections',
 } as const;
 
@@ -32,6 +33,7 @@ export const WORKSPACE_ROUTE_PATHS = {
   rules: '/rules',
   campaign: '/campaign',
   usage: '/usage',
+  videos: '/videos',
   connections: '/connections',
 } as const;
 

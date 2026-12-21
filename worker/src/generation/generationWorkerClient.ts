@@ -1,4 +1,5 @@
 import type { Env } from '../index';
+import { sanitizeCarouselPlans, type CarouselPlanEntry } from './carousel';
 import { ConfigError, NotConfiguredError, ServiceUnavailableError, UpstreamError, classifyLlmFailure } from '../errors';
 
 export interface GenWorkerGenerateRequest {
@@ -36,6 +37,8 @@ export interface GenWorkerGenerateRequest {
   imageGen?: { provider: string; model?: string };
   selectedImageId?: string;
   selectedImageUrlsJson?: string;
+  /** 'carousel' asks the generation worker to also plan slides (Instagram carousel / LinkedIn document). Default 'single'. */
+  format?: 'single' | 'carousel';
 }
 
 export interface TextVariant {
@@ -71,6 +74,8 @@ export interface GenWorkerGenerateResponse {
   imageCandidates: ImageCandidate[];
   perVariantImageCandidates: PerVariantImageCandidates[];
   review: { passed: boolean; verdict: string; summary: string };
+  /** Present only when request.format === 'carousel' and the channel supports it. */
+  carouselPlans?: CarouselPlanEntry[];
   /** Non-fatal problems reported by the generation worker (passed through untouched). */
   warnings?: string[];
   trace: Record<string, unknown>;
@@ -138,6 +143,11 @@ export async function callGenerationWorker(
   }
   if (!result || typeof result !== 'object' || !Array.isArray(result.variants)) {
     throw new UpstreamError('The generation service returned no variants. Try again.', 'GENERATION_BAD_RESPONSE');
+  }
+  if (result.carouselPlans !== undefined) {
+    const plans = sanitizeCarouselPlans(result.carouselPlans);
+    if (plans.length) result.carouselPlans = plans;
+    else delete result.carouselPlans;
   }
   console.log(`[callGenerationWorker] Success - got variants count: ${result.variants.length}`);
   return result;

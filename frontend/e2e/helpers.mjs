@@ -35,6 +35,8 @@ export function createReporter({ browser, artifactsDir }) {
       status: 200, contentType: 'application/javascript',
       body: 'window.google={accounts:{id:{initialize(){},renderButton(){},prompt(){},cancel(){},disableAutoSelect(){},revoke(){}},oauth2:{initTokenClient(){return{requestAccessToken(){}}},initCodeClient(){return{requestCode(){}}}}}};',
     }))
+    // Fail an action quickly instead of burning Playwright's 30 s default per missing element.
+    context.setDefaultTimeout(Number(process.env.E2E_ACTION_TIMEOUT_MS || 20_000))
     const page = await context.newPage()
     page.on('pageerror', (e) => fail(`[${label}] uncaught page error: ${e.message}`))
     page.on('console', (m) => {
@@ -72,3 +74,71 @@ export async function waitUntil(fn, label, ms = 30_000, every = 250) {
 
 /** Base64url payload the topic editor route uses: /topics/<b64({"id": topicId})>. */
 export const topicEditorPath = (topicId) => `/topics/${Buffer.from(JSON.stringify({ id: topicId })).toString('base64').replace(/=+$/, '')}`
+
+/**
+ * Topic-list helpers. The dashboard list has changed shape between revisions (a per-row "Open: / Review: / Edit:" button and a
+ * "More actions" menu, versus always-visible icon actions plus a right rail), so every helper accepts either shape and only
+ * relies on stable accessible names: the row (`listitem` named `Topic: <topic>`) and the `... for/: <topic>` action labels.
+ */
+export const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export const topicRow = (page, topic) => page.getByRole('listitem', { name: new RegExp(`^Topic: ${escapeRe(topic)}`) }).filter({ visible: true }).first()
+export const waitForTopicRow = (page, topic, timeout) => topicRow(page, topic).waitFor({ timeout })
+
+/** Open the editor of a topic that already has a draft ("Review: x" / "Edit draft: x" / "Edit schedule or content: x" / "Edit: x"). */
+export async function openDraftedTopic(page, topic) {
+  const name = new RegExp(`^(Review|Edit draft|Edit schedule or content|Edit|Open): ${escapeRe(topic)}`)
+  const button = page.getByRole('button', { name }).filter({ visible: true }).first()
+  if (await button.count()) { await button.click(); return }
+  await topicRow(page, topic).click()
+  await page.getByRole('button', { name: 'Open editor' }).filter({ visible: true }).first().click()
+}
+
+/**
+ * Open the editor of a topic that has no draft yet. Older list layouts had an "Open: x" button for it; the current one has none
+ * (a pending topic is drafted with AI Draft), so fall back to the topic's editor route with the id the backend stored.
+ */
+export async function openPendingTopic(page, { baseUrl, topic, topicId }) {
+  const button = page.getByRole('button', { name: new RegExp(`^Open: ${escapeRe(topic)}`) }).filter({ visible: true }).first()
+  if (await button.count()) { await button.click(); return }
+  if (!topicId) throw new Error(`no "Open: ${topic}" button and no topicId to navigate to`)
+  await page.goto(`${baseUrl}${topicEditorPath(topicId)}`, { waitUntil: 'networkidle' })
+}
+
+/** "AI Draft" dialog for a pending topic: a direct button or the row's "More actions" menu. Ends with the dialog open. */
+export async function openAiDraftDialog(page, topic) {
+  const direct = page.getByRole('button', { name: `AI generate draft for ${topic}` }).filter({ visible: true }).first()
+  if (await direct.count()) { await direct.click(); return }
+  await page.getByRole('button', { name: `More actions for ${topic}` }).first().click()
+  await page.getByText('AI Draft…').first().click()
+}
+
+/** The i-th variant tab of the editor (title "Variant 1: <snippet>" in the current UI, visible text "Variant 1" in older ones). */
+export const variantTab = (page, n) => page.getByTitle(new RegExp(`^Variant ${n}\\b`)).or(page.getByText(`Variant ${n}`, { exact: true })).first()
+
+/** Wait until the editor textarea exists and has been filled from the row, so a late sync cannot overwrite what a test types. */
+export async function waitForEditorHydrated(page) {
+  const editor = page.getByPlaceholder('Write or edit your post…')
+  await editor.waitFor()
+  await waitUntil(async () => (await editor.inputValue()).trim().length > 0, 'editor text hydrated from the row', 15_000)
+  return editor
+}
+
+/**
+ * Click "4 Variants". The current editor only enables it once a "Rewrite direction" is entered, so fill that when the field exists.
+ */
+export async function generateFourVariants(page, direction = 'Make the hook stronger and keep it concise.') {
+  const field = page.getByPlaceholder(/Examples: make the hook stronger/i).filter({ visible: true }).first()
+  if (await field.count()) await field.fill(direction)
+  await page.getByRole('button', { name: '4 Variants' }).filter({ visible: true }).first().click()
+}
+
+/**
+ * Accept the confirmation dialog that may follow "Publish to LinkedIn" / "Schedule for …" ("Publish to LinkedIn now?" -> "Publish now").
+ * `isVisible({ timeout })` ignores its timeout, so wait explicitly and carry on when no dialog shows up.
+ */
+export async function confirmIfAsked(page, name = /^(Publish now|Publish|Confirm|Yes|Schedule)/i) {
+  const button = page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name }).filter({ visible: true }).first()
+  try { await button.waitFor({ state: 'visible', timeout: 4000 }) } catch { return false }
+  await button.click()
+  return true
+}

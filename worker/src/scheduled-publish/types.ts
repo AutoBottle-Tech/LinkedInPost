@@ -17,6 +17,9 @@ export interface ScheduledPublishTask {
   intent?: 'publish' | 'republish';
   channel?: string;
   recipientId?: string;
+  /** LinkedIn native document (PDF carousel): public URL + title, used at execution time. */
+  documentUrl?: string;
+  documentTitle?: string;
   /** The user who scheduled the post — used to resolve per-user social tokens at execution time. */
   userId?: string;
 }

@@ -264,15 +264,15 @@ export function assertSafeImageUrl(url: string): URL {
   return parsed;
 }
 
-async function readCapped(response: Response, maxBytes: number): Promise<ArrayBuffer> {
+async function readCapped(response: Response, maxBytes: number, noun = 'Image'): Promise<ArrayBuffer> {
   const declared = Number(response.headers.get('content-length') || '');
   if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+    throw new ValidationError(`${noun} is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
   }
   if (!response.body) {
     const buf = await response.arrayBuffer();
     if (buf.byteLength > maxBytes) {
-      throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+      throw new ValidationError(`${noun} is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
     }
     return buf;
   }
@@ -285,7 +285,7 @@ async function readCapped(response: Response, maxBytes: number): Promise<ArrayBu
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
-      throw new ValidationError(`Image is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
+      throw new ValidationError(`${noun} is larger than the ${Math.round(maxBytes / (1024 * 1024))}MB limit.`);
     }
     chunks.push(value);
   }
@@ -299,30 +299,40 @@ async function readCapped(response: Response, maxBytes: number): Promise<ArrayBu
 }
 
 /**
- * Download an image for delivery. SSRF-hardened: https only, public hosts only (each redirect hop is
- * re-validated), image/* content only, capped at {@link MAX_IMAGE_BYTES}.
+ * GET `start` following at most {@link MAX_IMAGE_REDIRECTS} redirects, re-validating every hop with
+ * {@link assertSafeImageUrl} so a public URL cannot bounce the Worker onto an internal address.
  */
-export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
-  let current = assertSafeImageUrl(normalizeDeliveryImageUrl(url));
+async function fetchWithSafeRedirects(start: URL, what: string): Promise<Response> {
+  let current = start;
   let response: Response | null = null;
   for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop += 1) {
     response = await fetch(current.toString(), { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
       if (!location) {
-        throw new Error(`Failed to fetch selected image for delivery: redirect ${response.status} without Location.`);
+        throw new Error(`Failed to fetch ${what} for delivery: redirect ${response.status} without Location.`);
       }
       if (hop === MAX_IMAGE_REDIRECTS) {
-        throw new Error('Failed to fetch selected image for delivery: too many redirects.');
+        throw new Error(`Failed to fetch ${what} for delivery: too many redirects.`);
       }
       current = assertSafeImageUrl(new URL(location, current).toString());
       continue;
     }
     break;
   }
+  if (!response) throw new Error(`Failed to fetch ${what} for delivery: no response`);
+  return response;
+}
 
-  if (!response || !response.ok) {
-    throw new Error(`Failed to fetch selected image for delivery: ${response?.status ?? 'no response'}`);
+/**
+ * Download an image for delivery. SSRF-hardened: https only, public hosts only (each redirect hop is
+ * re-validated), image/* content only, capped at {@link MAX_IMAGE_BYTES}.
+ */
+export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const response = await fetchWithSafeRedirects(assertSafeImageUrl(normalizeDeliveryImageUrl(url)), 'selected image');
+
+  if (!response.ok) {
+    throw new Error(`Failed to fetch selected image for delivery: ${response.status}`);
   }
 
   const contentType = response.headers.get('content-type') || 'image/jpeg';
@@ -334,4 +344,60 @@ export async function fetchImageAsset(url: string): Promise<{ bytes: ArrayBuffer
     bytes: await readCapped(response, MAX_IMAGE_BYTES),
     contentType,
   };
+}
+
+export const INSTAGRAM_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Pre-flight check that every URL is a JPEG under 8MB (Instagram Graph requirement).
+ * HEAD failures (network, 405, missing headers) are tolerated: we only fail on a
+ * positive signal that the file is not a JPEG or is too large.
+ */
+export async function assertInstagramCompatibleImages(urls: string[]): Promise<void> {
+  await Promise.all(
+    urls.map(async (url, index) => {
+      let response: Response;
+      try {
+        // Never probe private / loopback / non-https hosts from the Worker (SSRF guard); skip the pre-flight instead.
+        assertSafeImageUrl(url);
+        response = await fetch(url, { method: 'HEAD', redirect: 'follow' });
+      } catch {
+        return;
+      }
+      if (!response || !response.ok) {
+        return;
+      }
+      const contentType = (response.headers.get('content-type') || '').toLowerCase().split(';')[0]!.trim();
+      const length = Number(response.headers.get('content-length') || 0);
+      const slide = `Slide ${index + 1}`;
+      if (contentType.startsWith('image/') && contentType !== 'image/jpeg' && contentType !== 'image/jpg') {
+        const kind = contentType.replace('image/', '').toUpperCase();
+        throw new Error(`${slide} is a ${kind}; Instagram needs JPEG. Re-export the image as JPEG.`);
+      }
+      if (Number.isFinite(length) && length > INSTAGRAM_MAX_IMAGE_BYTES) {
+        throw new Error(`${slide} is larger than 8MB; Instagram rejects images over 8MB.`);
+      }
+    }),
+  );
+}
+
+export const LINKEDIN_MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
+
+/** Fetches a PDF for native LinkedIn document upload. */
+export async function fetchDocumentAsset(url: string): Promise<ArrayBuffer> {
+  // Same SSRF guard as images: https + public hosts only (ALLOW_LOCAL_IMAGE_URLS relaxes it for local fakes).
+  const response = await fetchWithSafeRedirects(assertSafeImageUrl(url), 'document');
+  if (!response.ok) {
+    throw new Error(`Failed to fetch document for delivery: ${response.status}`);
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('pdf') && !contentType.includes('octet-stream')) {
+    throw new Error(`Document URL did not return a PDF. Received ${contentType}.`);
+  }
+  try {
+    return await readCapped(response, LINKEDIN_MAX_DOCUMENT_BYTES, 'PDF');
+  } catch (err) {
+    if (err instanceof ValidationError) throw new Error('PDF is larger than LinkedIn allows (100 MB).');
+    throw err;
+  }
 }

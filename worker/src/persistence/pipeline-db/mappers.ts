@@ -120,6 +120,8 @@ export function pipelineDbRowToFields(row: PipelineStateDbRow): Omit<SheetRow, '
     patternId: row.pattern_id ?? '',
     patternName: row.pattern_name ?? '',
     patternRationale: row.pattern_rationale ?? '',
+    carouselPlansJson: row.carousel_plans_json ?? '',
+    imageAltTextsJson: row.image_alt_texts_json ?? '',
     publishError: row.publish_error ?? '',
   };
 }
@@ -160,6 +162,8 @@ export function sheetRowToPipelineColumns(spreadsheetId: string, row: SheetRow):
     pattern_id: row.patternId ?? '',
     pattern_name: row.patternName ?? '',
     pattern_rationale: row.patternRationale ?? '',
+    carousel_plans_json: row.carouselPlansJson ?? '',
+    image_alt_texts_json: row.imageAltTextsJson ?? '',
   };
 }
 
@@ -239,6 +243,8 @@ export function mergeTopicWithPipeline(topic: TopicSheetEntry, pipeline: Pipelin
     patternId: baseFields.patternId,
     patternName: baseFields.patternName,
     patternRationale: baseFields.patternRationale,
+    carouselPlansJson: baseFields.carouselPlansJson,
+    imageAltTextsJson: baseFields.imageAltTextsJson,
     publishError: baseFields.publishError,
   };
 }

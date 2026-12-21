@@ -37,7 +37,8 @@ INSERT INTO pipeline_state (
   topic_generation_rules, generation_template_id, published_at,
   topic_delivery_channel, topic_generation_model,
   content_review_fingerprint, content_review_at, content_review_json,
-  generation_run_id, pattern_id, pattern_name, pattern_rationale
+  generation_run_id, pattern_id, pattern_name, pattern_rationale,
+  carousel_plans_json, image_alt_texts_json
 ) VALUES (
   ?1, ?2, ?3, ?4, ?5, ?6, ?7,
   ?8, ?9, ?10, ?11,
@@ -47,7 +48,8 @@ INSERT INTO pipeline_state (
   ?24, ?25, ?26,
   ?27, ?28,
   ?29, ?30, ?31,
-  ?32, ?33, ?34, ?35
+  ?32, ?33, ?34, ?35,
+  ?36, ?37
 )
 ON CONFLICT (user_id, topic_id) DO UPDATE SET
   spreadsheet_id = excluded.spreadsheet_id,
@@ -83,6 +85,8 @@ ON CONFLICT (user_id, topic_id) DO UPDATE SET
   pattern_id = CASE WHEN excluded.pattern_id <> '' THEN excluded.pattern_id ELSE pipeline_state.pattern_id END,
   pattern_name = CASE WHEN excluded.pattern_name <> '' THEN excluded.pattern_name ELSE pipeline_state.pattern_name END,
   pattern_rationale = CASE WHEN excluded.pattern_rationale <> '' THEN excluded.pattern_rationale ELSE pipeline_state.pattern_rationale END,
+  carousel_plans_json = excluded.carousel_plans_json,
+  image_alt_texts_json = excluded.image_alt_texts_json,
   publish_error = '',
   updated_at = datetime('now')
 `;
@@ -169,6 +173,8 @@ function bindPipelineInsert(stmt: D1PreparedStatement, userId: string, spreadshe
     c.pattern_id,     // ?33
     c.pattern_name,   // ?34
     c.pattern_rationale, // ?35
+    c.carousel_plans_json, // ?36
+    c.image_alt_texts_json, // ?37
   );
 }
 
@@ -515,6 +521,20 @@ export class PipelineStore {
   async saveGenerationTemplateId(spreadsheetId: string, row: SheetRow, generationTemplateId: string): Promise<SheetRow> {
     const value = String(generationTemplateId || '').trim();
     const next = { ...row, generationTemplateId: value };
+    await this.upsertFull(spreadsheetId, next);
+    return next;
+  }
+
+  /** Persists the carousel plans JSON ('' clears) on the draft row. */
+  async saveCarouselPlans(spreadsheetId: string, row: SheetRow, carouselPlansJson: string): Promise<SheetRow> {
+    const next: SheetRow = { ...row, carouselPlansJson };
+    await this.upsertFull(spreadsheetId, next);
+    return next;
+  }
+
+  /** Persists per-image alt texts (JSON array aligned to selected image URLs; '' clears). */
+  async saveImageAltTexts(spreadsheetId: string, row: SheetRow, imageAltTextsJson: string): Promise<SheetRow> {
+    const next: SheetRow = { ...row, imageAltTextsJson };
     await this.upsertFull(spreadsheetId, next);
     return next;
   }
@@ -870,6 +890,7 @@ export class PipelineStore {
         '', '',
         '', null, '',
         '', '', '', '',
+        '', '',
       )
       .run();
     return {
